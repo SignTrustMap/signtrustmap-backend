@@ -425,6 +425,14 @@ export class ReviewsController {
     return this.reviewsService.setBulkActiveLearningPriorities(body.items);
   }
 
+  @Public()
+  @UseGuards(InternalTokenGuard)
+  @ApiOperation({ summary: 'Internal list verified candidates for AI training sync', description: 'Returns verified traffic signs mapped to origin candidate_id and crop s3_key' })
+  @Get('internal/verified-candidates')
+  async getInternalVerifiedCandidates() {
+    return this.reviewsService.getInternalVerifiedCandidates();
+  }
+
   @ApiBearerAuth()
   @Roles('REVIEWER', 'ADMIN')
   @ApiOperation({ summary: 'Cast vote on candidate sign', description: 'Submit confirmation or correction vote for a traffic sign candidate' })

@@ -671,6 +671,47 @@ export class CatalogService {
     };
   }
 
+  async listAllInternalSupportShots() {
+    const rows = await this.signTypeImages
+      .createQueryBuilder('sti')
+      .innerJoin('traffic_sign_types', 'tst', 'tst.id = sti.sign_type_id')
+      .select([
+        'sti.id AS "id"',
+        'sti.sign_type_id AS "signTypeId"',
+        'tst.sign_code AS "signCode"',
+        'sti.image_url AS "imageUrl"',
+        'sti.image_type AS "imageType"',
+        "COALESCE(sti.role, 'MEDOID') AS \"role\"",
+        'sti.is_primary AS "isPrimary"',
+        'COALESCE(sti.is_pinned, false) AS "isPinned"',
+        'sti.sharpness AS "sharpness"',
+        'sti.uploaded_at AS "uploadedAt"',
+      ])
+      .where('tst.is_active = :isActive', { isActive: true })
+      .andWhere('sti.image_type = :imageType', { imageType: 'REAL_PHOTO' })
+      .orderBy('tst.id', 'ASC')
+      .addOrderBy('sti.is_pinned', 'DESC')
+      .addOrderBy('sti.is_primary', 'DESC')
+      .addOrderBy('sti.uploaded_at', 'DESC')
+      .getRawMany();
+
+    return {
+      total: rows.length,
+      items: rows.map((s: any) => ({
+        id: s.id,
+        signTypeId: Number(s.signTypeId),
+        signCode: s.signCode,
+        imageUrl: s.imageUrl,
+        imageType: s.imageType,
+        role: s.role,
+        isPrimary: Boolean(s.isPrimary),
+        isPinned: Boolean(s.isPinned),
+        sharpness: s.sharpness,
+        uploadedAt: s.uploadedAt ? new Date(s.uploadedAt).toISOString() : null,
+      })),
+    };
+  }
+
   async uploadSupportShotImage(file: Express.Multer.File, signCode?: string): Promise<string> {
     if (!file || !file.buffer) {
       throw new BadRequestException('File is missing or empty');
