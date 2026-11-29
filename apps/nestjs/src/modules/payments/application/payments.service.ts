@@ -4,6 +4,7 @@ import {
   BadRequestException,
   UnauthorizedException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -13,9 +14,16 @@ import { PaymentCallback } from '../infrastructure/persistence/payment-callback.
 import { TopupPackage } from '../infrastructure/persistence/topup-package.entity';
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
 import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
+import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
 import { PaymentWebhookDto } from '../presentation/dto/payment-webhook.dto';
 import { QueryMyPaymentOrdersDto } from '../presentation/dto/admin-payments.dto';
-import { settlePaymentOrderInTransaction } from './payment-settlement.helper';
+import {
+  isCustomOrderCode,
+  isCustomTopupPackageName,
+  resolveOrderCreditAmount,
+  resolveTopUpPricePerCredit,
+  settlePaymentOrderInTransaction,
+} from './payment-settlement.helper';
 
 @Injectable()
 export class PaymentsService {
@@ -28,16 +36,28 @@ export class PaymentsService {
     @InjectRepository(Wallet) private wallets: Repository<Wallet>,
     @InjectRepository(CreditTransaction) private txRepo: Repository<CreditTransaction>,
     private readonly dataSource: DataSource,
+    @Optional()
+    @InjectRepository(CreditRule)
+    private readonly creditRuleRepo?: Repository<CreditRule>,
   ) {}
 
   /**
-   * Retrieves active credit top-up packages
+   * Retrieves active credit top-up packages (excluding ad-hoc custom rows)
    */
   async listPackages() {
-    return this.packages.find({
+    if (typeof this.packages?.createQueryBuilder === 'function') {
+      return this.packages
+        .createQueryBuilder('pkg')
+        .where('pkg.isActive = true')
+        .andWhere("pkg.packageName NOT ILIKE 'Custom % credits'")
+        .orderBy('pkg.id', 'ASC')
+        .getMany();
+    }
+    const rows = await this.packages.find({
       where: { isActive: true },
       order: { id: 'ASC' },
     });
+    return rows.filter((pkg) => !isCustomTopupPackageName(pkg.packageName));
   }
 
   /**
@@ -178,7 +198,18 @@ export class PaymentsService {
     };
 
     const pkg = await this.packages.findOne({ where: { id: order.packageId } });
-    if (!pkg) throw new NotFoundException(`Top-up package #${order.packageId} not found`);
+    const customOrder = isCustomOrderCode(order.orderCode);
+    if (!pkg && !customOrder) {
+      throw new NotFoundException(`Top-up package #${order.packageId} not found`);
+    }
+
+    const pricePerCredit = customOrder
+      ? await resolveTopUpPricePerCredit(this.creditRuleRepo, this.dataSource)
+      : 1000;
+    const creditToAdd = resolveOrderCreditAmount(order, pkg, pricePerCredit);
+    const descriptionLabel = customOrder
+      ? `Custom ${creditToAdd} credits`
+      : pkg?.packageName ?? `Package #${order.packageId}`;
 
     // Always record the callback row first (audit)
     const normalizedStatus = dto.status.toUpperCase();
@@ -211,8 +242,8 @@ export class PaymentsService {
     return this.dataSource.transaction(async (manager) => {
       const settled = await settlePaymentOrderInTransaction(manager, {
         orderId: order.id,
-        creditAmount: pkg.creditAmount,
-        description: `Top-up ${pkg.packageName} via ${order.gateway} (${order.orderCode})`,
+        creditAmount: creditToAdd,
+        description: `Top-up ${descriptionLabel} via ${order.gateway} (${order.orderCode})`,
       });
       if (settled.alreadySettled) {
         return {

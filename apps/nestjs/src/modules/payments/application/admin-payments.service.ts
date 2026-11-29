@@ -2,7 +2,9 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -14,6 +16,7 @@ import {
 } from '../infrastructure/persistence/payment-order.entity';
 import { PaymentCallback } from '../infrastructure/persistence/payment-callback.entity';
 import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
+import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
 import { User } from '../../auth/infrastructure/persistence/user.entity';
 import { AuditLog } from '../../admin/audit-log.entity';
 import {
@@ -24,10 +27,16 @@ import {
   UpdatePaymentOrderStatusDto,
   UpdateTopupPackageDto,
 } from '../presentation/dto/admin-payments.dto';
-import { settlePaymentOrderInTransaction } from './payment-settlement.helper';
+import {
+  resolveOrderCreditAmount,
+  resolveTopUpPricePerCredit,
+  settlePaymentOrderInTransaction,
+} from './payment-settlement.helper';
 
 @Injectable()
-export class AdminPaymentsService {
+export class AdminPaymentsService implements OnModuleInit {
+  private readonly logger = new Logger(AdminPaymentsService.name);
+
   constructor(
     @InjectRepository(TopupPackage)
     private readonly packageRepo: Repository<TopupPackage>,
@@ -44,7 +53,23 @@ export class AdminPaymentsService {
     @Optional()
     @InjectRepository(AuditLog)
     private readonly auditLogRepo?: Repository<AuditLog>,
+    @Optional()
+    @InjectRepository(CreditRule)
+    private readonly creditRuleRepo?: Repository<CreditRule>,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    try {
+      const res = await this.cleanupCustomPackages('system', null, false);
+      if (res.deactivatedCount > 0 || res.deletedCount > 0) {
+        this.logger.log(
+          `Cleaned up legacy custom top-up packages (deactivated=${res.deactivatedCount}, deleted=${res.deletedCount})`,
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(`Startup custom top-up package cleanup skipped: ${err?.message}`);
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // TOP-UP PACKAGES CRUD
@@ -509,7 +534,11 @@ export class AdminPaymentsService {
 
     if (dto.status === PaymentStatus.SUCCESS) {
       const pkg = await this.packageRepo.findOne({ where: { id: existing.packageId } });
-      const creditToAdd = pkg?.creditAmount || Math.floor(Number(existing.amountVnd) / 1000);
+      const pricePerCredit = await resolveTopUpPricePerCredit(
+        this.creditRuleRepo,
+        this.dataSource,
+      );
+      const creditToAdd = resolveOrderCreditAmount(existing, pkg, pricePerCredit);
       if (!Number.isFinite(creditToAdd) || creditToAdd <= 0) {
         throw new BadRequestException(
           `Unable to resolve positive credit amount for order '${existing.orderCode}'`,
@@ -614,6 +643,99 @@ export class AdminPaymentsService {
     );
 
     return { expiredCount, olderThanMinutes: minutes, cutoff };
+  }
+
+  /**
+   * Deactivates referenced ad-hoc "Custom <N> credits" packages (preserving order FKs)
+   * and deletes unreferenced ones (excluding fallback package #1).
+   */
+  async cleanupCustomPackages(
+    adminId: string,
+    ipAddress?: string | null,
+    writeAudit = true,
+  ) {
+    if (typeof this.packageRepo?.createQueryBuilder !== 'function') {
+      return { totalCustomRows: 0, deactivatedCount: 0, deletedCount: 0 };
+    }
+
+    const customPackages = await this.packageRepo
+      .createQueryBuilder('pkg')
+      .where('pkg.id <> :fallbackId', { fallbackId: 1 })
+      .andWhere("pkg.packageName ILIKE 'Custom % credits'")
+      .getMany();
+
+    if (customPackages.length === 0) {
+      return { totalCustomRows: 0, deactivatedCount: 0, deletedCount: 0 };
+    }
+
+    const customIds = customPackages.map((p) => p.id);
+    const referencedSet = new Set<number>();
+
+    if (typeof this.orderRepo?.createQueryBuilder === 'function') {
+      const refRows: Array<{ packageId: number }> = await this.orderRepo
+        .createQueryBuilder('po')
+        .select('DISTINCT po.packageId', 'packageId')
+        .where('po.packageId IN (:...customIds)', { customIds })
+        .getRawMany();
+      for (const row of refRows) {
+        referencedSet.add(Number(row.packageId));
+      }
+    } else {
+      // Without order QueryBuilder visibility, deactivate instead of risking FK failure
+      for (const id of customIds) referencedSet.add(id);
+    }
+
+    const referencedActiveIds = customPackages
+      .filter((p) => referencedSet.has(p.id) && p.isActive)
+      .map((p) => p.id);
+    const unreferencedIds = customPackages
+      .filter((p) => !referencedSet.has(p.id))
+      .map((p) => p.id);
+
+    let deactivatedCount = 0;
+    let deletedCount = 0;
+
+    if (referencedActiveIds.length > 0) {
+      const updateRes = await this.packageRepo
+        .createQueryBuilder()
+        .update(TopupPackage)
+        .set({ isActive: false })
+        .where('id IN (:...ids)', { ids: referencedActiveIds })
+        .execute();
+      deactivatedCount = updateRes.affected ?? referencedActiveIds.length;
+    }
+
+    if (unreferencedIds.length > 0) {
+      const deleteRes = await this.packageRepo
+        .createQueryBuilder()
+        .delete()
+        .from(TopupPackage)
+        .where('id IN (:...ids)', { ids: unreferencedIds })
+        .execute();
+      deletedCount = deleteRes.affected ?? unreferencedIds.length;
+    }
+
+    if (writeAudit) {
+      await this.recordAudit(
+        adminId,
+        'CLEANUP_CUSTOM_TOPUP_PACKAGES',
+        'topup_packages',
+        'batch',
+        null,
+        {
+          totalCustomRows: customPackages.length,
+          deactivatedCount,
+          deletedCount,
+        },
+        ipAddress,
+      );
+    }
+
+    return {
+      totalCustomRows: customPackages.length,
+      deactivatedCount,
+      deletedCount,
+    };
   }
 
   // ---------------------------------------------------------------------------

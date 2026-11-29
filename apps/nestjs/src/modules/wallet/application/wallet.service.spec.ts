@@ -639,6 +639,38 @@ describe('WalletService (Phase 1 Ledger & Double-Entry Tests)', () => {
       expect(res.payUrl).toContain('/payments/momo/simulate/');
       expect(res.message).toContain('MoMo sandbox payment session created');
     });
+
+    it('topUpCustom does not insert rows into topup_packages and listPackages excludes custom rows', async () => {
+      const qb: any = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 1, packageName: 'Starter', priceVnd: '50000.00', creditAmount: 100, isActive: true },
+        ]),
+      };
+      packageRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      const pkgs = await service.listPackages();
+      expect(qb.andWhere).toHaveBeenCalledWith("pkg.packageName NOT ILIKE 'Custom % credits'");
+      expect(pkgs).toHaveLength(1);
+
+      walletRepo.findOne.mockResolvedValue({ id: 'w-1', userId: 'user-1', balance: '0' });
+      packageRepo.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 1, packageName: 'Starter', priceVnd: '50000.00', creditAmount: 100, isActive: true });
+      orderRepo.create.mockImplementation((dto: any) => ({ id: 'ord-custom-1', ...dto }));
+      orderRepo.save.mockImplementation(async (o: any) => ({ ...o, createdAt: new Date() }));
+
+      const res: any = await service.topUpCustom('user-1', { amount: 36, gateway: 'VIETQR' });
+
+      expect(packageRepo.create).not.toHaveBeenCalled();
+      expect(packageRepo.save).not.toHaveBeenCalled();
+      expect(res.paymentOrder.orderCode).toMatch(/^STM-CUSTOM-VQR-/);
+      expect(res.paymentOrder.packageId).toBe(1);
+      expect(res.paymentOrder.amountVnd).toBe('36000');
+    });
   });
 });
 

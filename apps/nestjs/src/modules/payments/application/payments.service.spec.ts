@@ -113,6 +113,31 @@ describe('PaymentsService (Phase 7 Payment Webhook Security & Idempotency)', () 
       });
       expect(result).toEqual(mockPackages);
     });
+
+    it('excludes ad-hoc Custom <N> credits rows from public package list', async () => {
+      const qb: any = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 1, packageName: 'Starter Pack', creditAmount: 100, priceVnd: '50000', isActive: true },
+        ]),
+      };
+      packagesRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      const result = await service.listPackages();
+
+      expect(qb.andWhere).toHaveBeenCalledWith("pkg.packageName NOT ILIKE 'Custom % credits'");
+      expect(result).toHaveLength(1);
+
+      delete packagesRepo.createQueryBuilder;
+      packagesRepo.find.mockResolvedValue([
+        { id: 1, packageName: 'Starter Pack', creditAmount: 100, priceVnd: '50000', isActive: true },
+        { id: 5, packageName: 'Custom 36 credits', creditAmount: 36, priceVnd: '36000', isActive: true },
+      ]);
+      const filteredFallback = await service.listPackages();
+      expect(filteredFallback.map((p: any) => p.id)).toEqual([1]);
+    });
   });
 
   describe('verifyWebhookSignature', () => {
@@ -223,6 +248,37 @@ describe('PaymentsService (Phase 7 Payment Webhook Security & Idempotency)', () 
       expect(result.status).toBe(PaymentStatus.SUCCESS);
       expect(result.creditAmount).toBe(50);
       expect(dataSource.transaction).toHaveBeenCalled();
+    });
+
+    it('settles STM-CUSTOM orders using amountVnd rate instead of fallback package creditAmount', async () => {
+      const dto = {
+        orderCode: 'STM-CUSTOM-VQR-555',
+        status: 'SUCCESS',
+      };
+      const sig = crypto
+        .createHmac('sha256', mockSecret)
+        .update(JSON.stringify(dto))
+        .digest('hex');
+
+      ordersRepo.findOne.mockResolvedValue({
+        id: 'order-custom-1',
+        orderCode: 'STM-CUSTOM-VQR-555',
+        userId: 'user-1',
+        packageId: 1,
+        gateway: 'VIETQR',
+        amountVnd: '300000',
+        status: PaymentStatus.PENDING,
+      });
+      packagesRepo.findOne.mockResolvedValue({
+        id: 1,
+        creditAmount: 100,
+        packageName: 'Starter Pack',
+      });
+
+      const result: any = await service.handleWebhook(dto, sig);
+
+      expect(result.credited).toBe(true);
+      expect(result.creditAmount).toBe(300);
     });
   });
 

@@ -385,6 +385,104 @@ describe('AdminPaymentsService (Top-up Packages CRUD & Payment Orders Management
       ).rejects.toThrow(BadRequestException);
     });
 
+    it('updatePaymentOrderStatus settles STM-CUSTOM order using amountVnd rather than fallback package credits', async () => {
+      const orderId = '44444444-4444-4444-8444-444444444444';
+      const customOrder = {
+        id: orderId,
+        userId: 'user-1',
+        packageId: 1,
+        orderCode: 'STM-CUSTOM-VQR-400',
+        amountVnd: '400000.00',
+        gateway: 'VIETQR',
+        status: PaymentStatus.PENDING,
+      };
+      orderRepo.findOne
+        .mockResolvedValueOnce(customOrder)
+        .mockResolvedValueOnce({ ...customOrder, status: PaymentStatus.SUCCESS });
+      packageRepo.findOne.mockResolvedValueOnce({
+        id: 1,
+        packageName: 'Starter Pack',
+        creditAmount: 100,
+        priceVnd: '50000.00',
+      });
+
+      const walletRecord = { id: 'wallet-1', userId: 'user-1', balance: '0' };
+      dataSource.transaction.mockImplementation(async (cb: (m: any) => Promise<any>) => {
+        const manager = {
+          findOne: jest.fn(async (entity: any) => {
+            if (entity.name === 'PaymentOrder') return { ...customOrder };
+            if (entity.name === 'CreditTransaction') return null;
+            if (entity.name === 'Wallet') return { ...walletRecord };
+            return null;
+          }),
+          create: jest.fn((_entity: any, data: any) => ({ id: 'tx-custom-1', ...data })),
+          save: jest.fn(async (data: any) => data),
+          update: jest.fn(async (_entity: any, _criteria: any, partial: any) => {
+            if (partial?.balance !== undefined) walletRecord.balance = partial.balance;
+            return { affected: 1 };
+          }),
+        };
+        return cb(manager);
+      });
+
+      const res: any = await service.updatePaymentOrderStatus(adminId, orderId, {
+        status: PaymentStatus.SUCCESS,
+        reason: 'Bank transfer matched',
+      });
+
+      expect(res.credited).toBe(true);
+      expect(res.creditAmount).toBe(400);
+      expect(res.walletBalance).toBe(400);
+    });
+
+    it('cleanupCustomPackages deactivates referenced custom rows and deletes unreferenced ones', async () => {
+      const listCustomQb: any = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 5, packageName: 'Custom 9999 credits', isActive: true },
+          { id: 6, packageName: 'Custom 10 credits', isActive: true },
+        ]),
+      };
+      const updateQb: any = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const deleteQb: any = {
+        delete: jest.fn().mockReturnThis(),
+        from: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      packageRepo.createQueryBuilder
+        .mockReturnValueOnce(listCustomQb)
+        .mockReturnValueOnce(updateQb)
+        .mockReturnValueOnce(deleteQb);
+
+      const refOrdersQb: any = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue([{ packageId: 6 }]),
+      };
+      orderRepo.createQueryBuilder.mockReturnValueOnce(refOrdersQb);
+
+      const res = await service.cleanupCustomPackages(adminId, '127.0.0.1');
+
+      expect(res).toEqual({
+        totalCustomRows: 2,
+        deactivatedCount: 1,
+        deletedCount: 1,
+      });
+      expect(auditLogRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'CLEANUP_CUSTOM_TOPUP_PACKAGES',
+          newValues: { totalCustomRows: 2, deactivatedCount: 1, deletedCount: 1 },
+        }),
+      );
+    });
+
     it('expireStaleOrders bulk-updates stale PENDING orders and writes audit log', async () => {
       const updateQb: any = {
         update: jest.fn().mockReturnThis(),

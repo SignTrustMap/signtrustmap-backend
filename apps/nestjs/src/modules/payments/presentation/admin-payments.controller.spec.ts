@@ -20,6 +20,7 @@ describe('AdminPaymentsController', () => {
       updatePackage: jest.fn(),
       togglePackage: jest.fn(),
       deletePackage: jest.fn(),
+      cleanupCustomPackages: jest.fn(),
       getPaymentOrdersSummary: jest.fn(),
       listPaymentOrders: jest.fn(),
       getPaymentOrderDetail: jest.fn(),
@@ -86,6 +87,12 @@ describe('AdminPaymentsController', () => {
       adminUser.id,
       3,
       true,
+      '127.0.0.1',
+    );
+
+    await controller.cleanupCustomTopupPackages(adminUser, mockReq);
+    expect(service.cleanupCustomPackages).toHaveBeenCalledWith(
+      adminUser.id,
       '127.0.0.1',
     );
   });

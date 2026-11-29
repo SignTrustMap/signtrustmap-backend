@@ -204,6 +204,7 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
 
       const result = await service.createPayment('user-1', { customAmount: 100 });
 
+      expect(result.paymentOrder.orderCode).toMatch(/^STM-CUSTOM-MOMO-/);
       expect(result.paymentOrder.amountVnd).toBe('100000');
       expect(result.paymentOrder.creditAmount).toBe(100);
       expect(result.payUrl).toBe(mockMomoResponse.payUrl);
@@ -424,6 +425,32 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
       expect(result.credited).toBe(true);
       expect(result.creditAmount).toBe(50);
       expect(dataSource.transaction).toHaveBeenCalled();
+    });
+
+    it('credits custom amount based on order amountVnd for STM-CUSTOM-MOMO orders with fallback packageId', async () => {
+      const dto = generateValidIpnDto({
+        orderId: 'STM-CUSTOM-MOMO-250',
+        amount: 250000,
+      });
+      orderRepo.findOne.mockResolvedValue({
+        id: 'order-custom-momo',
+        orderCode: dto.orderId,
+        userId: 'user-1',
+        packageId: 1,
+        amountVnd: '250000',
+        status: PaymentStatus.PENDING,
+      });
+      packageRepo.findOne.mockResolvedValue({
+        id: 1,
+        packageName: 'Starter Pack',
+        creditAmount: 100,
+      });
+
+      const result: any = await service.handleIpn(dto);
+
+      expect(result.resultCode).toBe(0);
+      expect(result.credited).toBe(true);
+      expect(result.creditAmount).toBe(250);
     });
   });
 

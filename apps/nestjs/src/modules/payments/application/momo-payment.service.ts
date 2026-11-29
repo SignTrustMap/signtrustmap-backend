@@ -18,7 +18,12 @@ import { CreditTransaction } from '../../wallet/infrastructure/persistence/credi
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
 import { CreateMomoPaymentDto } from '../presentation/dto/create-momo-payment.dto';
 import { MomoIpnDto } from '../presentation/dto/momo-ipn.dto';
-import { settlePaymentOrderInTransaction } from './payment-settlement.helper';
+import {
+  isCustomTopupPackageName,
+  resolveOrderCreditAmount,
+  resolveTopUpPricePerCredit,
+  settlePaymentOrderInTransaction,
+} from './payment-settlement.helper';
 
 @Injectable()
 export class MomoPaymentService {
@@ -89,29 +94,23 @@ export class MomoPaymentService {
         throw new BadRequestException('customAmount must be an integer between 10 and 10000');
       }
       creditAmount = amount;
-      let pricePerCredit = 1000;
-      try {
-        const cRepo =
-          this.creditRuleRepo ??
-          (typeof this.dataSource?.getRepository === 'function'
-            ? this.dataSource.getRepository(CreditRule)
-            : null);
-        if (cRepo) {
-          const cRule = await cRepo.findOne({
-            where: { transactionType: 'TOP_UP' as any, isActive: true },
-          });
-          if (cRule && Number(cRule.rewardAmount)) {
-            pricePerCredit = cRule.rewardAmount;
-          }
-        }
-      } catch {}
+      const pricePerCredit = await resolveTopUpPricePerCredit(
+        this.creditRuleRepo,
+        this.dataSource,
+      );
       amountVnd = amount * pricePerCredit;
       packageName = `Custom ${creditAmount} credits`;
 
-      // Try to find a package with matching credit amount or fallback
+      // Prefer an exact active preset match if one exists, otherwise use package #1 as FK fallback
       try {
-        const existing = await this.packageRepo.findOne({ where: { creditAmount: amount } as any });
-        if (existing) {
+        const existing = await this.packageRepo.findOne({
+          where: {
+            creditAmount: amount,
+            priceVnd: Number(amountVnd).toFixed(2),
+            isActive: true,
+          } as any,
+        });
+        if (existing && !isCustomTopupPackageName(existing.packageName)) {
           packageId = existing.id;
         }
       } catch {}
@@ -126,7 +125,8 @@ export class MomoPaymentService {
       await this.walletRepo.save(wallet);
     }
 
-    const orderCode = `STM-MOMO-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
+    const orderPrefix = dto.customAmount ? 'STM-CUSTOM-MOMO' : 'STM-MOMO';
+    const orderCode = `${orderPrefix}-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
 
     // Create pending payment order
     const order = this.orderRepo.create({
@@ -344,12 +344,10 @@ export class MomoPaymentService {
       };
     }
 
-    // Determine credits to add
+    // Determine credits to add (custom orders resolve from amountVnd instead of fallback package #1)
     const pkg = await this.packageRepo.findOne({ where: { id: order.packageId } });
-    let creditToAdd = pkg?.creditAmount;
-    if (!creditToAdd) {
-      creditToAdd = Math.floor(Number(order.amountVnd) / 1000);
-    }
+    const pricePerCredit = await resolveTopUpPricePerCredit(this.creditRuleRepo, this.dataSource);
+    const creditToAdd = resolveOrderCreditAmount(order, pkg, pricePerCredit);
 
     // Transactional settlement
     return this.dataSource.transaction(async (manager) => {
@@ -463,10 +461,8 @@ export class MomoPaymentService {
     }
 
     const pkg = await this.packageRepo.findOne({ where: { id: order.packageId } });
-    let credits = pkg?.creditAmount;
-    if (!credits) {
-      credits = Math.floor(Number(order.amountVnd) / 1000);
-    }
+    const pricePerCredit = await resolveTopUpPricePerCredit(this.creditRuleRepo, this.dataSource);
+    const credits = resolveOrderCreditAmount(order, pkg, pricePerCredit);
     const amountFormatted = Number(order.amountVnd).toLocaleString('vi-VN');
     const isPaid = order.status === PaymentStatus.SUCCESS;
     const isFailed = order.status === PaymentStatus.FAILED;

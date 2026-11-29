@@ -9,6 +9,10 @@ import { TopupPackage } from '../../payments/infrastructure/persistence/topup-pa
 import { TopUpDto, CustomTopUpDto, CreatePaymentMethodDto } from '../presentation/dto/wallet.dto';
 import { RewardEngineService } from '../../rewards/application/reward-engine.service';
 import { MomoPaymentService } from '../../payments/application/momo-payment.service';
+import {
+  isCustomTopupPackageName,
+  resolveTopUpPricePerCredit,
+} from '../../payments/application/payment-settlement.helper';
 import { AuditLog } from '../../admin/audit-log.entity';
 import { RewardRule } from '../../rewards/infrastructure/persistence/reward-rule.entity';
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
@@ -117,7 +121,20 @@ export class WalletService {
   }
 
   async listPackages() {
-    return this.packageRepo.find({ where: { isActive: true } as any, order: { creditAmount: 'ASC' } as any });
+    if (typeof this.packageRepo?.createQueryBuilder === 'function') {
+      return this.packageRepo
+        .createQueryBuilder('pkg')
+        .where('pkg.isActive = true')
+        .andWhere("pkg.packageName NOT ILIKE 'Custom % credits'")
+        .orderBy('pkg.creditAmount', 'ASC')
+        .addOrderBy('pkg.id', 'ASC')
+        .getMany();
+    }
+    const rows = await this.packageRepo.find({
+      where: { isActive: true } as any,
+      order: { creditAmount: 'ASC' } as any,
+    });
+    return rows.filter((pkg) => !isCustomTopupPackageName(pkg.packageName));
   }
 
   async topUp(userId: string, dto: TopUpDto, options?: { baseUrl?: string }) {
@@ -289,38 +306,35 @@ export class WalletService {
 
     await this.ensureWallet(userId);
     // Price rule: 1 credit = 1000 VND (configurable via credit_rules table)
-    let pricePerCredit = 1000;
+    const pricePerCredit = await resolveTopUpPricePerCredit(
+      this.creditRuleRepo,
+      this.dataSource,
+    );
+    const amountVnd = String(amount * pricePerCredit);
+    const formattedVnd = Number(amountVnd).toFixed(2);
+    // Reuse an exact active preset package if one matches, otherwise reference fallback package #1
+    // without inserting dynamic "Custom <N> credits" rows into topup_packages.
+    let packageId = 1;
     try {
-      const cRepo =
-        this.creditRuleRepo ??
-        (typeof this.dataSource?.getRepository === 'function'
-          ? this.dataSource.getRepository(CreditRule)
-          : null);
-      if (cRepo && typeof cRepo.findOne === 'function') {
-        const cRule = await cRepo.findOne({
-          where: { transactionType: 'TOP_UP' as any, isActive: true },
-        });
-        if (cRule && Number(cRule.rewardAmount)) pricePerCredit = cRule.rewardAmount;
+      const matchingPkg = await this.packageRepo.findOne({
+        where: { creditAmount: amount, priceVnd: formattedVnd, isActive: true } as any,
+      });
+      if (matchingPkg?.id && !isCustomTopupPackageName(matchingPkg.packageName)) {
+        packageId = matchingPkg.id;
+      } else {
+        const fallbackPkg = await this.packageRepo.findOne({ where: { id: 1 } as any });
+        if (fallbackPkg?.id) {
+          packageId = fallbackPkg.id;
+        } else if (typeof this.packageRepo.find === 'function') {
+          const [firstPkg] = await this.packageRepo.find({ order: { id: 'ASC' }, take: 1 } as any);
+          if (firstPkg?.id) packageId = firstPkg.id;
+        }
       }
     } catch {}
-    const amountVnd = String(amount * pricePerCredit);
-    // Find or create a matching package row (ad hoc)
-    let pkg: TopupPackage | null = null;
-    try {
-      pkg = await this.packageRepo.findOne({ where: { creditAmount: amount } as any });
-      if (!pkg) {
-        const created = this.packageRepo.create({
-          packageName: `Custom ${amount} credits`, priceVnd: amountVnd, creditAmount: amount, isActive: true,
-        } as any);
-        pkg = (await this.packageRepo.save(created as any)) as unknown as TopupPackage;
-      }
-    } catch {
-      pkg = { id: -1, packageName: `Custom ${amount}`, priceVnd: amountVnd, creditAmount: amount } as any;
-    }
     const prefix = gateway === 'VIETQR' ? 'STM-CUSTOM-VQR' : gateway === 'MOMO' ? 'STM-CUSTOM-MOMO' : 'STM-CUSTOM';
     const orderCode = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const order = this.orderRepo.create({
-      userId, packageId: (pkg as any).id > 0 ? (pkg as any).id : 1,
+      userId, packageId,
       orderCode, amountVnd,
       gateway: gateway === 'VIETQR' ? 'VIETQR' : gateway === 'MOMO' ? 'MOMO' : (dto.gateway || 'MOCK'),
       status: PaymentStatus.PENDING,
@@ -340,9 +354,9 @@ export class WalletService {
           id: existing.id,
           orderCode: existing.orderCode,
           packageId: existing.packageId,
-          packageName: pkg.packageName,
+          packageName: `Custom ${amount} credits`,
           amountVnd: existing.amountVnd,
-          creditAmount: pkg.creditAmount,
+          creditAmount: amount,
           gateway: existing.gateway,
           status: existing.status,
           createdAt: existing.createdAt,

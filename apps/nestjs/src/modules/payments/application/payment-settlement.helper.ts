@@ -1,14 +1,66 @@
 import { NotFoundException } from '@nestjs/common';
-import { EntityManager } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import {
   PaymentOrder,
   PaymentStatus,
 } from '../infrastructure/persistence/payment-order.entity';
+import { TopupPackage } from '../infrastructure/persistence/topup-package.entity';
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
 import {
   CreditTransaction,
   TransactionType,
 } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
+import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
+
+export const CUSTOM_PACKAGE_NAME_REGEX = /^Custom\s+\d+\s+credits$/i;
+export const DEFAULT_TOPUP_PRICE_PER_CREDIT = 1000;
+
+export function isCustomTopupPackageName(name?: string | null): boolean {
+  return Boolean(name && CUSTOM_PACKAGE_NAME_REGEX.test(name.trim()));
+}
+
+export function isCustomOrderCode(orderCode?: string | null): boolean {
+  return Boolean(orderCode && orderCode.toUpperCase().startsWith('STM-CUSTOM'));
+}
+
+export async function resolveTopUpPricePerCredit(
+  creditRuleRepo?: Repository<CreditRule> | null,
+  dataSource?: DataSource | null,
+): Promise<number> {
+  try {
+    const repo =
+      creditRuleRepo ??
+      (typeof dataSource?.getRepository === 'function'
+        ? dataSource.getRepository(CreditRule)
+        : null);
+    if (repo && typeof repo.findOne === 'function') {
+      const rule = await repo.findOne({
+        where: { transactionType: TransactionType.TOP_UP as any, isActive: true },
+      });
+      if (rule && Number(rule.rewardAmount) > 0) {
+        return Number(rule.rewardAmount);
+      }
+    }
+  } catch {
+    // Fallback to default VND-per-credit conversion rate
+  }
+  return DEFAULT_TOPUP_PRICE_PER_CREDIT;
+}
+
+export function resolveOrderCreditAmount(
+  order: Pick<PaymentOrder, 'orderCode' | 'amountVnd'>,
+  pkg: Pick<TopupPackage, 'creditAmount' | 'packageName'> | null | undefined,
+  pricePerCredit = DEFAULT_TOPUP_PRICE_PER_CREDIT,
+): number {
+  const safeRate = pricePerCredit > 0 ? pricePerCredit : DEFAULT_TOPUP_PRICE_PER_CREDIT;
+  if (isCustomOrderCode(order.orderCode)) {
+    if (pkg && isCustomTopupPackageName(pkg.packageName) && pkg.creditAmount > 0) {
+      return pkg.creditAmount;
+    }
+    return Math.floor(Number(order.amountVnd) / safeRate);
+  }
+  return pkg?.creditAmount || Math.floor(Number(order.amountVnd) / safeRate);
+}
 
 export interface SettlePaymentOrderInput {
   orderId: string;

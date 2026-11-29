@@ -58,6 +58,19 @@ export class AdminPaymentsController {
   }
 
   @ApiOperation({
+    summary: 'Clean up ad-hoc custom top-up packages (Admin)',
+    description:
+      'Deactivates referenced auto-generated Custom packages and deletes unreferenced ones (never deletes fallback package #1)',
+  })
+  @ApiResponse({ status: 200, description: 'Cleanup counts for legacy custom packages' })
+  @HttpCode(HttpStatus.OK)
+  @Post('topup-packages/cleanup-custom')
+  cleanupCustomTopupPackages(@CurrentUser() user: any, @Req() req?: any) {
+    const ip = req?.ip || req?.headers?.['x-forwarded-for'] || null;
+    return this.adminPaymentsService.cleanupCustomPackages(user.id, ip);
+  }
+
+  @ApiOperation({
     summary: 'Get top-up package detail (Admin)',
     description: 'Retrieve a single credit top-up package by ID along with order counts',
   })
