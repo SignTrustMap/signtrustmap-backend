@@ -672,23 +672,28 @@ export class CatalogService {
   }
 
   async listAllInternalSupportShots() {
-    const rows = await this.signTypeImages.manager.query(
-      `SELECT sti.id,
-              sti.sign_type_id AS "signTypeId",
-              tst.sign_code AS "signCode",
-              sti.image_url AS "imageUrl",
-              sti.image_type AS "imageType",
-              COALESCE(sti.role, 'MEDOID') AS role,
-              sti.is_primary AS "isPrimary",
-              COALESCE(sti.is_pinned, false) AS "isPinned",
-              sti.sharpness,
-              sti.uploaded_at AS "uploadedAt"
-       FROM sign_type_images sti
-       JOIN traffic_sign_types tst ON tst.id = sti.sign_type_id
-       WHERE tst.is_active = true
-         AND sti.image_type = 'REAL_PHOTO'
-       ORDER BY tst.id ASC, sti.is_pinned DESC, sti.is_primary DESC, sti.uploaded_at DESC`,
-    );
+    const rows = await this.signTypeImages
+      .createQueryBuilder('sti')
+      .innerJoin('traffic_sign_types', 'tst', 'tst.id = sti.sign_type_id')
+      .select([
+        'sti.id AS "id"',
+        'sti.sign_type_id AS "signTypeId"',
+        'tst.sign_code AS "signCode"',
+        'sti.image_url AS "imageUrl"',
+        'sti.image_type AS "imageType"',
+        "COALESCE(sti.role, 'MEDOID') AS \"role\"",
+        'sti.is_primary AS "isPrimary"',
+        'COALESCE(sti.is_pinned, false) AS "isPinned"',
+        'sti.sharpness AS "sharpness"',
+        'sti.uploaded_at AS "uploadedAt"',
+      ])
+      .where('tst.is_active = :isActive', { isActive: true })
+      .andWhere('sti.image_type = :imageType', { imageType: 'REAL_PHOTO' })
+      .orderBy('tst.id', 'ASC')
+      .addOrderBy('sti.is_pinned', 'DESC')
+      .addOrderBy('sti.is_primary', 'DESC')
+      .addOrderBy('sti.uploaded_at', 'DESC')
+      .getRawMany();
 
     return {
       total: rows.length,

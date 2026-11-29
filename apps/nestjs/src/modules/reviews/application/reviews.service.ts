@@ -1832,23 +1832,26 @@ export class ReviewsService {
   }
 
   async getInternalVerifiedCandidates() {
-    const rows = await this.dataSource.query(
-      `SELECT vts.origin_candidate_id AS candidate_id,
-              COALESCE(NULLIF(vts.sign_crop_url, ''), cand.sign_crop_url) AS s3_key,
-              tst.id AS sign_type_id,
-              tst.sign_code,
-              tst.name_vi,
-              tst.name_en,
-              sc.code AS category,
-              COALESCE(vts.last_verified_at, vts.created_at) AS verified_at
-       FROM verified_traffic_signs vts
-       JOIN traffic_sign_types tst ON tst.id = vts.sign_type_id
-       LEFT JOIN sign_categories sc ON sc.id = tst.category_id
-       LEFT JOIN unverified_sign_candidates cand ON cand.id = vts.origin_candidate_id
-       WHERE vts.origin_candidate_id IS NOT NULL
-         AND vts.status = 'ACTIVE'
-       ORDER BY COALESCE(vts.last_verified_at, vts.created_at) ASC`,
-    );
+    const rows = await this.dataSource
+      .createQueryBuilder()
+      .select([
+        'vts.origin_candidate_id AS "candidate_id"',
+        "COALESCE(NULLIF(vts.sign_crop_url, ''), cand.sign_crop_url) AS \"s3_key\"",
+        'tst.id AS "sign_type_id"',
+        'tst.sign_code AS "sign_code"',
+        'tst.name_vi AS "name_vi"',
+        'tst.name_en AS "name_en"',
+        'sc.code AS "category"',
+        'COALESCE(vts.last_verified_at, vts.created_at) AS "verified_at"',
+      ])
+      .from('verified_traffic_signs', 'vts')
+      .innerJoin('traffic_sign_types', 'tst', 'tst.id = vts.sign_type_id')
+      .leftJoin('sign_categories', 'sc', 'sc.id = tst.category_id')
+      .leftJoin('unverified_sign_candidates', 'cand', 'cand.id = vts.origin_candidate_id')
+      .where('vts.origin_candidate_id IS NOT NULL')
+      .andWhere('vts.status = :status', { status: 'ACTIVE' })
+      .orderBy('COALESCE(vts.last_verified_at, vts.created_at)', 'ASC')
+      .getRawMany();
     return {
       total: rows.length,
       items: rows.map((r: any) => ({
