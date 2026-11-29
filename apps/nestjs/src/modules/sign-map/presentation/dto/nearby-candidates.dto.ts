@@ -1,6 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
-import { IsNumber, IsOptional, Max, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsIn, IsNumber, IsOptional, Max, Min } from 'class-validator';
+import {
+  CARDINAL_DIRECTIONS,
+  type CardinalDirection,
+} from '../../domain/cardinal-direction';
 
 export class NearbyCandidatesQueryDto {
   @ApiProperty({
@@ -53,4 +57,14 @@ export class NearbyCandidatesQueryDto {
   @Min(0)
   @Max(360)
   headingDegrees?: number;
+
+  @ApiPropertyOptional({
+    enum: CARDINAL_DIRECTIONS,
+    description: 'Current movement cardinal direction (N, NE, E, SE, S, SW, W, NW) used when headingDegrees is omitted',
+    example: 'E',
+  })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsIn(CARDINAL_DIRECTIONS)
+  cardinalDirection?: CardinalDirection;
 }

@@ -3708,15 +3708,25 @@ export class ModerationService {
           await this.dataSource.query(
             `INSERT INTO verified_traffic_signs (
                id, sign_type_id, origin_candidate_id, location,
+               traffic_direction, cardinal_direction,
                sign_crop_url, status, freshness_score, last_verified_at,
                lifetime_multiplier, effective_lifetime_days, degraded_consensus_ratio
              ) SELECT
                gen_random_uuid(), c.predicted_sign_type_id, c.id,
                COALESCE(cge.sign_location, ST_SetSRID(ST_MakePoint(105.85, 21.02), 4326)),
+               COALESCE(
+                 cge.traffic_direction,
+                 CASE s.cardinal_direction
+                   WHEN 'N' THEN 0 WHEN 'NE' THEN 45 WHEN 'E' THEN 90 WHEN 'SE' THEN 135
+                   WHEN 'S' THEN 180 WHEN 'SW' THEN 225 WHEN 'W' THEN 270 WHEN 'NW' THEN 315
+                 END
+               ),
+               COALESCE(cge.cardinal_direction, s.cardinal_direction),
                c.sign_crop_url, 'ACTIVE', 1, now(),
                1.0, 30, 1.0
              FROM unverified_sign_candidates c
              LEFT JOIN candidate_geo_estimations cge ON c.id = cge.candidate_id
+             LEFT JOIN survey_submissions s ON s.id = c.submission_id
              WHERE c.id = $1
              ON CONFLICT (origin_candidate_id) DO NOTHING`,
             [candidate.id],

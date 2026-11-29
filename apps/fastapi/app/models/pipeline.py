@@ -89,6 +89,7 @@ class SurveySubmission(Base):
     failure_reason: Mapped[str | None] = mapped_column(Text)
     total_candidates_extracted: Mapped[int] = mapped_column(default=0)
     camera_profile_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    cardinal_direction: Mapped[str | None] = mapped_column(String(4), nullable=True)
     reward_status: Mapped[str | None] = mapped_column(String(32), default="NONE")
     reward_amount: Mapped[int | None] = mapped_column(default=0)
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
@@ -187,6 +188,7 @@ class CandidateGeoEstimation(Base):
     estimated_distance: Mapped[float] = mapped_column(Float)
     bearing_angle: Mapped[float] = mapped_column(Float)
     traffic_direction: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cardinal_direction: Mapped[str | None] = mapped_column(String(4), nullable=True)
     projection_method: Mapped[str] = mapped_column(String(50), default="spherical_trig")
 
 

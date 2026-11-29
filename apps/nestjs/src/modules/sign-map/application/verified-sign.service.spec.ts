@@ -50,11 +50,45 @@ describe('VerifiedSignService', () => {
       expect.objectContaining({
         signTypeId: 12,
         trafficDirection: 90,
+        cardinalDirection: 'E',
         signCropUrl: 'https://images.test/sign.jpg',
         lastVerifiedAt: expect.any(Date),
       }),
     );
     expect(created.signType.id).toBe(12);
+  });
+
+  it('derives numeric trafficDirection when created or updated with cardinalDirection only', async () => {
+    (catalog.getSignType as jest.Mock).mockResolvedValue({ id: 12, isActive: true });
+    repository.create.mockImplementation(async (request) =>
+      sign({
+        trafficDirection: request.trafficDirection,
+        cardinalDirection: request.cardinalDirection,
+      }),
+    );
+
+    await service.create({
+      signTypeId: 12,
+      originCandidateId: '7c283c24-e758-4496-8df0-7b892ee4e1c1',
+      latitude: 10.7725,
+      longitude: 106.698,
+      cardinalDirection: 'SE',
+      signCropUrl: 'https://images.test/sign.jpg',
+    });
+
+    expect(repository.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trafficDirection: 135,
+        cardinalDirection: 'SE',
+      }),
+    );
+
+    repository.update.mockResolvedValue(sign({ trafficDirection: 315, cardinalDirection: 'NW' }));
+    await service.update('7c283c24-e758-4496-8df0-7b892ee4e1c1', { cardinalDirection: 'NW' });
+    expect(repository.update).toHaveBeenCalledWith('7c283c24-e758-4496-8df0-7b892ee4e1c1', {
+      cardinalDirection: 'NW',
+      trafficDirection: 315,
+    });
   });
 
   it('rejects an inactive sign type', async () => {
@@ -98,7 +132,7 @@ describe('VerifiedSignService', () => {
     ).resolves.toBe(updated);
     expect(repository.update).toHaveBeenCalledWith(
       '7c283c24-e758-4496-8df0-7b892ee4e1c1',
-      { trafficDirection: null, status: VerifiedSignStatus.STALE },
+      { trafficDirection: null, cardinalDirection: null, status: VerifiedSignStatus.STALE },
     );
     expect(catalog.getSignType).not.toHaveBeenCalled();
   });

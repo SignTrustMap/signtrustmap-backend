@@ -74,6 +74,7 @@ class VerifiedTrafficSign(Base):
     # geoalchemy2 emits ``geometry(Point,4326)`` in CREATE TABLE.
     location: Mapped[object] = mapped_column(Geometry("POINT", srid=4326))
     traffic_direction: Mapped[float | None] = mapped_column()
+    cardinal_direction: Mapped[str | None] = mapped_column(String(4), nullable=True)
     sign_crop_url: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(SIGN_LIFECYCLE_STATUS_ENUM, default="ACTIVE")
     freshness_score: Mapped[float] = mapped_column(default=1.0)

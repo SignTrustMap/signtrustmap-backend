@@ -423,6 +423,7 @@ CREATE TABLE "survey_submissions" (
   "captured_at" timestamptz NOT NULL,
   "coordinate_source" coordinate_source NOT NULL,
   "camera_profile_id" uuid,
+  "cardinal_direction" varchar(4),
   "note" text,
   "validation_errors" jsonb NOT NULL DEFAULT '[]'::jsonb,
   "correction_requirements" jsonb NOT NULL DEFAULT '[]'::jsonb,
@@ -543,6 +544,7 @@ CREATE TABLE "candidate_geo_estimations" (
   "estimated_distance" float NOT NULL,
   "bearing_angle" float NOT NULL,
   "traffic_direction" float,
+  "cardinal_direction" varchar(4),
   "projection_method" varchar(50) NOT NULL DEFAULT 'spherical_trig'
 );
 
@@ -649,6 +651,7 @@ CREATE TABLE "verified_traffic_signs" (
   "origin_candidate_id" uuid UNIQUE NOT NULL,
   "location" geometry(Point,4326) NOT NULL,
   "traffic_direction" float,
+  "cardinal_direction" varchar(4),
   "sign_crop_url" varchar(500) NOT NULL,
   "status" sign_lifecycle_status NOT NULL DEFAULT 'ACTIVE',
   "freshness_score" float NOT NULL DEFAULT 1,
@@ -674,6 +677,7 @@ CREATE TABLE "verified_sign_history" (
   "previous_sign_type_id" int,
   "previous_location" geometry(Point,4326),
   "previous_traffic_direction" float,
+  "previous_cardinal_direction" varchar(4),
   "previous_crop_url" varchar(500),
   "change_reason" sign_history_change_reason NOT NULL,
   "changed_at" timestamptz NOT NULL DEFAULT (now())

@@ -69,6 +69,7 @@ export class BatchSurveyService {
       metadata: {
         capturedAt: dto.capturedAt,
         coordinateSource: dto.coordinateSource,
+        cardinalDirection: dto.cardinalDirection ?? null,
         note: dto.note ?? null,
         images: dto.images,
       },

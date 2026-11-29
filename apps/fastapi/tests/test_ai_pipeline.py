@@ -198,6 +198,7 @@ class AiPipelineContractTests(TestCase):
         self.assertGreater(geo["estimated_distance"], 0.0)
         self.assertEqual(geo["bearing_angle"], 90.0)
         self.assertEqual(geo["traffic_direction"], 90.0)
+        self.assertEqual(geo["cardinal_direction"], "E")
         self.assertEqual(geo["projection_method"], "spherical_trig")
         self.assertIn(geo["spatial_confidence"], ("HIGH", "LOW"))
 
@@ -302,6 +303,44 @@ class AiPipelineContractTests(TestCase):
         self.assertEqual(len(insert_calls), 1)
         stmt = insert_calls[0][0][0]
         self.assertEqual(stmt.compile().params.get("id"), expected_id)
+
+    def test_persist_candidates_uses_surveyor_cardinal_direction_when_no_gpx(self) -> None:
+        db = MagicMock()
+        db.execute.return_value.mappings.return_value.first.return_value = {"id": 1}
+        db.execute.return_value.scalar_one.return_value = "cand-uuid-cardinal"
+
+        dummy_signs = [{
+            "track_id": None,
+            "class_id": 102,
+            "class_name": "P.102",
+            "confidence": 0.92,
+            "box_xyxy": [100.0, 100.0, 200.0, 200.0],
+            "best_frame_key": "crops/sub/frame.jpg",
+            "sign_crop_key": "crops/sub/crop.jpg",
+            "frame_index": 0,
+            "timestamp_seconds": 0.0,
+        }]
+
+        with patch.object(ai_pipeline, "get_sync_db") as get_sync_db:
+            get_sync_db.return_value.__enter__.return_value = db
+            inserted, unmapped = ai_pipeline._persist_candidates(
+                "sub-img-1",
+                dummy_signs,
+                gpx_points=[],
+                metadata={"note": "GPS: 10.7725, 106.6980", "cardinal_direction": "SE"},
+            )
+
+        self.assertEqual(inserted, 1)
+        self.assertEqual(unmapped, 0)
+        geo_inserts = [
+            c for c in db.execute.call_args_list
+            if getattr(c[0][0], "is_insert", False) and hasattr(c[0][0], "table") and c[0][0].table.name == "candidate_geo_estimations"
+        ]
+        self.assertEqual(len(geo_inserts), 1)
+        params = geo_inserts[0][0][0].compile().params
+        self.assertEqual(params.get("bearing_angle"), 135.0)
+        self.assertEqual(params.get("traffic_direction"), 135.0)
+        self.assertEqual(params.get("cardinal_direction"), "SE")
 
     def test_pipeline_marks_failed_on_exception_after_retries(self) -> None:
         task = ai_pipeline.task_process_submission_pipeline

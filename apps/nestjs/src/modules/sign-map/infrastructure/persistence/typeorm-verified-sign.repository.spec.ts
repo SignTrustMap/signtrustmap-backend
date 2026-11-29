@@ -48,6 +48,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
       latitude: 10.7725,
       longitude: 106.698,
       trafficDirection: 90,
+      cardinalDirection: 'E',
       signCropUrl: 'https://images.test/sign.jpg',
       lastVerifiedAt,
     });
@@ -61,6 +62,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
       106.698,
       10.7725,
       90,
+      'E',
       'https://images.test/sign.jpg',
       lastVerifiedAt,
       null,
@@ -69,6 +71,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
     ]);
     expect((ormRepository.query as jest.Mock).mock.calls[1][1]).toEqual([databaseRow().id]);
     expect(created.id).toBe(databaseRow().id);
+    expect(created.cardinalDirection).toBe('E');
   });
 
   it('uses a parameterized PostGIS bounding-box query', async () => {

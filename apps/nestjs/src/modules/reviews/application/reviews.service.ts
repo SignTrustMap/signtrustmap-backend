@@ -27,6 +27,11 @@ import { SystemSwitchService } from '../../admin/system-switch.service';
 import { ReviewerQuestClaim, QuestClaimStatus, QuestTargetType } from '../infrastructure/persistence/reviewer-quest-claim.entity';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { UpdateVoteDto } from '../presentation/dto/bounty-board.dto';
+import {
+  bearingToCardinalDirection,
+  type CardinalDirection,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
 
 const RECAPTURE_GEOFENCE_METERS = 100;
 const RECAPTURE_QUEST_RADIUS_KM = 5;
@@ -1147,16 +1152,18 @@ export class ReviewsService {
       displayLocation: string;
       nearbyRoad: string | null;
       direction: number | null;
+      cardinalDirection: CardinalDirection | null;
     } | null = null;
 
     try {
       let lat: number | null = null;
       let lon: number | null = null;
       let direction: number | null = null;
+      let cardinalDirection: CardinalDirection | null = null;
 
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
       const geoRows: any[] = await (this.candidateRepo.manager as any).query(
-        `SELECT ST_X(sign_location::geometry) AS lon, ST_Y(sign_location::geometry) AS lat, traffic_direction
+        `SELECT ST_X(sign_location::geometry) AS lon, ST_Y(sign_location::geometry) AS lat, traffic_direction, cardinal_direction
          FROM candidate_geo_estimations WHERE candidate_id = $1`,
         [candidateId],
       );
@@ -1164,6 +1171,9 @@ export class ReviewsService {
         lat = parseFloat(geoRows[0].lat);
         lon = parseFloat(geoRows[0].lon);
         direction = geoRows[0].traffic_direction != null ? Number(geoRows[0].traffic_direction) : null;
+        cardinalDirection =
+          normalizeCardinalDirection(geoRows[0].cardinal_direction) ??
+          bearingToCardinalDirection(direction);
       } else if (submissionExtra?.note) {
         const m = String(submissionExtra.note).match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/);
         if (m) {
@@ -1187,6 +1197,7 @@ export class ReviewsService {
           displayLocation,
           nearbyRoad,
           direction,
+          cardinalDirection,
         };
       }
     } catch {}

@@ -1,4 +1,5 @@
 import { VehicleType } from '../../../common/vehicle-types';
+import type { CardinalDirection } from './cardinal-direction';
 
 export interface RoutePoint {
   latitude: number;
@@ -41,6 +42,7 @@ export interface VerifiedSign {
   latitude: number;
   longitude: number;
   trafficDirection: number | null;
+  cardinalDirection?: CardinalDirection | null;
   signCropUrl: string;
   scenePhotoUrl?: string | null;
   frameUrl?: string | null;
@@ -69,6 +71,7 @@ export interface CreateVerifiedSign {
   latitude: number;
   longitude: number;
   trafficDirection: number | null;
+  cardinalDirection?: CardinalDirection | null;
   signCropUrl: string;
   lastVerifiedAt: Date;
   communeCode?: string | null;
@@ -79,6 +82,7 @@ export interface CreateVerifiedSign {
 export interface CreateVerifiedSignRequest
   extends Omit<CreateVerifiedSign, 'trafficDirection' | 'lastVerifiedAt'> {
   trafficDirection?: number | null;
+  cardinalDirection?: CardinalDirection | null;
   lastVerifiedAt?: Date;
 }
 
@@ -87,6 +91,7 @@ export interface UpdateVerifiedSign {
   latitude?: number;
   longitude?: number;
   trafficDirection?: number | null;
+  cardinalDirection?: CardinalDirection | null;
   signCropUrl?: string;
   lastVerifiedAt?: Date;
   status?: VerifiedSignStatus;

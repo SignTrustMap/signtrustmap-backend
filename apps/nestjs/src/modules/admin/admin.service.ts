@@ -13,6 +13,10 @@ import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshn
 import { RewardRule } from '../rewards/infrastructure/persistence/reward-rule.entity';
 import { SystemParametersService } from '../system-parameters/system-parameters.service';
 import {
+  bearingToCardinalDirection,
+  normalizeCardinalDirection,
+} from '../sign-map/domain/cardinal-direction';
+import {
   BanWaveDto,
   PromoteModelVersionDto,
   RollbackModelVersionDto,
@@ -1267,6 +1271,7 @@ export class AdminService {
          ST_Y(v.location::geometry) AS lat,
          ST_X(v.location::geometry) AS lon,
          v.traffic_direction,
+         v.cardinal_direction,
          v.sign_crop_url,
          v.status,
          v.freshness_score,
@@ -1302,6 +1307,9 @@ export class AdminService {
             status: r.status,
             freshnessScore: r.freshness_score,
             trafficDirection: r.traffic_direction,
+            cardinalDirection:
+              normalizeCardinalDirection(r.cardinal_direction) ??
+              bearingToCardinalDirection(r.traffic_direction != null ? Number(r.traffic_direction) : null),
             signCropUrl: r.sign_crop_url,
             lastVerifiedAt: r.last_verified_at,
           },

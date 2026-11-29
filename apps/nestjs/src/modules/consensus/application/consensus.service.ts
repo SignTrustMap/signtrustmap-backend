@@ -26,6 +26,11 @@ import { ModerationCase } from '../../moderation/infrastructure/persistence/mode
 import { RevalidationTask, TaskStatus } from '../../revalidation/infrastructure/persistence/revalidation-task.entity';
 import { SystemSwitchService } from '../../admin/system-switch.service';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
+import {
+  bearingToCardinalDirection,
+  type CardinalDirection,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
 
 @Injectable()
 export class ConsensusService {
@@ -292,6 +297,7 @@ export class ConsensusService {
     let lon: number | null = null;
     let lat: number | null = null;
     let bearing: number | null = null;
+    let cardinalDirection: CardinalDirection | null = null;
 
     try {
       let geoRow: any = null;
@@ -301,13 +307,14 @@ export class ConsensusService {
           .select('ST_AsText(g.sign_location)', 'sign_wkt')
           .addSelect('ST_AsText(g.vehicle_location)', 'vehicle_wkt')
           .addSelect('g.trafficDirection', 'traffic_direction')
+          .addSelect('g.cardinalDirection', 'cardinal_direction')
           .where('g.candidateId = :cid', { cid: candidate.id })
           .getRawOne();
       }
       if (!geoRow && typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const rows: any[] = await this.dataSource.query(
-          'SELECT ST_AsText(sign_location) AS sign_wkt, ST_AsText(vehicle_location) AS vehicle_wkt, traffic_direction FROM candidate_geo_estimations WHERE candidate_id=$1',
+          'SELECT ST_AsText(sign_location) AS sign_wkt, ST_AsText(vehicle_location) AS vehicle_wkt, traffic_direction, cardinal_direction FROM candidate_geo_estimations WHERE candidate_id=$1',
           [candidate.id],
         );
         if (rows.length > 0) geoRow = rows[0];
@@ -322,6 +329,9 @@ export class ConsensusService {
           }
         }
         if (geoRow.traffic_direction != null) bearing = Number(geoRow.traffic_direction);
+        cardinalDirection =
+          normalizeCardinalDirection(geoRow.cardinal_direction) ??
+          bearingToCardinalDirection(bearing);
       }
     } catch {}
 
@@ -359,6 +369,7 @@ export class ConsensusService {
             originCandidateId: candidate.id,
             location: () => `ST_SetSRID(ST_MakePoint(${lon}, ${lat}), 4326)`,
             trafficDirection: bearing,
+            cardinalDirection,
             signCropUrl: candidate.signCropUrl,
             status: 'ACTIVE',
             freshnessScore: 1,
@@ -378,15 +389,15 @@ export class ConsensusService {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         await this.dataSource.query(
           `INSERT INTO verified_traffic_signs (
-             id, sign_type_id, origin_candidate_id, location, traffic_direction,
+             id, sign_type_id, origin_candidate_id, location, traffic_direction, cardinal_direction,
              sign_crop_url, status, freshness_score, last_verified_at,
              commune_code, road_name, display_address
            ) VALUES (
-             gen_random_uuid(), $1, $2, ST_SetSRID(ST_MakePoint($3,$4),4326), $5,
-             $6, 'ACTIVE', 1, now(),
-             $7, $8, $9
+             gen_random_uuid(), $1, $2, ST_SetSRID(ST_MakePoint($3,$4),4326), $5, $6,
+             $7, 'ACTIVE', 1, now(),
+             $8, $9, $10
            ) ON CONFLICT (origin_candidate_id) DO NOTHING`,
-          [signTypeId, candidate.id, lon, lat, bearing, candidate.signCropUrl, communeCode, roadName, displayAddress],
+          [signTypeId, candidate.id, lon, lat, bearing, cardinalDirection, candidate.signCropUrl, communeCode, roadName, displayAddress],
         );
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const vRows: any[] = await this.dataSource.query(
@@ -1111,15 +1122,25 @@ export class ConsensusService {
           await this.dataSource.query(
             `INSERT INTO verified_traffic_signs (
                id, sign_type_id, origin_candidate_id, location,
+               traffic_direction, cardinal_direction,
                sign_crop_url, status, freshness_score, last_verified_at,
                lifetime_multiplier, effective_lifetime_days, degraded_consensus_ratio
              ) SELECT
                gen_random_uuid(), c.predicted_sign_type_id, c.id,
                COALESCE(cge.sign_location, ST_SetSRID(ST_MakePoint(105.85, 21.02), 4326)),
+               COALESCE(
+                 cge.traffic_direction,
+                 CASE s.cardinal_direction
+                   WHEN 'N' THEN 0 WHEN 'NE' THEN 45 WHEN 'E' THEN 90 WHEN 'SE' THEN 135
+                   WHEN 'S' THEN 180 WHEN 'SW' THEN 225 WHEN 'W' THEN 270 WHEN 'NW' THEN 315
+                 END
+               ),
+               COALESCE(cge.cardinal_direction, s.cardinal_direction),
                c.sign_crop_url, 'ACTIVE', 1, now(),
                $1, $2, $3
              FROM unverified_sign_candidates c
              LEFT JOIN candidate_geo_estimations cge ON c.id = cge.candidate_id
+             LEFT JOIN survey_submissions s ON s.id = c.submission_id
              WHERE c.id = $4
              ON CONFLICT (origin_candidate_id) DO NOTHING`,
             [ratio, effectiveLifetime, ratio, candidate.id],

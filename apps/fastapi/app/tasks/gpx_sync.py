@@ -13,6 +13,42 @@ from datetime import datetime, timezone
 from typing import Any, Sequence
 
 
+CARDINAL_DIRECTIONS: tuple[str, ...] = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+CARDINAL_TO_BEARING_DEG: dict[str, float] = {
+    "N": 0.0,
+    "NE": 45.0,
+    "E": 90.0,
+    "SE": 135.0,
+    "S": 180.0,
+    "SW": 225.0,
+    "W": 270.0,
+    "NW": 315.0,
+}
+
+
+def normalize_cardinal_direction(value: str | None) -> str | None:
+    """Normalize a string into one of the 8 cardinal directions, or None."""
+    if not isinstance(value, str):
+        return None
+    upper = value.strip().upper()
+    return upper if upper in CARDINAL_TO_BEARING_DEG else None
+
+
+def bearing_to_cardinal(bearing_deg: float | None) -> str | None:
+    """Map a compass bearing in degrees [0, 360) to the nearest 8-point cardinal direction."""
+    if bearing_deg is None or not math.isfinite(bearing_deg):
+        return None
+    normalized = ((float(bearing_deg) % 360.0) + 360.0) % 360.0
+    sector = int(math.floor((normalized + 22.5) / 45.0)) % 8
+    return CARDINAL_DIRECTIONS[sector]
+
+
+def cardinal_to_bearing(cardinal: str | None) -> float | None:
+    """Convert one of the 8 cardinal directions into its center compass bearing in degrees."""
+    normalized = normalize_cardinal_direction(cardinal)
+    return CARDINAL_TO_BEARING_DEG[normalized] if normalized is not None else None
+
+
 @dataclass
 class GpxTrackPoint:
     lat: float
@@ -240,6 +276,7 @@ def estimate_sign_coordinates(
         "estimated_distance": round(estimated_distance, 2),
         "bearing_angle": round(vehicle_bearing, 2),
         "traffic_direction": round(vehicle_bearing, 2),
+        "cardinal_direction": bearing_to_cardinal(vehicle_bearing),
         "spatial_confidence": spatial_confidence,
         "projection_method": "spherical_trig",
         "camera_height_m": round(camera_height_m, 2),

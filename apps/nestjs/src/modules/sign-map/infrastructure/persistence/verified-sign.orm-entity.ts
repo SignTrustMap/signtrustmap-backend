@@ -1,4 +1,5 @@
 import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+import type { CardinalDirection } from '../../domain/cardinal-direction';
 
 interface PointGeometry {
   type: 'Point';
@@ -21,6 +22,9 @@ export class VerifiedSignOrmEntity {
 
   @Column({ name: 'traffic_direction', type: 'double precision', nullable: true })
   trafficDirection: number | null;
+
+  @Column({ name: 'cardinal_direction', type: 'varchar', length: 4, nullable: true })
+  cardinalDirection: CardinalDirection | null;
 
   @Column({ name: 'sign_crop_url', type: 'varchar', length: 500 })
   signCropUrl: string;

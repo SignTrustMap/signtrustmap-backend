@@ -23,6 +23,11 @@ import {
   VerifiedSign,
 } from '../domain/verified-sign';
 import { calculateConfirmationReward } from '../domain/sign-freshness';
+import {
+  bearingToCardinalDirection,
+  cardinalDirectionToBearing,
+  normalizeCardinalDirection,
+} from '../domain/cardinal-direction';
 import { WalletService } from '../../wallet/application/wallet.service';
 import { TransactionType } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { RevalidationService } from '../../revalidation/application/revalidation.service';
@@ -84,12 +89,22 @@ export class VerifiedSignService {
         }
       }
 
+      const resolvedCardinal =
+        request.cardinalDirection !== undefined
+          ? normalizeCardinalDirection(request.cardinalDirection)
+          : bearingToCardinalDirection(request.trafficDirection);
+      const resolvedTrafficDirection =
+        request.trafficDirection !== undefined
+          ? request.trafficDirection
+          : cardinalDirectionToBearing(resolvedCardinal);
+
       return await this.repository.create({
         signTypeId: request.signTypeId,
         originCandidateId: request.originCandidateId,
         latitude: request.latitude,
         longitude: request.longitude,
-        trafficDirection: request.trafficDirection ?? null,
+        trafficDirection: resolvedTrafficDirection ?? null,
+        cardinalDirection: resolvedCardinal ?? null,
         signCropUrl: request.signCropUrl.trim(),
         lastVerifiedAt: request.lastVerifiedAt ?? new Date(),
         communeCode,
@@ -132,6 +147,20 @@ export class VerifiedSignService {
     if (request.displayAddress !== undefined) changes.displayAddress = request.displayAddress;
     if (request.trafficDirection !== undefined) {
       changes.trafficDirection = request.trafficDirection;
+      if (request.cardinalDirection === undefined) {
+        changes.cardinalDirection = bearingToCardinalDirection(request.trafficDirection);
+      }
+    }
+    if (request.cardinalDirection !== undefined) {
+      const normalizedCardinal =
+        request.cardinalDirection === null
+          ? null
+          : normalizeCardinalDirection(request.cardinalDirection);
+      changes.cardinalDirection = normalizedCardinal;
+      if (request.trafficDirection === undefined) {
+        changes.trafficDirection =
+          normalizedCardinal === null ? null : cardinalDirectionToBearing(normalizedCardinal);
+      }
     }
     if (request.signCropUrl != null) changes.signCropUrl = request.signCropUrl.trim();
     if (request.lastVerifiedAt != null) changes.lastVerifiedAt = request.lastVerifiedAt;
@@ -459,6 +488,7 @@ export class VerifiedSignService {
              ST_Y(h.previous_location::geometry) AS previous_latitude,
              ST_X(h.previous_location::geometry) AS previous_longitude,
              h.previous_traffic_direction,
+             h.previous_cardinal_direction,
              h.previous_crop_url,
              h.change_reason,
              h.changed_at
@@ -503,6 +533,7 @@ export class VerifiedSignService {
         latitude: sign.latitude,
         longitude: sign.longitude,
         trafficDirection: sign.trafficDirection,
+        cardinalDirection: sign.cardinalDirection ?? bearingToCardinalDirection(sign.trafficDirection),
         signCropUrl: sign.signCropUrl,
         freshnessScore: sign.freshnessScore,
         lastVerifiedAt: sign.lastVerifiedAt,
@@ -517,6 +548,11 @@ export class VerifiedSignService {
         previousLatitude: h.previous_latitude != null ? Number(h.previous_latitude) : null,
         previousLongitude: h.previous_longitude != null ? Number(h.previous_longitude) : null,
         previousTrafficDirection: h.previous_traffic_direction != null ? Number(h.previous_traffic_direction) : null,
+        previousCardinalDirection:
+          normalizeCardinalDirection(h.previous_cardinal_direction) ??
+          bearingToCardinalDirection(
+            h.previous_traffic_direction != null ? Number(h.previous_traffic_direction) : null,
+          ),
         previousCropUrl: h.previous_crop_url ?? null,
         changeReason: h.change_reason,
         changedAt: h.changed_at,

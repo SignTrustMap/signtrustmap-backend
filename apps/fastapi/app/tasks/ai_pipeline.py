@@ -38,6 +38,7 @@ from app.models.pipeline import (
 )
 from app.tasks.gpx_sync import (
     GpxTrackPoint,
+    cardinal_to_bearing,
     estimate_sign_coordinates,
     interpolate_gpx_position,
     parse_gpx_content,
@@ -172,6 +173,7 @@ def _load_submission_metadata(submission_id: str) -> dict[str, Any] | None:
                 SurveySubmission.captured_at,
                 SurveySubmission.coordinate_source,
                 SurveySubmission.camera_profile_id,
+                SurveySubmission.cardinal_direction,
                 SurveySubmission.note,
             )
             .where(SurveySubmission.id == submission_id)
@@ -590,16 +592,24 @@ def _persist_candidates(
             target_time = base_time + timedelta(seconds=timestamp_sec)
 
             # Interpolate vehicle GPS from GPX, note GPS metadata, or fallback
+            surveyor_cardinal_bearing = (
+                cardinal_to_bearing(metadata.get("cardinal_direction"))
+                if metadata
+                else None
+            )
             if gpx_points:
                 veh_lat, veh_lon, veh_bearing = interpolate_gpx_position(gpx_points, target_time)
+                if len(gpx_points) <= 1 and surveyor_cardinal_bearing is not None:
+                    veh_bearing = surveyor_cardinal_bearing
             else:
                 note_str = str(metadata.get("note") or "") if metadata else ""
                 gps_match = re.search(r"GPS:\s*([-\d.]+),\s*([-\d.]+)", note_str)
                 if gps_match:
                     veh_lat, veh_lon = float(gps_match.group(1)), float(gps_match.group(2))
-                    veh_bearing = 0.0
+                    veh_bearing = surveyor_cardinal_bearing if surveyor_cardinal_bearing is not None else 0.0
                 else:
-                    veh_lat, veh_lon, veh_bearing = 21.0285, 105.8342, 0.0
+                    veh_lat, veh_lon = 21.0285, 105.8342
+                    veh_bearing = surveyor_cardinal_bearing if surveyor_cardinal_bearing is not None else 0.0
 
             box = sign.get("box_xyxy") or [None, None, None, None]
             geo = estimate_sign_coordinates(
@@ -654,6 +664,7 @@ def _persist_candidates(
                     estimated_distance=geo["estimated_distance"],
                     bearing_angle=geo["bearing_angle"],
                     traffic_direction=geo["traffic_direction"],
+                    cardinal_direction=geo["cardinal_direction"],
                     projection_method=geo["projection_method"],
                 )
             )

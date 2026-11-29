@@ -1,4 +1,5 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from 'typeorm';
+import type { CardinalDirection } from '../../../sign-map/domain/cardinal-direction';
 import {
   CoordinateSource,
   SubmissionContractIssue,
@@ -45,6 +46,9 @@ export class SurveySubmission {
 
   @Column({ name: 'camera_profile_id', type: 'uuid', nullable: true })
   cameraProfileId?: string | null;
+
+  @Column({ name: 'cardinal_direction', type: 'varchar', length: 4, nullable: true })
+  cardinalDirection?: CardinalDirection | null;
 
   @Column({ type: 'text', nullable: true })
   note: string | null;

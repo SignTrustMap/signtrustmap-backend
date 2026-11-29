@@ -1071,4 +1071,30 @@ describe('SurveyService submission contract', () => {
       }),
     ).rejects.toThrow('Total file size');
   });
+
+  it('stores and updates 8-point cardinalDirection on a submission and exposes degree equivalent', async () => {
+    const createdAtRecent = new Date(Date.now() - 60_000).toISOString();
+    const created = await service.createSubmission(userId, {
+      submissionType: SubmissionType.SINGLE_IMAGE,
+      capturedAt: createdAtRecent,
+      coordinateSource: CoordinateSource.IMAGE_EXIF,
+      latitude: 10.7725,
+      longitude: 106.698,
+      cardinalDirection: 'NE',
+    });
+
+    expect(submissionRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cardinalDirection: 'NE',
+      }),
+    );
+    expect(created.cardinalDirection).toBe('NE');
+    expect(created.trafficDirectionDegrees).toBe(45);
+
+    const updated = await service.updateSubmission(userId, submissionId, {
+      cardinalDirection: 'SW',
+    });
+    expect(updated.cardinalDirection).toBe('SW');
+    expect(updated.trafficDirectionDegrees).toBe(225);
+  });
 });

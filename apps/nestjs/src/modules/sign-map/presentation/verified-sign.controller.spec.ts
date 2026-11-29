@@ -39,6 +39,9 @@ describe('VerifiedSignController authorization', () => {
     await controller.findNearbyCandidates({ latitude: 10.77, longitude: 106.69, radiusMeters: 25, headingDegrees: 90 });
 
     expect(verifiedSigns.findNearbyCandidates).toHaveBeenCalledWith(10.77, 106.69, 25, 90);
+
+    await controller.findNearbyCandidates({ latitude: 10.77, longitude: 106.69, radiusMeters: 25, cardinalDirection: 'SW' });
+    expect(verifiedSigns.findNearbyCandidates).toHaveBeenCalledWith(10.77, 106.69, 25, 225);
   });
 
   it('delegates confirm to VerifiedSignService.confirmSign', async () => {

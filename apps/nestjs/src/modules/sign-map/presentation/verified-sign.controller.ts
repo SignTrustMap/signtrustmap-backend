@@ -6,6 +6,7 @@ import { Roles } from '../../../common/decorators/roles.decorator';
 import { RouteSignQueryService } from '../application/route-sign-query.service';
 import { RouteSignsRequestDto } from './dto/route-signs.dto';
 import { VerifiedSignService } from '../application/verified-sign.service';
+import { cardinalDirectionToBearing } from '../domain/cardinal-direction';
 import { CreateVerifiedSignDto, UpdateVerifiedSignDto } from './dto/verified-sign.dto';
 import { SignBoundsQueryDto } from './dto/sign-bounds.dto';
 import { NearbyCandidatesQueryDto } from './dto/nearby-candidates.dto';
@@ -39,11 +40,15 @@ export class VerifiedSignController {
   })
   @Get('nearby-candidates')
   findNearbyCandidates(@Query() query: NearbyCandidatesQueryDto) {
+    const resolvedHeading =
+      query.headingDegrees ??
+      cardinalDirectionToBearing(query.cardinalDirection) ??
+      undefined;
     return this.verifiedSigns.findNearbyCandidates(
       query.latitude,
       query.longitude,
       query.radiusMeters ?? 20,
-      query.headingDegrees,
+      resolvedHeading,
     );
   }
 

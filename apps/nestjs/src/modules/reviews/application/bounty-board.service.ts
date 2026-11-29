@@ -29,6 +29,10 @@ import { SpatialAdminService } from '../../spatial-admin/application/spatial-adm
 import { GeocodingService } from '../../geocoding/application/geocoding.service';
 import { GeocodingResultResponse } from '../../geocoding/domain/geocoding.types';
 import { ClaimQuestDto, QueryAvailableQuestsDto, QueryMyClaimsDto } from '../presentation/dto/bounty-board.dto';
+import {
+  bearingToCardinalDirection,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
 
 @Injectable()
 export class BountyBoardService {
@@ -323,6 +327,7 @@ export class BountyBoardService {
           'cge.estimatedDistance AS estimated_distance_meters',
           'cge.bearingAngle AS bearing_angle',
           'cge.trafficDirection AS traffic_direction',
+          'cge.cardinalDirection AS cardinal_direction',
           's.note AS submission_note',
         ])
         .where('c.id IN (:...candidateIds)', { candidateIds })
@@ -380,6 +385,7 @@ export class BountyBoardService {
           'v.status AS sign_status',
           'v.lastVerifiedAt AS last_verified_at',
           'v.trafficDirection AS traffic_direction',
+          'v.cardinalDirection AS cardinal_direction',
           't.signCode AS sign_code',
           't.nameVi AS sign_name',
           't.nameEn AS sign_name_en',
@@ -471,6 +477,9 @@ export class BountyBoardService {
       estimatedDistanceMeters: this.toFiniteNumber(meta?.estimated_distance_meters),
       bearingAngle: this.toFiniteNumber(meta?.bearing_angle),
       trafficDirection: this.toFiniteNumber(meta?.traffic_direction),
+      cardinalDirection:
+        normalizeCardinalDirection(meta?.cardinal_direction) ??
+        bearingToCardinalDirection(this.toFiniteNumber(meta?.traffic_direction)),
       verifiedSignId: meta?.verified_sign_id ?? null,
       priority: meta?.priority ?? null,
       urgency: this.toFiniteNumber(meta?.urgency),
