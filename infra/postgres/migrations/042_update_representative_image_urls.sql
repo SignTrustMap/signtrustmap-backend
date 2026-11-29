@@ -1,391 +1,431 @@
 -- =============================================================================
 -- 042_update_representative_image_urls.sql
--- Updates representative SVG image URLs from /svg/ to /representative/<sign_code>.svg
+-- Updates representative image URLs accurately via traffic_sign_types.sign_code FK join.
+-- Verified HTTP 200 on S3: 394 SVG + 15 PNG = 409 sign types.
+-- Uses FK join (sign_type_images.sign_type_id = traffic_sign_types.id) to
+-- guarantee exact sign_code -> representative image alignment (no URL-shift bug).
 -- =============================================================================
 
 BEGIN;
 
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/DP.127a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P127a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/DP.127b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_DP127b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/DP.127c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_DP127c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/DP.134.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P.134_(QCVN_41-2016-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.405b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I405b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.405c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I405c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.406.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I406.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.407b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I.407b_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.407c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I.407c_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.408a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I408a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.410.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I410.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.413a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I413a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.413b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I413b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.413c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I413c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.414a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I414a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.414b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I414b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.414c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I414c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.414d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I414d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.415.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I415_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.416.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I416.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.417a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I417a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.417b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I417b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.417c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I417c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.418.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I418.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.419a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I419a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.419b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I419b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.422a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I422a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.422b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I422b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.423b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I423b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.423c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I423c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.424b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I424b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.424c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I424c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.424d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I424d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.426.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I426.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.427a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I427a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.427b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I.427b_(QCVN_41-2016-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.428.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I428.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.428b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I.428b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.428c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I.428c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.429.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I429.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.430.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I430.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.431.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I431.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.432.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I432.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.433a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I433a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.433b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I433b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.433c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I433c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.433d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I433d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.433e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I433e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.434b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I434b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.435.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I435.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.436.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I436.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.439.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I439.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.440.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I440.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.441c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I441c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.443.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I443.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444g.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444g.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444h.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444h.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444i.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444i.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444j.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444j.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444k.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444k.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444l.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444l.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444m.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I444m.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445g.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445g.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.445h.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I445h.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.446.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I446.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.447a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I447a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.447b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I447b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.447c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I447c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.447d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I447d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.448_1.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I448_1_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.448_2.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I448_2_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.448_3.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I448_3_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.448_4.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I448_4_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.449.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I449.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.450a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE450a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.450b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE450b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.451a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE451a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.451b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE451b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.452.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE452.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.453a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE453a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.453b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE453b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.453c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE453c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.454.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE454.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.455.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE455.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.456a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE456a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.456b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE456b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.456c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE456c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.457a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE457a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.457b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE457b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.458.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE458.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.459a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE459a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.459b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE459b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.460a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE460a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.460b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE460b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.460c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE460c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.461a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE461a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.461b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE461b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.461c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE461c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.461d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE461d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.462.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE462.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.463a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE.463a_(QCVN_41-2016-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.463b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE.463b_(QCVN_41-2016-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.463c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE.463c_(QCVN_41-2016-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.464a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE464a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.464b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE464b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.465.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE465.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.466.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE466.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.467a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE467a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.467b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE467b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.468a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE468a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.468b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE468b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.468c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE468c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.469a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE469a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.469b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE469b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.470.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE470.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.471.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE471.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.472a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE472a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.472b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE472b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.472c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE472c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.472d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE472d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.472e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE472e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.473.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE473.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/IE.474.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_IE474.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.107a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P107a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.107b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P107b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.108a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P108a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.109.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P109.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.110b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P110b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.111a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P111a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.111b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P111b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.111c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P111c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.111d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P111d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.113.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P113.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.119.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P119.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.120.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P120.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.122.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P122.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124a1.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124a1.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124a2.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124a2.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124b1.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124b1.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124b2.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124b2.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.126.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P.126_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.127e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P127e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.132.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P132.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.136.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P136.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.139.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P139.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.301c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.301f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.301g.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301g.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.301i.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301i.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.302a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R302a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.302b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R302b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.302c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R302c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.304.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R304.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.305.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R305.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.306.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R306.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.308a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R308a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.308b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R308b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.309.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R309.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.310a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R310a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.310b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R310b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.310c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R310c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403g.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403g.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403h.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403h.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403k.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R403k.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404g.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404g.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404h.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404h.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.404k.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R404k.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.411.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R411.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412g.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412g.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412h.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412h.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412i.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412i.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412j.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412j.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412k.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412k.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412m.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412m.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412n.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412n.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412o.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412o.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.412p.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R412p.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.415a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R415a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.415b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R415b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.10a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE10a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.10b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE10b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.10c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE10c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.10d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE10d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.11a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE11a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.11b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE11b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.9a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE9a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.9b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE9b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.9c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE9c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/RE.9d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_RE9d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.501.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S501.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.502.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S502.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.503a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S503a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.503b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S503b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.503c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S503c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.503d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S503d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.503e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S503e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.503f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S503f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.504.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S504.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.505a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S505a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.505b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S505b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.505c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S505c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.506a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S506a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.506b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S506b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.507.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S507.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.508a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S508a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.508b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S508b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.509a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S509a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.509b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S509b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.510.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S510.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/S.510b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_S510b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SG.11a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SG11a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SG.11c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SG11c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SG.12a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SG12a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SG.12b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SG12b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SG.7.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SG7.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SG.8.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SG8.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SH.3a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SH3a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SH.3b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SH3b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SH.3c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SH3c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/SH.6.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_SH6.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.201c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W201c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.201d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W201d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.202a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W202a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.202b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W202b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.205e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W205e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.206.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W206.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207f.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207f.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207g.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207g.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207h.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207h.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207i.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207i_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207l.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207l_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.209.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W209.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.211a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W211a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.211b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W211b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.212.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W212.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.213.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W213.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.214.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W214.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.215b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W215b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.215c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W215c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.216a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W216a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.216b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W216b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.217.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W217.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.218.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W218.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.221a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W221a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.222a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W222a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.222b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W222b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.223a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W223a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.223b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W223b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.226.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W226.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.228a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W228a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.228b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W228b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.228c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W228c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.228d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W228d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.229.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W229.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.230.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W230.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.231.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W231.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.232.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W232.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.233.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W233.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.234.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W234.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.236.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W236.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.237.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W237.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.238.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W238.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.241.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W241.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.242a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W242a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.242b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W242b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.243a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W243a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.243b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W243b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.243c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W243c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.245b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W245b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.246a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W246a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.246b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W246b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.246c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W246c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.247.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W247.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.102.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W224.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.103a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W227.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.103b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P102.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.103c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I423a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.104.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W220.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.106a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W210.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.131c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P103a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.137.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P103b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.138.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P103c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.201a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P104.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.203a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P106a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.205a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P106b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P112.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.208.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P117.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.221b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P123a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.224.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P123b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.227.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P124c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.239b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P127-50.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.303.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P128.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.401.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P130.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.402.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P131a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.423a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P131b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.425.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P131c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.434a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P137.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.442.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P138.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.140.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W201a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.114.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W203a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.409.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W205a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.424a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.118.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W208.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.115.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W221b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.108.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W225.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.441a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W239b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.110a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W245a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.215a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.306-30.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.121.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R303.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.125.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I401.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.307.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I402.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.105.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I425.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.235.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I434a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.107.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I442.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.204.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P140.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.244.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P114.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.301e.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I409.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.301d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I424a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.407a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P118.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.210.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P115.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.240.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P108.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.420.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P106c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.421.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I441a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.124b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P110a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.201b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W215a.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.203b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P121.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.203c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P125.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R307.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.205b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P105.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.205c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W235.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.205d.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_P107.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.207c.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W204.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/DP.133.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W244.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/DP.135.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301e.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.441b.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R301d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.127-90.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_I.407a_(QCVN_41-2019-BGTVT).svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.127-100.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W240.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.403a.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R420.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.437.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_R421.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.101.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W201b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.444.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W203b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.129.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W203c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/P.127-120.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/I.408.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W205b.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/R.306-60.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W205c.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.219.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W205d.svg';
-UPDATE "sign_type_images" SET "image_url" = 'https://s3.signmap.site/stm-catalog-images/representative/W.220.svg' WHERE "image_url" = 'https://s3.signmap.site/stm-catalog-images/svg/Vietnam_road_sign_W207c.svg';
+UPDATE "sign_type_images" AS sti
+SET "image_url" = v."expected_url"
+FROM "traffic_sign_types" AS tst
+JOIN (
+  VALUES
+    ('DP.127a', 'https://s3.signmap.site/stm-catalog-images/representative/DP.127a.svg'),
+    ('DP.127b', 'https://s3.signmap.site/stm-catalog-images/representative/DP.127b.svg'),
+    ('DP.127c', 'https://s3.signmap.site/stm-catalog-images/representative/DP.127c.svg'),
+    ('DP.133', 'https://s3.signmap.site/stm-catalog-images/representative/DP.133.svg'),
+    ('DP.134', 'https://s3.signmap.site/stm-catalog-images/representative/DP.134.svg'),
+    ('DP.135', 'https://s3.signmap.site/stm-catalog-images/representative/DP.135.svg'),
+    ('I.401', 'https://s3.signmap.site/stm-catalog-images/representative/I.401.svg'),
+    ('I.402', 'https://s3.signmap.site/stm-catalog-images/representative/I.402.svg'),
+    ('I.405a', 'https://s3.signmap.site/stm-catalog-images/representative/I.405a.svg'),
+    ('I.405b', 'https://s3.signmap.site/stm-catalog-images/representative/I.405b.svg'),
+    ('I.405c', 'https://s3.signmap.site/stm-catalog-images/representative/I.405c.svg'),
+    ('I.406', 'https://s3.signmap.site/stm-catalog-images/representative/I.406.svg'),
+    ('I.407a', 'https://s3.signmap.site/stm-catalog-images/representative/I.407a.svg'),
+    ('I.407b', 'https://s3.signmap.site/stm-catalog-images/representative/I.407b.svg'),
+    ('I.407c', 'https://s3.signmap.site/stm-catalog-images/representative/I.407c.svg'),
+    ('I.408', 'https://s3.signmap.site/stm-catalog-images/representative/I.408.svg'),
+    ('I.408a', 'https://s3.signmap.site/stm-catalog-images/representative/I.408a.svg'),
+    ('I.409', 'https://s3.signmap.site/stm-catalog-images/representative/I.409.svg'),
+    ('I.410', 'https://s3.signmap.site/stm-catalog-images/representative/I.410.svg'),
+    ('I.413a', 'https://s3.signmap.site/stm-catalog-images/representative/I.413a.svg'),
+    ('I.413b', 'https://s3.signmap.site/stm-catalog-images/representative/I.413b.svg'),
+    ('I.413c', 'https://s3.signmap.site/stm-catalog-images/representative/I.413c.svg'),
+    ('I.414a', 'https://s3.signmap.site/stm-catalog-images/representative/I.414a.svg'),
+    ('I.414b', 'https://s3.signmap.site/stm-catalog-images/representative/I.414b.svg'),
+    ('I.414c', 'https://s3.signmap.site/stm-catalog-images/representative/I.414c.svg'),
+    ('I.414d', 'https://s3.signmap.site/stm-catalog-images/representative/I.414d.svg'),
+    ('I.415', 'https://s3.signmap.site/stm-catalog-images/representative/I.415.svg'),
+    ('I.416', 'https://s3.signmap.site/stm-catalog-images/representative/I.416.svg'),
+    ('I.417a', 'https://s3.signmap.site/stm-catalog-images/representative/I.417a.svg'),
+    ('I.417b', 'https://s3.signmap.site/stm-catalog-images/representative/I.417b.svg'),
+    ('I.417c', 'https://s3.signmap.site/stm-catalog-images/representative/I.417c.svg'),
+    ('I.418', 'https://s3.signmap.site/stm-catalog-images/representative/I.418.svg'),
+    ('I.419a', 'https://s3.signmap.site/stm-catalog-images/representative/I.419a.svg'),
+    ('I.419b', 'https://s3.signmap.site/stm-catalog-images/representative/I.419b.svg'),
+    ('I.422a', 'https://s3.signmap.site/stm-catalog-images/representative/I.422a.svg'),
+    ('I.422b', 'https://s3.signmap.site/stm-catalog-images/representative/I.422b.svg'),
+    ('I.423a', 'https://s3.signmap.site/stm-catalog-images/representative/I.423a.svg'),
+    ('I.423b', 'https://s3.signmap.site/stm-catalog-images/representative/I.423b.svg'),
+    ('I.423c', 'https://s3.signmap.site/stm-catalog-images/representative/I.423c.svg'),
+    ('I.424a', 'https://s3.signmap.site/stm-catalog-images/representative/I.424a.svg'),
+    ('I.424b', 'https://s3.signmap.site/stm-catalog-images/representative/I.424b.svg'),
+    ('I.424c', 'https://s3.signmap.site/stm-catalog-images/representative/I.424c.svg'),
+    ('I.424d', 'https://s3.signmap.site/stm-catalog-images/representative/I.424d.svg'),
+    ('I.425', 'https://s3.signmap.site/stm-catalog-images/representative/I.425.svg'),
+    ('I.426', 'https://s3.signmap.site/stm-catalog-images/representative/I.426.svg'),
+    ('I.427a', 'https://s3.signmap.site/stm-catalog-images/representative/I.427a.svg'),
+    ('I.427b', 'https://s3.signmap.site/stm-catalog-images/representative/I.427b.svg'),
+    ('I.428', 'https://s3.signmap.site/stm-catalog-images/representative/I.428.svg'),
+    ('I.428b', 'https://s3.signmap.site/stm-catalog-images/representative/I.428b.svg'),
+    ('I.428c', 'https://s3.signmap.site/stm-catalog-images/representative/I.428c.svg'),
+    ('I.429', 'https://s3.signmap.site/stm-catalog-images/representative/I.429.svg'),
+    ('I.430', 'https://s3.signmap.site/stm-catalog-images/representative/I.430.svg'),
+    ('I.431', 'https://s3.signmap.site/stm-catalog-images/representative/I.431.svg'),
+    ('I.432', 'https://s3.signmap.site/stm-catalog-images/representative/I.432.svg'),
+    ('I.433a', 'https://s3.signmap.site/stm-catalog-images/representative/I.433a.svg'),
+    ('I.433b', 'https://s3.signmap.site/stm-catalog-images/representative/I.433b.svg'),
+    ('I.433c', 'https://s3.signmap.site/stm-catalog-images/representative/I.433c.svg'),
+    ('I.433d', 'https://s3.signmap.site/stm-catalog-images/representative/I.433d.svg'),
+    ('I.433e', 'https://s3.signmap.site/stm-catalog-images/representative/I.433e.svg'),
+    ('I.434a', 'https://s3.signmap.site/stm-catalog-images/representative/I.434a.svg'),
+    ('I.434b', 'https://s3.signmap.site/stm-catalog-images/representative/I.434b.svg'),
+    ('I.435', 'https://s3.signmap.site/stm-catalog-images/representative/I.435.svg'),
+    ('I.436', 'https://s3.signmap.site/stm-catalog-images/representative/I.436.svg'),
+    ('I.437', 'https://s3.signmap.site/stm-catalog-images/representative/I.437.svg'),
+    ('I.439', 'https://s3.signmap.site/stm-catalog-images/representative/I.439.svg'),
+    ('I.440', 'https://s3.signmap.site/stm-catalog-images/representative/I.440.svg'),
+    ('I.441a', 'https://s3.signmap.site/stm-catalog-images/representative/I.441a.svg'),
+    ('I.441b', 'https://s3.signmap.site/stm-catalog-images/representative/I.441b.svg'),
+    ('I.441c', 'https://s3.signmap.site/stm-catalog-images/representative/I.441c.svg'),
+    ('I.442', 'https://s3.signmap.site/stm-catalog-images/representative/I.442.svg'),
+    ('I.443', 'https://s3.signmap.site/stm-catalog-images/representative/I.443.svg'),
+    ('I.444', 'https://s3.signmap.site/stm-sign-crops/representative/RESERVED_FOR_DISABLED.png'),
+    ('I.444a', 'https://s3.signmap.site/stm-catalog-images/representative/I.444a.svg'),
+    ('I.444b', 'https://s3.signmap.site/stm-catalog-images/representative/I.444b.svg'),
+    ('I.444c', 'https://s3.signmap.site/stm-catalog-images/representative/I.444c.svg'),
+    ('I.444d', 'https://s3.signmap.site/stm-catalog-images/representative/I.444d.svg'),
+    ('I.444e', 'https://s3.signmap.site/stm-catalog-images/representative/I.444e.svg'),
+    ('I.444f', 'https://s3.signmap.site/stm-catalog-images/representative/I.444f.svg'),
+    ('I.444g', 'https://s3.signmap.site/stm-catalog-images/representative/I.444g.svg'),
+    ('I.444h', 'https://s3.signmap.site/stm-catalog-images/representative/I.444h.svg'),
+    ('I.444i', 'https://s3.signmap.site/stm-catalog-images/representative/I.444i.svg'),
+    ('I.444j', 'https://s3.signmap.site/stm-catalog-images/representative/I.444j.svg'),
+    ('I.444k', 'https://s3.signmap.site/stm-catalog-images/representative/I.444k.svg'),
+    ('I.444l', 'https://s3.signmap.site/stm-catalog-images/representative/I.444l.svg'),
+    ('I.444m', 'https://s3.signmap.site/stm-catalog-images/representative/I.444m.svg'),
+    ('I.445a', 'https://s3.signmap.site/stm-catalog-images/representative/I.445a.svg'),
+    ('I.445b', 'https://s3.signmap.site/stm-catalog-images/representative/I.445b.svg'),
+    ('I.445c', 'https://s3.signmap.site/stm-catalog-images/representative/I.445c.svg'),
+    ('I.445d', 'https://s3.signmap.site/stm-catalog-images/representative/I.445d.svg'),
+    ('I.445e', 'https://s3.signmap.site/stm-catalog-images/representative/I.445e.svg'),
+    ('I.445f', 'https://s3.signmap.site/stm-catalog-images/representative/I.445f.svg'),
+    ('I.445g', 'https://s3.signmap.site/stm-catalog-images/representative/I.445g.svg'),
+    ('I.445h', 'https://s3.signmap.site/stm-catalog-images/representative/I.445h.svg'),
+    ('I.446', 'https://s3.signmap.site/stm-catalog-images/representative/I.446.svg'),
+    ('I.447a', 'https://s3.signmap.site/stm-catalog-images/representative/I.447a.svg'),
+    ('I.447b', 'https://s3.signmap.site/stm-catalog-images/representative/I.447b.svg'),
+    ('I.447c', 'https://s3.signmap.site/stm-catalog-images/representative/I.447c.svg'),
+    ('I.447d', 'https://s3.signmap.site/stm-catalog-images/representative/I.447d.svg'),
+    ('I.448_1', 'https://s3.signmap.site/stm-catalog-images/representative/I.448_1.svg'),
+    ('I.448_2', 'https://s3.signmap.site/stm-catalog-images/representative/I.448_2.svg'),
+    ('I.448_3', 'https://s3.signmap.site/stm-catalog-images/representative/I.448_3.svg'),
+    ('I.448_4', 'https://s3.signmap.site/stm-catalog-images/representative/I.448_4.svg'),
+    ('I.449', 'https://s3.signmap.site/stm-catalog-images/representative/I.449.svg'),
+    ('IE.450a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.450a.svg'),
+    ('IE.450b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.450b.svg'),
+    ('IE.451a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.451a.svg'),
+    ('IE.451b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.451b.svg'),
+    ('IE.452', 'https://s3.signmap.site/stm-catalog-images/representative/IE.452.svg'),
+    ('IE.453a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.453a.svg'),
+    ('IE.453b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.453b.svg'),
+    ('IE.453c', 'https://s3.signmap.site/stm-catalog-images/representative/IE.453c.svg'),
+    ('IE.454', 'https://s3.signmap.site/stm-catalog-images/representative/IE.454.svg'),
+    ('IE.455', 'https://s3.signmap.site/stm-catalog-images/representative/IE.455.svg'),
+    ('IE.456a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.456a.svg'),
+    ('IE.456b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.456b.svg'),
+    ('IE.456c', 'https://s3.signmap.site/stm-catalog-images/representative/IE.456c.svg'),
+    ('IE.457a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.457a.svg'),
+    ('IE.457b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.457b.svg'),
+    ('IE.458', 'https://s3.signmap.site/stm-catalog-images/representative/IE.458.svg'),
+    ('IE.459a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.459a.svg'),
+    ('IE.459b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.459b.svg'),
+    ('IE.460a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.460a.svg'),
+    ('IE.460b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.460b.svg'),
+    ('IE.460c', 'https://s3.signmap.site/stm-catalog-images/representative/IE.460c.svg'),
+    ('IE.461a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.461a.svg'),
+    ('IE.461b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.461b.svg'),
+    ('IE.461c', 'https://s3.signmap.site/stm-catalog-images/representative/IE.461c.svg'),
+    ('IE.461d', 'https://s3.signmap.site/stm-catalog-images/representative/IE.461d.svg'),
+    ('IE.462', 'https://s3.signmap.site/stm-catalog-images/representative/IE.462.svg'),
+    ('IE.463a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.463a.svg'),
+    ('IE.463b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.463b.svg'),
+    ('IE.463c', 'https://s3.signmap.site/stm-catalog-images/representative/IE.463c.svg'),
+    ('IE.464a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.464a.svg'),
+    ('IE.464b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.464b.svg'),
+    ('IE.465', 'https://s3.signmap.site/stm-catalog-images/representative/IE.465.svg'),
+    ('IE.466', 'https://s3.signmap.site/stm-catalog-images/representative/IE.466.svg'),
+    ('IE.467a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.467a.svg'),
+    ('IE.467b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.467b.svg'),
+    ('IE.468a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.468a.svg'),
+    ('IE.468b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.468b.svg'),
+    ('IE.468c', 'https://s3.signmap.site/stm-catalog-images/representative/IE.468c.svg'),
+    ('IE.469a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.469a.svg'),
+    ('IE.469b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.469b.svg'),
+    ('IE.470', 'https://s3.signmap.site/stm-catalog-images/representative/IE.470.svg'),
+    ('IE.471', 'https://s3.signmap.site/stm-catalog-images/representative/IE.471.svg'),
+    ('IE.472a', 'https://s3.signmap.site/stm-catalog-images/representative/IE.472a.svg'),
+    ('IE.472b', 'https://s3.signmap.site/stm-catalog-images/representative/IE.472b.svg'),
+    ('IE.472c', 'https://s3.signmap.site/stm-catalog-images/representative/IE.472c.svg'),
+    ('IE.472d', 'https://s3.signmap.site/stm-catalog-images/representative/IE.472d.svg'),
+    ('IE.472e', 'https://s3.signmap.site/stm-catalog-images/representative/IE.472e.svg'),
+    ('IE.473', 'https://s3.signmap.site/stm-catalog-images/representative/IE.473.svg'),
+    ('IE.474', 'https://s3.signmap.site/stm-catalog-images/representative/IE.474.svg'),
+    ('P.101', 'https://s3.signmap.site/stm-catalog-images/representative/P.101.svg'),
+    ('P.102', 'https://s3.signmap.site/stm-catalog-images/representative/P.102.svg'),
+    ('P.103a', 'https://s3.signmap.site/stm-catalog-images/representative/P.103a.svg'),
+    ('P.103b', 'https://s3.signmap.site/stm-catalog-images/representative/P.103b.svg'),
+    ('P.103c', 'https://s3.signmap.site/stm-catalog-images/representative/P.103c.svg'),
+    ('P.104', 'https://s3.signmap.site/stm-catalog-images/representative/P.104.svg'),
+    ('P.105', 'https://s3.signmap.site/stm-catalog-images/representative/P.105.svg'),
+    ('P.106a', 'https://s3.signmap.site/stm-catalog-images/representative/P.106a.svg'),
+    ('P.106b', 'https://s3.signmap.site/stm-catalog-images/representative/P.106b.svg'),
+    ('P.106c', 'https://s3.signmap.site/stm-catalog-images/representative/P.106c.svg'),
+    ('P.107', 'https://s3.signmap.site/stm-catalog-images/representative/P.107.svg'),
+    ('P.107a', 'https://s3.signmap.site/stm-catalog-images/representative/P.107a.svg'),
+    ('P.107b', 'https://s3.signmap.site/stm-catalog-images/representative/P.107b.svg'),
+    ('P.108', 'https://s3.signmap.site/stm-catalog-images/representative/P.108.svg'),
+    ('P.108a', 'https://s3.signmap.site/stm-catalog-images/representative/P.108a.svg'),
+    ('P.109', 'https://s3.signmap.site/stm-catalog-images/representative/P.109.svg'),
+    ('P.110a', 'https://s3.signmap.site/stm-catalog-images/representative/P.110a.svg'),
+    ('P.110b', 'https://s3.signmap.site/stm-catalog-images/representative/P.110b.svg'),
+    ('P.111a', 'https://s3.signmap.site/stm-catalog-images/representative/P.111a.svg'),
+    ('P.111b', 'https://s3.signmap.site/stm-catalog-images/representative/P.111b.svg'),
+    ('P.111c', 'https://s3.signmap.site/stm-catalog-images/representative/P.111c.svg'),
+    ('P.111d', 'https://s3.signmap.site/stm-catalog-images/representative/P.111d.svg'),
+    ('P.112', 'https://s3.signmap.site/stm-catalog-images/representative/P.112.svg'),
+    ('P.113', 'https://s3.signmap.site/stm-catalog-images/representative/P.113.svg'),
+    ('P.114', 'https://s3.signmap.site/stm-catalog-images/representative/P.114.svg'),
+    ('P.115', 'https://s3.signmap.site/stm-catalog-images/representative/P.115.svg'),
+    ('P.116', 'https://s3.signmap.site/stm-catalog-images/representative/P.116.svg'),
+    ('P.117', 'https://s3.signmap.site/stm-catalog-images/representative/P.117.svg'),
+    ('P.118', 'https://s3.signmap.site/stm-catalog-images/representative/P.118.svg'),
+    ('P.119', 'https://s3.signmap.site/stm-catalog-images/representative/P.119.svg'),
+    ('P.120', 'https://s3.signmap.site/stm-catalog-images/representative/P.120.svg'),
+    ('P.121', 'https://s3.signmap.site/stm-catalog-images/representative/P.121.svg'),
+    ('P.122', 'https://s3.signmap.site/stm-catalog-images/representative/P.122.svg'),
+    ('P.123a', 'https://s3.signmap.site/stm-catalog-images/representative/P.123a.svg'),
+    ('P.123b', 'https://s3.signmap.site/stm-catalog-images/representative/P.123b.svg'),
+    ('P.124a', 'https://s3.signmap.site/stm-sign-crops/representative/NO_U_TURN.png'),
+    ('P.124a1', 'https://s3.signmap.site/stm-catalog-images/representative/P.124a1.svg'),
+    ('P.124a2', 'https://s3.signmap.site/stm-catalog-images/representative/P.124a2.svg'),
+    ('P.124b', 'https://s3.signmap.site/stm-sign-crops/representative/NO_CARS_U_TURN.png'),
+    ('P.124b1', 'https://s3.signmap.site/stm-catalog-images/representative/P.124b1.svg'),
+    ('P.124b2', 'https://s3.signmap.site/stm-catalog-images/representative/P.124b2.svg'),
+    ('P.124c', 'https://s3.signmap.site/stm-catalog-images/representative/P.124c.svg'),
+    ('P.124d', 'https://s3.signmap.site/stm-catalog-images/representative/P.124d.svg'),
+    ('P.124e', 'https://s3.signmap.site/stm-catalog-images/representative/P.124e.svg'),
+    ('P.124f', 'https://s3.signmap.site/stm-catalog-images/representative/P.124f.svg'),
+    ('P.125', 'https://s3.signmap.site/stm-catalog-images/representative/P.125.svg'),
+    ('P.126', 'https://s3.signmap.site/stm-catalog-images/representative/P.126.svg'),
+    ('P.127-100', 'https://s3.signmap.site/stm-sign-crops/representative/SPEED_LIMIT_100.png'),
+    ('P.127-120', 'https://s3.signmap.site/stm-sign-crops/representative/SPEED_LIMIT_120.png'),
+    ('P.127-40', 'https://s3.signmap.site/stm-sign-crops/representative/SPEED_LIMIT_40.png'),
+    ('P.127-50', 'https://s3.signmap.site/stm-catalog-images/representative/P.127-50.svg'),
+    ('P.127-60', 'https://s3.signmap.site/stm-sign-crops/representative/SPEED_LIMIT_60.png'),
+    ('P.127-70', 'https://s3.signmap.site/stm-sign-crops/representative/SPEED_LIMIT_70.png'),
+    ('P.127-80', 'https://s3.signmap.site/stm-sign-crops/representative/SPEED_LIMIT_80.png'),
+    ('P.127-90', 'https://s3.signmap.site/stm-sign-crops/representative/SPEED_LIMIT_90.png'),
+    ('P.127e', 'https://s3.signmap.site/stm-catalog-images/representative/P.127e.svg'),
+    ('P.128', 'https://s3.signmap.site/stm-catalog-images/representative/P.128.svg'),
+    ('P.129', 'https://s3.signmap.site/stm-catalog-images/representative/P.129.svg'),
+    ('P.130', 'https://s3.signmap.site/stm-catalog-images/representative/P.130.svg'),
+    ('P.131a', 'https://s3.signmap.site/stm-catalog-images/representative/P.131a.svg'),
+    ('P.131b', 'https://s3.signmap.site/stm-catalog-images/representative/P.131b.svg'),
+    ('P.131c', 'https://s3.signmap.site/stm-catalog-images/representative/P.131c.svg'),
+    ('P.132', 'https://s3.signmap.site/stm-catalog-images/representative/P.132.svg'),
+    ('P.136', 'https://s3.signmap.site/stm-catalog-images/representative/P.136.svg'),
+    ('P.137', 'https://s3.signmap.site/stm-catalog-images/representative/P.137.svg'),
+    ('P.138', 'https://s3.signmap.site/stm-catalog-images/representative/P.138.svg'),
+    ('P.139', 'https://s3.signmap.site/stm-catalog-images/representative/P.139.svg'),
+    ('P.140', 'https://s3.signmap.site/stm-catalog-images/representative/P.140.svg'),
+    ('R.301a', 'https://s3.signmap.site/stm-catalog-images/representative/R.301a.svg'),
+    ('R.301b', 'https://s3.signmap.site/stm-catalog-images/representative/R.301b.svg'),
+    ('R.301c', 'https://s3.signmap.site/stm-catalog-images/representative/R.301c.svg'),
+    ('R.301d', 'https://s3.signmap.site/stm-catalog-images/representative/R.301d.svg'),
+    ('R.301e', 'https://s3.signmap.site/stm-catalog-images/representative/R.301e.svg'),
+    ('R.301f', 'https://s3.signmap.site/stm-catalog-images/representative/R.301f.svg'),
+    ('R.301g', 'https://s3.signmap.site/stm-catalog-images/representative/R.301g.svg'),
+    ('R.301i', 'https://s3.signmap.site/stm-catalog-images/representative/R.301i.svg'),
+    ('R.302a', 'https://s3.signmap.site/stm-catalog-images/representative/R.302a.svg'),
+    ('R.302b', 'https://s3.signmap.site/stm-catalog-images/representative/R.302b.svg'),
+    ('R.302c', 'https://s3.signmap.site/stm-catalog-images/representative/R.302c.svg'),
+    ('R.303', 'https://s3.signmap.site/stm-catalog-images/representative/R.303.svg'),
+    ('R.304', 'https://s3.signmap.site/stm-catalog-images/representative/R.304.svg'),
+    ('R.305', 'https://s3.signmap.site/stm-catalog-images/representative/R.305.svg'),
+    ('R.306', 'https://s3.signmap.site/stm-catalog-images/representative/R.306.svg'),
+    ('R.306-30', 'https://s3.signmap.site/stm-sign-crops/representative/MIN_SPEED_LIMIT_30.png'),
+    ('R.306-60', 'https://s3.signmap.site/stm-sign-crops/representative/MIN_SPEED_LIMIT_60.png'),
+    ('R.307', 'https://s3.signmap.site/stm-catalog-images/representative/R.307.svg'),
+    ('R.308a', 'https://s3.signmap.site/stm-catalog-images/representative/R.308a.svg'),
+    ('R.308b', 'https://s3.signmap.site/stm-catalog-images/representative/R.308b.svg'),
+    ('R.309', 'https://s3.signmap.site/stm-catalog-images/representative/R.309.svg'),
+    ('R.310a', 'https://s3.signmap.site/stm-catalog-images/representative/R.310a.svg'),
+    ('R.310b', 'https://s3.signmap.site/stm-catalog-images/representative/R.310b.svg'),
+    ('R.310c', 'https://s3.signmap.site/stm-catalog-images/representative/R.310c.svg'),
+    ('R.403a', 'https://s3.signmap.site/stm-catalog-images/representative/R.403a.svg'),
+    ('R.403b', 'https://s3.signmap.site/stm-catalog-images/representative/R.403b.svg'),
+    ('R.403c', 'https://s3.signmap.site/stm-catalog-images/representative/R.403c.svg'),
+    ('R.403d', 'https://s3.signmap.site/stm-catalog-images/representative/R.403d.svg'),
+    ('R.403e', 'https://s3.signmap.site/stm-catalog-images/representative/R.403e.svg'),
+    ('R.403f', 'https://s3.signmap.site/stm-catalog-images/representative/R.403f.svg'),
+    ('R.403g', 'https://s3.signmap.site/stm-catalog-images/representative/R.403g.svg'),
+    ('R.403h', 'https://s3.signmap.site/stm-catalog-images/representative/R.403h.svg'),
+    ('R.403k', 'https://s3.signmap.site/stm-catalog-images/representative/R.403k.svg'),
+    ('R.404a', 'https://s3.signmap.site/stm-catalog-images/representative/R.404a.svg'),
+    ('R.404b', 'https://s3.signmap.site/stm-catalog-images/representative/R.404b.svg'),
+    ('R.404c', 'https://s3.signmap.site/stm-catalog-images/representative/R.404c.svg'),
+    ('R.404d', 'https://s3.signmap.site/stm-catalog-images/representative/R.404d.svg'),
+    ('R.404e', 'https://s3.signmap.site/stm-catalog-images/representative/R.404e.svg'),
+    ('R.404f', 'https://s3.signmap.site/stm-catalog-images/representative/R.404f.svg'),
+    ('R.404g', 'https://s3.signmap.site/stm-catalog-images/representative/R.404g.svg'),
+    ('R.404h', 'https://s3.signmap.site/stm-catalog-images/representative/R.404h.svg'),
+    ('R.404k', 'https://s3.signmap.site/stm-catalog-images/representative/R.404k.svg'),
+    ('R.411', 'https://s3.signmap.site/stm-catalog-images/representative/R.411.svg'),
+    ('R.412a', 'https://s3.signmap.site/stm-catalog-images/representative/R.412a.svg'),
+    ('R.412b', 'https://s3.signmap.site/stm-catalog-images/representative/R.412b.svg'),
+    ('R.412c', 'https://s3.signmap.site/stm-catalog-images/representative/R.412c.svg'),
+    ('R.412d', 'https://s3.signmap.site/stm-catalog-images/representative/R.412d.svg'),
+    ('R.412e', 'https://s3.signmap.site/stm-catalog-images/representative/R.412e.svg'),
+    ('R.412f', 'https://s3.signmap.site/stm-catalog-images/representative/R.412f.svg'),
+    ('R.412g', 'https://s3.signmap.site/stm-catalog-images/representative/R.412g.svg'),
+    ('R.412h', 'https://s3.signmap.site/stm-catalog-images/representative/R.412h.svg'),
+    ('R.412i', 'https://s3.signmap.site/stm-catalog-images/representative/R.412i.svg'),
+    ('R.412j', 'https://s3.signmap.site/stm-catalog-images/representative/R.412j.svg'),
+    ('R.412k', 'https://s3.signmap.site/stm-catalog-images/representative/R.412k.svg'),
+    ('R.412m', 'https://s3.signmap.site/stm-catalog-images/representative/R.412m.svg'),
+    ('R.412n', 'https://s3.signmap.site/stm-catalog-images/representative/R.412n.svg'),
+    ('R.412o', 'https://s3.signmap.site/stm-catalog-images/representative/R.412o.svg'),
+    ('R.412p', 'https://s3.signmap.site/stm-catalog-images/representative/R.412p.svg'),
+    ('R.415a', 'https://s3.signmap.site/stm-catalog-images/representative/R.415a.svg'),
+    ('R.415b', 'https://s3.signmap.site/stm-catalog-images/representative/R.415b.svg'),
+    ('R.420', 'https://s3.signmap.site/stm-catalog-images/representative/R.420.svg'),
+    ('R.421', 'https://s3.signmap.site/stm-catalog-images/representative/R.421.svg'),
+    ('RE.10a', 'https://s3.signmap.site/stm-catalog-images/representative/RE.10a.svg'),
+    ('RE.10b', 'https://s3.signmap.site/stm-catalog-images/representative/RE.10b.svg'),
+    ('RE.10c', 'https://s3.signmap.site/stm-catalog-images/representative/RE.10c.svg'),
+    ('RE.10d', 'https://s3.signmap.site/stm-catalog-images/representative/RE.10d.svg'),
+    ('RE.11a', 'https://s3.signmap.site/stm-catalog-images/representative/RE.11a.svg'),
+    ('RE.11b', 'https://s3.signmap.site/stm-catalog-images/representative/RE.11b.svg'),
+    ('RE.9a', 'https://s3.signmap.site/stm-catalog-images/representative/RE.9a.svg'),
+    ('RE.9b', 'https://s3.signmap.site/stm-catalog-images/representative/RE.9b.svg'),
+    ('RE.9c', 'https://s3.signmap.site/stm-catalog-images/representative/RE.9c.svg'),
+    ('RE.9d', 'https://s3.signmap.site/stm-catalog-images/representative/RE.9d.svg'),
+    ('S.501', 'https://s3.signmap.site/stm-catalog-images/representative/S.501.svg'),
+    ('S.502', 'https://s3.signmap.site/stm-catalog-images/representative/S.502.svg'),
+    ('S.503a', 'https://s3.signmap.site/stm-catalog-images/representative/S.503a.svg'),
+    ('S.503b', 'https://s3.signmap.site/stm-catalog-images/representative/S.503b.svg'),
+    ('S.503c', 'https://s3.signmap.site/stm-catalog-images/representative/S.503c.svg'),
+    ('S.503d', 'https://s3.signmap.site/stm-catalog-images/representative/S.503d.svg'),
+    ('S.503e', 'https://s3.signmap.site/stm-catalog-images/representative/S.503e.svg'),
+    ('S.503f', 'https://s3.signmap.site/stm-catalog-images/representative/S.503f.svg'),
+    ('S.504', 'https://s3.signmap.site/stm-catalog-images/representative/S.504.svg'),
+    ('S.505a', 'https://s3.signmap.site/stm-catalog-images/representative/S.505a.svg'),
+    ('S.505b', 'https://s3.signmap.site/stm-catalog-images/representative/S.505b.svg'),
+    ('S.505c', 'https://s3.signmap.site/stm-catalog-images/representative/S.505c.svg'),
+    ('S.506a', 'https://s3.signmap.site/stm-catalog-images/representative/S.506a.svg'),
+    ('S.506b', 'https://s3.signmap.site/stm-catalog-images/representative/S.506b.svg'),
+    ('S.507', 'https://s3.signmap.site/stm-catalog-images/representative/S.507.svg'),
+    ('S.508a', 'https://s3.signmap.site/stm-catalog-images/representative/S.508a.svg'),
+    ('S.508b', 'https://s3.signmap.site/stm-catalog-images/representative/S.508b.svg'),
+    ('S.509a', 'https://s3.signmap.site/stm-catalog-images/representative/S.509a.svg'),
+    ('S.509b', 'https://s3.signmap.site/stm-catalog-images/representative/S.509b.svg'),
+    ('S.510', 'https://s3.signmap.site/stm-catalog-images/representative/S.510.svg'),
+    ('S.510b', 'https://s3.signmap.site/stm-catalog-images/representative/S.510b.svg'),
+    ('SG.11a', 'https://s3.signmap.site/stm-catalog-images/representative/SG.11a.svg'),
+    ('SG.11c', 'https://s3.signmap.site/stm-catalog-images/representative/SG.11c.svg'),
+    ('SG.12a', 'https://s3.signmap.site/stm-catalog-images/representative/SG.12a.svg'),
+    ('SG.12b', 'https://s3.signmap.site/stm-catalog-images/representative/SG.12b.svg'),
+    ('SG.7', 'https://s3.signmap.site/stm-catalog-images/representative/SG.7.svg'),
+    ('SG.8', 'https://s3.signmap.site/stm-catalog-images/representative/SG.8.svg'),
+    ('SH.3a', 'https://s3.signmap.site/stm-catalog-images/representative/SH.3a.svg'),
+    ('SH.3b', 'https://s3.signmap.site/stm-catalog-images/representative/SH.3b.svg'),
+    ('SH.3c', 'https://s3.signmap.site/stm-catalog-images/representative/SH.3c.svg'),
+    ('SH.6', 'https://s3.signmap.site/stm-catalog-images/representative/SH.6.svg'),
+    ('TEST_SIGN_3', 'https://s3.signmap.site/stm-sign-crops/representative/TEST_SIGN_3.png'),
+    ('W.201a', 'https://s3.signmap.site/stm-catalog-images/representative/W.201a.svg'),
+    ('W.201b', 'https://s3.signmap.site/stm-catalog-images/representative/W.201b.svg'),
+    ('W.201c', 'https://s3.signmap.site/stm-catalog-images/representative/W.201c.svg'),
+    ('W.201d', 'https://s3.signmap.site/stm-catalog-images/representative/W.201d.svg'),
+    ('W.202', 'https://s3.signmap.site/stm-sign-crops/representative/MULTIPLE_CURVES.png'),
+    ('W.202a', 'https://s3.signmap.site/stm-catalog-images/representative/W.202a.svg'),
+    ('W.202b', 'https://s3.signmap.site/stm-catalog-images/representative/W.202b.svg'),
+    ('W.203a', 'https://s3.signmap.site/stm-catalog-images/representative/W.203a.svg'),
+    ('W.203b', 'https://s3.signmap.site/stm-catalog-images/representative/W.203b.svg'),
+    ('W.203c', 'https://s3.signmap.site/stm-catalog-images/representative/W.203c.svg'),
+    ('W.204', 'https://s3.signmap.site/stm-catalog-images/representative/W.204.svg'),
+    ('W.205a', 'https://s3.signmap.site/stm-catalog-images/representative/W.205a.svg'),
+    ('W.205b', 'https://s3.signmap.site/stm-catalog-images/representative/W.205b.svg'),
+    ('W.205c', 'https://s3.signmap.site/stm-catalog-images/representative/W.205c.svg'),
+    ('W.205d', 'https://s3.signmap.site/stm-catalog-images/representative/W.205d.svg'),
+    ('W.205e', 'https://s3.signmap.site/stm-catalog-images/representative/W.205e.svg'),
+    ('W.206', 'https://s3.signmap.site/stm-catalog-images/representative/W.206.svg'),
+    ('W.207a', 'https://s3.signmap.site/stm-catalog-images/representative/W.207a.svg'),
+    ('W.207b', 'https://s3.signmap.site/stm-catalog-images/representative/W.207b.svg'),
+    ('W.207c', 'https://s3.signmap.site/stm-catalog-images/representative/W.207c.svg'),
+    ('W.207d', 'https://s3.signmap.site/stm-catalog-images/representative/W.207d.svg'),
+    ('W.207e', 'https://s3.signmap.site/stm-catalog-images/representative/W.207e.svg'),
+    ('W.207f', 'https://s3.signmap.site/stm-catalog-images/representative/W.207f.svg'),
+    ('W.207g', 'https://s3.signmap.site/stm-catalog-images/representative/W.207g.svg'),
+    ('W.207h', 'https://s3.signmap.site/stm-catalog-images/representative/W.207h.svg'),
+    ('W.207i', 'https://s3.signmap.site/stm-catalog-images/representative/W.207i.svg'),
+    ('W.207l', 'https://s3.signmap.site/stm-catalog-images/representative/W.207l.svg'),
+    ('W.208', 'https://s3.signmap.site/stm-catalog-images/representative/W.208.svg'),
+    ('W.209', 'https://s3.signmap.site/stm-catalog-images/representative/W.209.svg'),
+    ('W.210', 'https://s3.signmap.site/stm-catalog-images/representative/W.210.svg'),
+    ('W.211a', 'https://s3.signmap.site/stm-catalog-images/representative/W.211a.svg'),
+    ('W.211b', 'https://s3.signmap.site/stm-catalog-images/representative/W.211b.svg'),
+    ('W.212', 'https://s3.signmap.site/stm-catalog-images/representative/W.212.svg'),
+    ('W.213', 'https://s3.signmap.site/stm-catalog-images/representative/W.213.svg'),
+    ('W.214', 'https://s3.signmap.site/stm-catalog-images/representative/W.214.svg'),
+    ('W.215a', 'https://s3.signmap.site/stm-catalog-images/representative/W.215a.svg'),
+    ('W.215b', 'https://s3.signmap.site/stm-catalog-images/representative/W.215b.svg'),
+    ('W.215c', 'https://s3.signmap.site/stm-catalog-images/representative/W.215c.svg'),
+    ('W.216a', 'https://s3.signmap.site/stm-catalog-images/representative/W.216a.svg'),
+    ('W.216b', 'https://s3.signmap.site/stm-catalog-images/representative/W.216b.svg'),
+    ('W.217', 'https://s3.signmap.site/stm-catalog-images/representative/W.217.svg'),
+    ('W.218', 'https://s3.signmap.site/stm-catalog-images/representative/W.218.svg'),
+    ('W.219', 'https://s3.signmap.site/stm-catalog-images/representative/W.219.svg'),
+    ('W.220', 'https://s3.signmap.site/stm-catalog-images/representative/W.220.svg'),
+    ('W.221a', 'https://s3.signmap.site/stm-catalog-images/representative/W.221a.svg'),
+    ('W.221b', 'https://s3.signmap.site/stm-catalog-images/representative/W.221b.svg'),
+    ('W.222a', 'https://s3.signmap.site/stm-catalog-images/representative/W.222a.svg'),
+    ('W.222b', 'https://s3.signmap.site/stm-catalog-images/representative/W.222b.svg'),
+    ('W.223a', 'https://s3.signmap.site/stm-catalog-images/representative/W.223a.svg'),
+    ('W.223b', 'https://s3.signmap.site/stm-catalog-images/representative/W.223b.svg'),
+    ('W.224', 'https://s3.signmap.site/stm-catalog-images/representative/W.224.svg'),
+    ('W.225', 'https://s3.signmap.site/stm-catalog-images/representative/W.225.svg'),
+    ('W.226', 'https://s3.signmap.site/stm-catalog-images/representative/W.226.svg'),
+    ('W.227', 'https://s3.signmap.site/stm-catalog-images/representative/W.227.svg'),
+    ('W.228a', 'https://s3.signmap.site/stm-catalog-images/representative/W.228a.svg'),
+    ('W.228b', 'https://s3.signmap.site/stm-catalog-images/representative/W.228b.svg'),
+    ('W.228c', 'https://s3.signmap.site/stm-catalog-images/representative/W.228c.svg'),
+    ('W.228d', 'https://s3.signmap.site/stm-catalog-images/representative/W.228d.svg'),
+    ('W.229', 'https://s3.signmap.site/stm-catalog-images/representative/W.229.svg'),
+    ('W.230', 'https://s3.signmap.site/stm-catalog-images/representative/W.230.svg'),
+    ('W.231', 'https://s3.signmap.site/stm-catalog-images/representative/W.231.svg'),
+    ('W.232', 'https://s3.signmap.site/stm-catalog-images/representative/W.232.svg'),
+    ('W.233', 'https://s3.signmap.site/stm-catalog-images/representative/W.233.svg'),
+    ('W.234', 'https://s3.signmap.site/stm-catalog-images/representative/W.234.svg'),
+    ('W.235', 'https://s3.signmap.site/stm-catalog-images/representative/W.235.svg'),
+    ('W.236', 'https://s3.signmap.site/stm-catalog-images/representative/W.236.svg'),
+    ('W.237', 'https://s3.signmap.site/stm-catalog-images/representative/W.237.svg'),
+    ('W.238', 'https://s3.signmap.site/stm-catalog-images/representative/W.238.svg'),
+    ('W.239a', 'https://s3.signmap.site/stm-catalog-images/representative/W.239a.svg'),
+    ('W.239b', 'https://s3.signmap.site/stm-catalog-images/representative/W.239b.svg'),
+    ('W.240', 'https://s3.signmap.site/stm-catalog-images/representative/W.240.svg'),
+    ('W.241', 'https://s3.signmap.site/stm-catalog-images/representative/W.241.svg'),
+    ('W.242a', 'https://s3.signmap.site/stm-catalog-images/representative/W.242a.svg'),
+    ('W.242b', 'https://s3.signmap.site/stm-catalog-images/representative/W.242b.svg'),
+    ('W.243a', 'https://s3.signmap.site/stm-catalog-images/representative/W.243a.svg'),
+    ('W.243b', 'https://s3.signmap.site/stm-catalog-images/representative/W.243b.svg'),
+    ('W.243c', 'https://s3.signmap.site/stm-catalog-images/representative/W.243c.svg'),
+    ('W.244', 'https://s3.signmap.site/stm-catalog-images/representative/W.244.svg'),
+    ('W.245a', 'https://s3.signmap.site/stm-catalog-images/representative/W.245a.svg'),
+    ('W.245b', 'https://s3.signmap.site/stm-catalog-images/representative/W.245b.svg'),
+    ('W.246a', 'https://s3.signmap.site/stm-catalog-images/representative/W.246a.svg'),
+    ('W.246b', 'https://s3.signmap.site/stm-catalog-images/representative/W.246b.svg'),
+    ('W.246c', 'https://s3.signmap.site/stm-catalog-images/representative/W.246c.svg'),
+    ('W.247', 'https://s3.signmap.site/stm-catalog-images/representative/W.247.svg'),
+    ('ZONE.01', 'https://s3.signmap.site/stm-sign-crops/representative/ZONE.01.png')
+) AS v("sign_code", "expected_url")
+  ON tst."sign_code" = v."sign_code"
+WHERE sti."sign_type_id" = tst."id"
+  AND sti."image_type" = 'REPRESENTATIVE'
+  AND sti."image_url" IS DISTINCT FROM v."expected_url";
 
 COMMIT;
