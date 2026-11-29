@@ -671,6 +671,42 @@ export class CatalogService {
     };
   }
 
+  async listAllInternalSupportShots() {
+    const rows = await this.signTypeImages.manager.query(
+      `SELECT sti.id,
+              sti.sign_type_id AS "signTypeId",
+              tst.sign_code AS "signCode",
+              sti.image_url AS "imageUrl",
+              sti.image_type AS "imageType",
+              COALESCE(sti.role, 'MEDOID') AS role,
+              sti.is_primary AS "isPrimary",
+              COALESCE(sti.is_pinned, false) AS "isPinned",
+              sti.sharpness,
+              sti.uploaded_at AS "uploadedAt"
+       FROM sign_type_images sti
+       JOIN traffic_sign_types tst ON tst.id = sti.sign_type_id
+       WHERE tst.is_active = true
+         AND sti.image_type = 'REAL_PHOTO'
+       ORDER BY tst.id ASC, sti.is_pinned DESC, sti.is_primary DESC, sti.uploaded_at DESC`,
+    );
+
+    return {
+      total: rows.length,
+      items: rows.map((s: any) => ({
+        id: s.id,
+        signTypeId: Number(s.signTypeId),
+        signCode: s.signCode,
+        imageUrl: s.imageUrl,
+        imageType: s.imageType,
+        role: s.role,
+        isPrimary: Boolean(s.isPrimary),
+        isPinned: Boolean(s.isPinned),
+        sharpness: s.sharpness,
+        uploadedAt: s.uploadedAt ? new Date(s.uploadedAt).toISOString() : null,
+      })),
+    };
+  }
+
   async uploadSupportShotImage(file: Express.Multer.File, signCode?: string): Promise<string> {
     if (!file || !file.buffer) {
       throw new BadRequestException('File is missing or empty');

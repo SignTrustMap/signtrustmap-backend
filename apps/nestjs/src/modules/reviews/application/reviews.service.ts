@@ -1831,6 +1831,39 @@ export class ReviewsService {
     return { items: unscored, totalUnscored: unscored.length, totalPending: total, limit: n };
   }
 
+  async getInternalVerifiedCandidates() {
+    const rows = await this.dataSource.query(
+      `SELECT vts.origin_candidate_id AS candidate_id,
+              COALESCE(NULLIF(vts.sign_crop_url, ''), cand.sign_crop_url) AS s3_key,
+              tst.id AS sign_type_id,
+              tst.sign_code,
+              tst.name_vi,
+              tst.name_en,
+              sc.code AS category,
+              COALESCE(vts.last_verified_at, vts.created_at) AS verified_at
+       FROM verified_traffic_signs vts
+       JOIN traffic_sign_types tst ON tst.id = vts.sign_type_id
+       LEFT JOIN sign_categories sc ON sc.id = tst.category_id
+       LEFT JOIN unverified_sign_candidates cand ON cand.id = vts.origin_candidate_id
+       WHERE vts.origin_candidate_id IS NOT NULL
+         AND vts.status = 'ACTIVE'
+       ORDER BY COALESCE(vts.last_verified_at, vts.created_at) ASC`,
+    );
+    return {
+      total: rows.length,
+      items: rows.map((r: any) => ({
+        candidateId: r.candidate_id,
+        s3Key: r.s3_key,
+        signTypeId: Number(r.sign_type_id),
+        signCode: r.sign_code,
+        nameVi: r.name_vi,
+        nameEn: r.name_en,
+        category: r.category,
+        verifiedAt: r.verified_at ? new Date(r.verified_at).toISOString() : null,
+      })),
+    };
+  }
+
   /**
    * Special testing function: submit a review for 1 specific reviewer
    * and immediately evaluate consensus with single-reviewer rule.
