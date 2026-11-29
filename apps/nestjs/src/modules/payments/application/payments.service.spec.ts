@@ -1,4 +1,9 @@
-import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PaymentsService } from './payments.service';
 import { PaymentStatus } from '../infrastructure/persistence/payment-order.entity';
@@ -19,6 +24,7 @@ describe('PaymentsService (Phase 7 Payment Webhook Security & Idempotency)', () 
 
     ordersRepo = {
       findOne: jest.fn(),
+      count: jest.fn().mockResolvedValue(0),
       save: jest.fn(async (o: any) => o),
     };
 
@@ -30,6 +36,9 @@ describe('PaymentsService (Phase 7 Payment Webhook Security & Idempotency)', () 
     packagesRepo = {
       findOne: jest.fn(),
       find: jest.fn(),
+      create: jest.fn((dto: any) => ({ id: 9, ...dto })),
+      save: jest.fn(async (p: any) => p),
+      remove: jest.fn(async (p: any) => p),
     };
 
     walletsRepo = {
@@ -216,6 +225,86 @@ describe('PaymentsService (Phase 7 Payment Webhook Security & Idempotency)', () 
       expect(result.status).toBe(PaymentStatus.SUCCESS);
       expect(result.creditAmount).toBe(50);
       expect(dataSource.transaction).toHaveBeenCalled();
+    });
+  });
+
+  describe('Admin top-up package management', () => {
+    it('lists all packages ordered by id ascending', async () => {
+      const rows = [
+        { id: 1, packageName: 'Goi Co Ban', priceVnd: '20000.00', creditAmount: 40, isActive: true },
+        { id: 2, packageName: 'Goi Cu', priceVnd: '50000.00', creditAmount: 100, isActive: false },
+      ];
+      packagesRepo.find.mockResolvedValue(rows);
+
+      const result = await service.listAllPackagesAdmin();
+
+      expect(packagesRepo.find).toHaveBeenCalledWith({ order: { id: 'ASC' } });
+      expect(result).toEqual(rows);
+    });
+
+    it('creates a package with trimmed name and formatted priceVnd', async () => {
+      const created = await service.createPackage({
+        packageName: '  Goi Tieu Chuan  ',
+        priceVnd: 50000,
+        creditAmount: 120,
+      });
+
+      expect(packagesRepo.create).toHaveBeenCalledWith({
+        packageName: 'Goi Tieu Chuan',
+        priceVnd: '50000.00',
+        creditAmount: 120,
+        isActive: true,
+      });
+      expect(created.packageName).toBe('Goi Tieu Chuan');
+    });
+
+    it('rejects empty packageName after trim on create', async () => {
+      await expect(
+        service.createPackage({ packageName: '   ', priceVnd: 50000, creditAmount: 100 }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('updates and toggles existing package', async () => {
+      const existing = {
+        id: 3,
+        packageName: 'Goi Cu',
+        priceVnd: '20000.00',
+        creditAmount: 40,
+        isActive: true,
+      };
+      packagesRepo.findOne.mockResolvedValue(existing);
+
+      const updated = await service.updatePackage(3, {
+        packageName: 'Goi Moi',
+        priceVnd: 99000,
+        creditAmount: 250,
+      });
+
+      expect(updated.packageName).toBe('Goi Moi');
+      expect(updated.priceVnd).toBe('99000.00');
+      expect(updated.creditAmount).toBe(250);
+
+      const toggled = await service.togglePackage(3);
+      expect(toggled.isActive).toBe(false);
+    });
+
+    it('throws ConflictException when deleting a package with orders', async () => {
+      packagesRepo.findOne.mockResolvedValue({ id: 4, packageName: 'Goi A' });
+      ordersRepo.count.mockResolvedValue(2);
+
+      await expect(service.deletePackage(4)).rejects.toThrow(ConflictException);
+      expect(packagesRepo.remove).not.toHaveBeenCalled();
+    });
+
+    it('deletes an unused package', async () => {
+      const pkg = { id: 5, packageName: 'Goi Tam' };
+      packagesRepo.findOne.mockResolvedValue(pkg);
+      ordersRepo.count.mockResolvedValue(0);
+
+      const result = await service.deletePackage(5);
+
+      expect(packagesRepo.remove).toHaveBeenCalledWith(pkg);
+      expect(result).toEqual({ deleted: true, id: 5 });
     });
   });
 });

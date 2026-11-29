@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
@@ -17,6 +18,10 @@ import {
   TransactionType,
 } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { PaymentWebhookDto } from '../presentation/dto/payment-webhook.dto';
+import {
+  CreateTopupPackageDto,
+  UpdateTopupPackageDto,
+} from '../presentation/dto/topup-package.dto';
 
 @Injectable()
 export class PaymentsService {
@@ -39,6 +44,79 @@ export class PaymentsService {
       where: { isActive: true },
       order: { id: 'ASC' },
     });
+  }
+
+  async listAllPackagesAdmin() {
+    return this.packages.find({
+      order: { id: 'ASC' },
+    });
+  }
+
+  async createPackage(dto: CreateTopupPackageDto) {
+    const trimmedName = dto.packageName.trim();
+    if (!trimmedName) {
+      throw new BadRequestException('Package name cannot be empty');
+    }
+
+    const pkg = this.packages.create({
+      packageName: trimmedName,
+      priceVnd: Number(dto.priceVnd).toFixed(2),
+      creditAmount: dto.creditAmount,
+      isActive: dto.isActive ?? true,
+    });
+    return this.packages.save(pkg);
+  }
+
+  async updatePackage(id: number, dto: UpdateTopupPackageDto) {
+    const pkg = await this.packages.findOne({ where: { id } });
+    if (!pkg) {
+      throw new NotFoundException(`Top-up package #${id} not found`);
+    }
+
+    if (dto.packageName !== undefined) {
+      const trimmedName = dto.packageName.trim();
+      if (!trimmedName) {
+        throw new BadRequestException('Package name cannot be empty');
+      }
+      pkg.packageName = trimmedName;
+    }
+    if (dto.priceVnd !== undefined) {
+      pkg.priceVnd = Number(dto.priceVnd).toFixed(2);
+    }
+    if (dto.creditAmount !== undefined) {
+      pkg.creditAmount = dto.creditAmount;
+    }
+    if (dto.isActive !== undefined) {
+      pkg.isActive = dto.isActive;
+    }
+
+    return this.packages.save(pkg);
+  }
+
+  async togglePackage(id: number) {
+    const pkg = await this.packages.findOne({ where: { id } });
+    if (!pkg) {
+      throw new NotFoundException(`Top-up package #${id} not found`);
+    }
+    pkg.isActive = !pkg.isActive;
+    return this.packages.save(pkg);
+  }
+
+  async deletePackage(id: number) {
+    const pkg = await this.packages.findOne({ where: { id } });
+    if (!pkg) {
+      throw new NotFoundException(`Top-up package #${id} not found`);
+    }
+
+    const orderCount = await this.orders.count({ where: { packageId: id } });
+    if (orderCount > 0) {
+      throw new ConflictException(
+        'Cannot delete a package that already has payment orders; deactivate it instead.',
+      );
+    }
+
+    await this.packages.remove(pkg);
+    return { deleted: true, id };
   }
 
   /**
