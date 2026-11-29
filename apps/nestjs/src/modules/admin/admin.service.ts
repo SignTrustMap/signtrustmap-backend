@@ -283,7 +283,7 @@ export class AdminService {
                COUNT(*)::int AS total_votes,
                COUNT(CASE WHEN cr.vote = 1 THEN 1 END)::int AS voted_approve,
                COUNT(CASE WHEN cr.vote = -1 THEN 1 END)::int AS voted_reject,
-               COUNT(CASE WHEN usc.status IN ('PENDING_REVIEW', 'IN_CONSENSUS') THEN 1 END)::int AS pending_consensus,
+               COUNT(CASE WHEN usc.status IN ('PENDING_REVIEW', 'IN_CONSENSUS', 'WAITING_FOR_GPS') THEN 1 END)::int AS pending_consensus,
                MAX(cr.reviewed_at) AS last_review_at
              FROM candidate_reviews cr
              LEFT JOIN unverified_sign_candidates usc ON usc.id = cr.candidate_id
@@ -724,7 +724,7 @@ export class AdminService {
         `SELECT
            COUNT(*)::int AS total_votes,
            COUNT(DISTINCT reviewer_id)::int AS active_30d,
-           COUNT(CASE WHEN usc.status IN ('PENDING_REVIEW', 'IN_CONSENSUS') THEN 1 END)::int AS pending_consensus
+           COUNT(CASE WHEN usc.status IN ('PENDING_REVIEW', 'IN_CONSENSUS', 'WAITING_FOR_GPS') THEN 1 END)::int AS pending_consensus
          FROM candidate_reviews cr
          LEFT JOIN unverified_sign_candidates usc ON usc.id = cr.candidate_id
          WHERE cr.reviewed_at >= NOW() - INTERVAL '30 days'`,

@@ -45,6 +45,7 @@ CREATE TYPE "submission_status" AS ENUM (
 CREATE TYPE "candidate_status" AS ENUM (
   'PENDING_REVIEW',
   'IN_CONSENSUS',
+  'WAITING_FOR_GPS',
   'VERIFIED',
   'REJECTED',
   'ESCALATED_MODERATION',

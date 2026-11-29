@@ -2009,4 +2009,153 @@ describe('ReviewsService', () => {
       expect(res.review.id).toBe('vote-round-2');
     });
   });
+
+  describe('Flow 4: WAITING_FOR_GPS verification', () => {
+    it('checkInEligibility allows WAITING_FOR_GPS and enforces GPS geofence even when gps_enforcement_enabled is false', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-gps-1',
+          status: CandidateStatus.WAITING_FOR_GPS,
+        }),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([
+          { distance_meters: '85.0', target_lat: '21.0285', target_lon: '105.8542' },
+        ]),
+      } as any;
+      const paramService = {
+        getBoolean: jest.fn().mockResolvedValue(false),
+        getNumber: jest.fn().mockResolvedValue(50.0),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        dataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService,
+      );
+
+      const res = await service.checkInEligibility('cand-gps-1', 'rev-1', {
+        latitude: 21.0295,
+        longitude: 105.8555,
+      });
+
+      expect(res.eligible).toBe(false);
+      expect(res.verificationMode).toBe('GPS_ONLY');
+      expect(res.requiresClassVote).toBe(false);
+      expect(res.gpsEnforced).toBe(true);
+    });
+
+    it('vote on WAITING_FOR_GPS enforces GPS geofence, anchors missing geo estimation, locks class, and triggers consensus', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-gps-2',
+          status: CandidateStatus.WAITING_FOR_GPS,
+          predictedSignTypeId: 99,
+          selectedSignTypeId: 99,
+          reviewRound: 2,
+          votesCount: 0,
+          submission: { surveyorId: 'surveyor-1' },
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as any;
+      const reviewRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn((dto: any) => dto),
+        save: jest.fn(async (row: any) => ({ ...row, id: 'gps-rev-1' })),
+      } as any;
+      const consensusService = {
+        evaluate: jest.fn().mockResolvedValue(null),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([]), // No prior candidate_geo_estimations row
+      } as any;
+      const questClaimRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'claim-gps-1',
+          reviewerId: 'rev-1',
+          targetType: 'CANDIDATE_VALIDATION',
+          targetId: 'cand-gps-2',
+          status: 'CLAIMED',
+          expiresAt: new Date(Date.now() + 60_000),
+          timeLimitMinutes: 120,
+        }),
+        save: jest.fn(async (c: any) => c),
+      } as any;
+      const paramService = {
+        getBoolean: jest.fn().mockResolvedValue(false),
+        getNumber: jest.fn().mockResolvedValue(50.0),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        {} as any,
+        consensusService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        dataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaimRepo,
+        paramService,
+      );
+
+      await expect(
+        service.vote('rev-1', 'cand-gps-2', { vote: 1, questClaimId: 'claim-gps-1' }, true),
+      ).rejects.toThrow('Physical coordinates (latitude, longitude) are required');
+
+      const res = await service.vote(
+        'rev-1',
+        'cand-gps-2',
+        {
+          vote: 1,
+          suggestedSignTypeId: 123, // must be ignored/locked on WAITING_FOR_GPS
+          latitude: 10.7769,
+          longitude: 106.7009,
+          questClaimId: 'claim-gps-1',
+        },
+        true,
+      );
+
+      expect(res.review.id).toBe('gps-rev-1');
+      expect(reviewRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          suggestedSignTypeId: null,
+          reviewRound: 2,
+          questClaimId: 'claim-gps-1',
+        }),
+      );
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO candidate_geo_estimations'),
+        ['cand-gps-2', 106.7009, 10.7769],
+      );
+      expect(candidateRepo.update).toHaveBeenCalledWith(
+        'cand-gps-2',
+        expect.objectContaining({ votesCount: 1 }),
+      );
+      expect(consensusService.evaluate).toHaveBeenCalledWith('cand-gps-2');
+    });
+  });
 });

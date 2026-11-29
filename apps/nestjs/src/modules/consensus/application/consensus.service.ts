@@ -32,6 +32,8 @@ import {
   normalizeCardinalDirection,
 } from '../../sign-map/domain/cardinal-direction';
 
+const GPS_VERIFICATION_REQUIRED_COUNT = 3;
+
 @Injectable()
 export class ConsensusService {
   private readonly logger = new Logger(ConsensusService.name);
@@ -74,113 +76,17 @@ export class ConsensusService {
       return null;
     }
 
-    let config = await this.configRepo.findOne({ where: { isActive: true }, order: { effectiveFrom: 'DESC' } });
-    if (!config) {
-      config = {
-        id: 0,
-        approvalThreshold: 0.5,
-        rejectionThreshold: -0.5,
-        minVotesRequired: 3,
-        alphaSmoothingFactor: 0.1,
-        weightCorrect: 1.0,
-        penaltyFalse: 2.0,
-        minSampleBaseline: 5,
-        minReliabilityThreshold: 50.0,
-        consecutiveErrorLimit: 3,
-        suspensionCooldownDays: 7,
-        provisionalVoteWeight: 1.0,
-        provisionalMinReliabilityThreshold: 40.0,
-        provisionalConsecutiveErrorLimit: 2,
-        provisionalAutoBanEnabled: true,
-        createdBy: null,
-        isActive: true,
-        effectiveFrom: new Date(),
-      } as unknown as ConsensusConfig;
-    }
+    const config = await this.loadResolvedConfig();
 
-    // Dynamic parameter resolution from SystemParametersService
-    if (this.paramService) {
-      config = {
-        ...config,
-        approvalThreshold: await this.paramService.getNumber('consensus.approval_threshold', config.approvalThreshold),
-        rejectionThreshold: await this.paramService.getNumber('consensus.rejection_threshold', config.rejectionThreshold),
-        minVotesRequired: await this.paramService.getNumber('consensus.min_votes_required', config.minVotesRequired),
-        maxVotesLimit: await this.paramService.getNumber('consensus.max_votes_limit', config.maxVotesLimit ?? 9),
-        alphaSmoothingFactor: await this.paramService.getNumber('consensus.alpha_smoothing_factor', config.alphaSmoothingFactor),
-        weightCorrect: await this.paramService.getNumber('consensus.weight_correct', config.weightCorrect),
-        penaltyFalse: await this.paramService.getNumber('consensus.penalty_false', config.penaltyFalse),
-        minSampleBaseline: await this.paramService.getNumber('consensus.min_sample_baseline', config.minSampleBaseline),
-        minReliabilityThreshold: await this.paramService.getNumber('consensus.min_reliability_threshold', config.minReliabilityThreshold),
-        consecutiveErrorLimit: await this.paramService.getNumber('consensus.consecutive_error_limit', config.consecutiveErrorLimit),
-        suspensionCooldownDays: await this.paramService.getNumber('consensus.suspension_cooldown_days', config.suspensionCooldownDays),
-        provisionalVoteWeight: await this.paramService.getNumber('consensus.provisional_vote_weight', config.provisionalVoteWeight),
-      } as ConsensusConfig;
-    }
-
-    if (config.rejectionThreshold > 0) {
-      config.rejectionThreshold = -Math.abs(config.rejectionThreshold);
-    } else if (config.rejectionThreshold > -0.1) {
-      config.rejectionThreshold = -0.5;
+    if (candidate.status === CandidateStatus.WAITING_FOR_GPS) {
+      return this.evaluateWaitingForGps(candidate, config);
     }
 
     const currentRound = candidate.reviewRound ?? 1;
     const reviews = await this.reviewRepo.find({ where: { candidateId, reviewRound: currentRound } });
     if (reviews.length < config.minVotesRequired) return null;
 
-    let score = 0;
-    const voterDetails: Array<{
-      reviewerId: string;
-      weight: number;
-      vote: number;
-      suggestedSignTypeId: number | null;
-      questClaimId?: string | null;
-    }> = [];
-
-    for (const r of reviews) {
-      let profile: any = null;
-      if (this.reviewerProfileRepo && typeof this.reviewerProfileRepo.findOne === 'function') {
-        profile = await this.reviewerProfileRepo.findOne({
-          where: { userId: r.reviewerId },
-        });
-      }
-      if (!profile && typeof this.dataSource?.query === 'function') {
-        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-        const rows: any[] = await this.dataSource.query(
-          'SELECT reliability_score, is_provisional, total_correct_votes, total_false_votes FROM reviewer_profiles WHERE user_id=$1',
-          [r.reviewerId],
-        );
-        if (rows.length > 0) profile = rows[0];
-      }
-
-      let w = config.provisionalVoteWeight ?? 0.5;
-      if (profile) {
-        const rawScore = Number(profile.reliabilityScore ?? profile.reliability_score ?? 100);
-        const relPct = rawScore <= 1.0 ? rawScore * 100 : rawScore;
-        const correctVotes = Number(profile.totalCorrectVotes ?? profile.total_correct_votes ?? 0);
-        const falseVotes = Number(profile.totalFalseVotes ?? profile.total_false_votes ?? 0);
-        const totalVotes = correctVotes + falseVotes;
-        // Sample baseline gate: provisional if < 5 reviews
-        const isProvisional =
-          profile.isProvisional !== undefined
-            ? Boolean(profile.isProvisional)
-            : profile.is_provisional !== undefined
-              ? Boolean(profile.is_provisional)
-              : (profile.totalCorrectVotes !== undefined || profile.total_correct_votes !== undefined)
-                ? totalVotes < (config.minSampleBaseline ?? 5)
-                : false;
-
-        w = isProvisional ? (config.provisionalVoteWeight ?? 0.5) : Math.max(0.1, Number((relPct / 100).toFixed(4)));
-      }
-
-      score += w * r.vote;
-      voterDetails.push({
-        reviewerId: r.reviewerId,
-        weight: w,
-        vote: r.vote,
-        suggestedSignTypeId: r.suggestedSignTypeId,
-        questClaimId: r.questClaimId ?? null,
-      });
-    }
+    const { score, voterDetails } = await this.scoreReviews(reviews, config);
 
     const maxVotes = config.maxVotesLimit ?? Math.max(config.minVotesRequired * 2, 9);
     let outcome: ConsensusOutcome | null = null;
@@ -222,6 +128,171 @@ export class ConsensusService {
     }
 
     return this.executeOutcome(candidate, config, score, outcome, winningVote, voterDetails);
+  }
+
+  private async evaluateWaitingForGps(
+    candidate: UnverifiedSignCandidate,
+    config: ConsensusConfig,
+  ): Promise<ConsensusLog | null> {
+    const currentRound = candidate.reviewRound ?? 1;
+    const reviews = await this.reviewRepo.find({
+      where: { candidateId: candidate.id, reviewRound: currentRound },
+    });
+
+    const uniqueByReviewer = new Map<string, CandidateReview>();
+    for (const review of reviews) {
+      if (!uniqueByReviewer.has(review.reviewerId)) {
+        uniqueByReviewer.set(review.reviewerId, review);
+      }
+    }
+    const uniqueReviews = Array.from(uniqueByReviewer.values());
+    const successfulGpsReviews = uniqueReviews.filter((r) => r.vote === 1);
+    const rejectedGpsReviews = uniqueReviews.filter((r) => r.vote === -1);
+
+    if (successfulGpsReviews.length >= GPS_VERIFICATION_REQUIRED_COUNT) {
+      const finalizedSignTypeId = candidate.selectedSignTypeId ?? candidate.predictedSignTypeId;
+      const { voterDetails } = await this.scoreReviews(successfulGpsReviews, config);
+
+      const log = this.logRepo.create({
+        candidateId: candidate.id,
+        configId: config.id || 1,
+        calculatedScore: successfulGpsReviews.length,
+        finalOutcome: ConsensusOutcome.APPROVED,
+        verifiedSignTypeId: finalizedSignTypeId,
+      } as any);
+      const savedLog = (await this.logRepo.save(log)) as unknown as ConsensusLog;
+
+      await this.handleApproved(candidate, finalizedSignTypeId, savedLog, voterDetails, 1, config);
+      return savedLog;
+    }
+
+    if (rejectedGpsReviews.length >= GPS_VERIFICATION_REQUIRED_COUNT) {
+      const { voterDetails } = await this.scoreReviews(rejectedGpsReviews, config);
+
+      const log = this.logRepo.create({
+        candidateId: candidate.id,
+        configId: config.id || 1,
+        calculatedScore: -rejectedGpsReviews.length,
+        finalOutcome: ConsensusOutcome.REJECTED,
+        verifiedSignTypeId: null,
+      } as any);
+      const savedLog = (await this.logRepo.save(log)) as unknown as ConsensusLog;
+
+      await this.handleRejected(candidate, voterDetails, -1, config, savedLog);
+      return savedLog;
+    }
+
+    return null;
+  }
+
+  private async loadResolvedConfig(): Promise<ConsensusConfig> {
+    let config = await this.configRepo.findOne({ where: { isActive: true }, order: { effectiveFrom: 'DESC' } });
+    if (!config) {
+      config = {
+        id: 0,
+        approvalThreshold: 0.5,
+        rejectionThreshold: -0.5,
+        minVotesRequired: 3,
+        alphaSmoothingFactor: 0.1,
+        weightCorrect: 1.0,
+        penaltyFalse: 2.0,
+        minSampleBaseline: 5,
+        minReliabilityThreshold: 50.0,
+        consecutiveErrorLimit: 3,
+        suspensionCooldownDays: 7,
+        provisionalVoteWeight: 1.0,
+        provisionalMinReliabilityThreshold: 40.0,
+        provisionalConsecutiveErrorLimit: 2,
+        provisionalAutoBanEnabled: true,
+        createdBy: null,
+        isActive: true,
+        effectiveFrom: new Date(),
+      } as unknown as ConsensusConfig;
+    }
+
+    if (this.paramService) {
+      config = {
+        ...config,
+        approvalThreshold: await this.paramService.getNumber('consensus.approval_threshold', config.approvalThreshold),
+        rejectionThreshold: await this.paramService.getNumber('consensus.rejection_threshold', config.rejectionThreshold),
+        minVotesRequired: await this.paramService.getNumber('consensus.min_votes_required', config.minVotesRequired),
+        maxVotesLimit: await this.paramService.getNumber('consensus.max_votes_limit', config.maxVotesLimit ?? 9),
+        alphaSmoothingFactor: await this.paramService.getNumber('consensus.alpha_smoothing_factor', config.alphaSmoothingFactor),
+        weightCorrect: await this.paramService.getNumber('consensus.weight_correct', config.weightCorrect),
+        penaltyFalse: await this.paramService.getNumber('consensus.penalty_false', config.penaltyFalse),
+        minSampleBaseline: await this.paramService.getNumber('consensus.min_sample_baseline', config.minSampleBaseline),
+        minReliabilityThreshold: await this.paramService.getNumber('consensus.min_reliability_threshold', config.minReliabilityThreshold),
+        consecutiveErrorLimit: await this.paramService.getNumber('consensus.consecutive_error_limit', config.consecutiveErrorLimit),
+        suspensionCooldownDays: await this.paramService.getNumber('consensus.suspension_cooldown_days', config.suspensionCooldownDays),
+        provisionalVoteWeight: await this.paramService.getNumber('consensus.provisional_vote_weight', config.provisionalVoteWeight),
+      } as ConsensusConfig;
+    }
+
+    if (config.rejectionThreshold > 0) {
+      config.rejectionThreshold = -Math.abs(config.rejectionThreshold);
+    } else if (config.rejectionThreshold > -0.1) {
+      config.rejectionThreshold = -0.5;
+    }
+
+    return config;
+  }
+
+  private async scoreReviews(reviews: CandidateReview[], config: ConsensusConfig) {
+    let score = 0;
+    const voterDetails: Array<{
+      reviewerId: string;
+      weight: number;
+      vote: number;
+      suggestedSignTypeId: number | null;
+      questClaimId?: string | null;
+    }> = [];
+
+    for (const r of reviews) {
+      let profile: any = null;
+      if (this.reviewerProfileRepo && typeof this.reviewerProfileRepo.findOne === 'function') {
+        profile = await this.reviewerProfileRepo.findOne({
+          where: { userId: r.reviewerId },
+        });
+      }
+      if (!profile && typeof this.dataSource?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        const rows: any[] = await this.dataSource.query(
+          'SELECT reliability_score, is_provisional, total_correct_votes, total_false_votes FROM reviewer_profiles WHERE user_id=$1',
+          [r.reviewerId],
+        );
+        if (rows.length > 0) profile = rows[0];
+      }
+
+      let w = config.provisionalVoteWeight ?? 0.5;
+      if (profile) {
+        const rawScore = Number(profile.reliabilityScore ?? profile.reliability_score ?? 100);
+        const relPct = rawScore <= 1.0 ? rawScore * 100 : rawScore;
+        const correctVotes = Number(profile.totalCorrectVotes ?? profile.total_correct_votes ?? 0);
+        const falseVotes = Number(profile.totalFalseVotes ?? profile.total_false_votes ?? 0);
+        const totalVotes = correctVotes + falseVotes;
+        const isProvisional =
+          profile.isProvisional !== undefined
+            ? Boolean(profile.isProvisional)
+            : profile.is_provisional !== undefined
+              ? Boolean(profile.is_provisional)
+              : (profile.totalCorrectVotes !== undefined || profile.total_correct_votes !== undefined)
+                ? totalVotes < (config.minSampleBaseline ?? 5)
+                : false;
+
+        w = isProvisional ? (config.provisionalVoteWeight ?? 0.5) : Math.max(0.1, Number((relPct / 100).toFixed(4)));
+      }
+
+      score += w * r.vote;
+      voterDetails.push({
+        reviewerId: r.reviewerId,
+        weight: w,
+        vote: r.vote,
+        suggestedSignTypeId: r.suggestedSignTypeId,
+        questClaimId: r.questClaimId ?? null,
+      });
+    }
+
+    return { score, voterDetails };
   }
 
   private async executeOutcome(
@@ -334,6 +405,83 @@ export class ConsensusService {
           bearingToCardinalDirection(bearing);
       }
     } catch {}
+
+    if (lon == null || lat == null) {
+      // Fallback 1: average verified reviewer GPS locations from candidate_reviews
+      if (typeof this.dataSource?.query === 'function') {
+        try {
+          const currentRound = candidate.reviewRound ?? 1;
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS coordinate fallback
+          const reviewGeoRows: any[] = await this.dataSource.query(
+            `SELECT ST_X(reviewer_location::geometry) AS lon,
+                    ST_Y(reviewer_location::geometry) AS lat
+             FROM candidate_reviews
+             WHERE candidate_id = $1
+               AND review_round = $2
+               AND vote = 1
+               AND reviewer_location IS NOT NULL
+             ORDER BY reviewed_at ASC`,
+            [candidate.id, currentRound],
+          );
+          const validPoints = reviewGeoRows
+            .map((r) => ({ lon: Number(r.lon), lat: Number(r.lat) }))
+            .filter((p) => Number.isFinite(p.lon) && Number.isFinite(p.lat));
+          if (validPoints.length > 0) {
+            lon = Number((validPoints.reduce((acc, p) => acc + p.lon, 0) / validPoints.length).toFixed(7));
+            lat = Number((validPoints.reduce((acc, p) => acc + p.lat, 0) / validPoints.length).toFixed(7));
+          }
+        } catch {}
+      }
+
+      // Fallback 2: check survey_submissions.note for GPS: lat, lon
+      if ((lon == null || lat == null) && candidate.submissionId && typeof this.dataSource?.query === 'function') {
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback GPS note extraction
+          const subRows: any[] = await this.dataSource.query(
+            'SELECT note, cardinal_direction FROM survey_submissions WHERE id = $1',
+            [candidate.submissionId],
+          );
+          if (subRows[0]?.note) {
+            const m = String(subRows[0].note).match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/);
+            if (m) {
+              const parsedLat = parseFloat(m[1]);
+              const parsedLon = parseFloat(m[2]);
+              if (Number.isFinite(parsedLat) && Number.isFinite(parsedLon)) {
+                lat = parsedLat;
+                lon = parsedLon;
+              }
+            }
+          }
+          if (!cardinalDirection && subRows[0]?.cardinal_direction) {
+            cardinalDirection = normalizeCardinalDirection(subRows[0].cardinal_direction);
+          }
+        } catch {}
+      }
+
+      // Persist resolved GPS coordinates back into candidate_geo_estimations for consistency
+      if (lon != null && lat != null && typeof this.dataSource?.query === 'function') {
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS geometry upsert
+          await this.dataSource.query(
+            `INSERT INTO candidate_geo_estimations (
+               candidate_id, vehicle_location, sign_location, estimated_distance, bearing_angle, cardinal_direction, projection_method
+             ) VALUES (
+               $1,
+               ST_SetSRID(ST_MakePoint($2, $3), 4326),
+               ST_SetSRID(ST_MakePoint($2, $3), 4326),
+               0,
+               0,
+               $4,
+               'reviewer_gps_verified'
+             )
+             ON CONFLICT (candidate_id) DO UPDATE SET
+               sign_location = COALESCE(candidate_geo_estimations.sign_location, EXCLUDED.sign_location),
+               vehicle_location = COALESCE(candidate_geo_estimations.vehicle_location, EXCLUDED.vehicle_location)`,
+            [candidate.id, lon, lat, cardinalDirection],
+          );
+        } catch {}
+      }
+    }
 
     if (lon == null || lat == null) {
       this.logger.warn(`Candidate ${candidate.id} approved without GPS geo estimation. Skipping map creation.`);

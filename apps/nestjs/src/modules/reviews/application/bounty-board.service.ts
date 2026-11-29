@@ -78,20 +78,22 @@ export class BountyBoardService {
           c.best_frame_url,
           c.confidence_score,
           c.spatial_confidence,
+          c.status AS target_status,
           c.bounty_credits,
           c.votes_count,
           c.is_promoted,
-          t.id AS sign_type_id,
+          COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id) AS sign_type_id,
           t.sign_code AS sign_code,
           t.name_vi AS sign_name,
+          s.note AS submission_note,
           COALESCE(ST_Y(cge.sign_location::geometry), ST_Y(cge.vehicle_location::geometry)) AS latitude,
           COALESCE(ST_X(cge.sign_location::geometry), ST_X(cge.vehicle_location::geometry)) AS longitude
-          ${hasCoords ? `, ST_DistanceSphere(ST_SetSRID(ST_MakePoint($1, $2), 4326), cge.sign_location) AS distance_meters` : ''}
+          ${hasCoords ? `, ST_DistanceSphere(ST_SetSRID(ST_MakePoint($1, $2), 4326), COALESCE(cge.sign_location, cge.vehicle_location)) AS distance_meters` : ''}
         FROM unverified_sign_candidates c
-        LEFT JOIN traffic_sign_types t ON c.predicted_sign_type_id = t.id
+        LEFT JOIN traffic_sign_types t ON COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id) = t.id
         LEFT JOIN candidate_geo_estimations cge ON c.id = cge.candidate_id
         LEFT JOIN survey_submissions s ON c.submission_id = s.id
-        WHERE c.status IN ('PENDING_REVIEW', 'IN_CONSENSUS')
+        WHERE c.status IN ('PENDING_REVIEW', 'IN_CONSENSUS', 'WAITING_FOR_GPS')
           AND (s.surveyor_id IS NULL OR s.surveyor_id != $${hasCoords ? 3 : 1})
           AND NOT EXISTS (
             SELECT 1 FROM candidate_reviews cr 
@@ -111,7 +113,10 @@ export class BountyBoardService {
       const params: any[] = hasCoords ? [query.longitude, query.latitude, userId] : [userId];
 
       if (hasCoords) {
-        candidateSql += ` AND cge.sign_location IS NOT NULL AND ST_DistanceSphere(ST_SetSRID(ST_MakePoint($1, $2), 4326), cge.sign_location) <= $4 ORDER BY distance_meters ASC LIMIT 50`;
+        candidateSql += ` AND (
+          (COALESCE(cge.sign_location, cge.vehicle_location) IS NOT NULL AND ST_DistanceSphere(ST_SetSRID(ST_MakePoint($1, $2), 4326), COALESCE(cge.sign_location, cge.vehicle_location)) <= $4)
+          OR (c.status = 'WAITING_FOR_GPS' AND COALESCE(cge.sign_location, cge.vehicle_location) IS NULL)
+        ) ORDER BY (c.status = 'WAITING_FOR_GPS' AND COALESCE(cge.sign_location, cge.vehicle_location) IS NULL) ASC, distance_meters ASC NULLS LAST LIMIT 50`;
         params.push(radiusMeters);
       } else {
         candidateSql += ` ORDER BY c.is_promoted DESC, c.created_at DESC LIMIT 50`;
@@ -128,10 +133,29 @@ export class BountyBoardService {
           escalatedBonus = Math.floor(n * escalationMultiplier * baseReward);
         }
 
+        const targetStatus = row.target_status ?? CandidateStatus.PENDING_REVIEW;
+        const isGpsOnly = targetStatus === CandidateStatus.WAITING_FOR_GPS;
+        let lat = this.toFiniteNumber(row.latitude);
+        let lon = this.toFiniteNumber(row.longitude);
+        if ((lat == null || lon == null) && row.submission_note) {
+          const parsed = this.parseNoteGps(row.submission_note);
+          if (parsed) {
+            lat = parsed.lat;
+            lon = parsed.lon;
+          }
+        }
+
         quests.push({
           targetType: QuestTargetType.CANDIDATE_VALIDATION,
           targetId: row.id,
-          title: row.sign_name ? `Verify ${row.sign_name} (${row.sign_code})` : 'Verify Traffic Sign Candidate',
+          targetStatus,
+          verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
+          requiresClassVote: !isGpsOnly,
+          requiredGpsVerifications: isGpsOnly ? 3 : null,
+          title: isGpsOnly
+            ? (row.sign_name ? `Verify GPS: ${row.sign_name} (${row.sign_code})` : 'Verify GPS Location for Traffic Sign')
+            : (row.sign_name ? `Verify ${row.sign_name} (${row.sign_code})` : 'Verify Traffic Sign Candidate'),
+          signTypeId: this.toFiniteNumber(row.sign_type_id),
           signCode: row.sign_code,
           signName: row.sign_name,
           signCropUrl: row.sign_crop_url,
@@ -139,8 +163,8 @@ export class BountyBoardService {
           roadName: null,
           displayAddress: null,
           nearestLocation: null,
-          latitude: this.toFiniteNumber(row.latitude),
-          longitude: this.toFiniteNumber(row.longitude),
+          latitude: lat,
+          longitude: lon,
           distanceMeters: this.toFiniteNumber(row.distance_meters),
           votesCount: n,
           isPromoted: row.is_promoted,
@@ -434,10 +458,15 @@ export class BountyBoardService {
     const signCode = meta?.sign_code ?? null;
     const signName = meta?.sign_name ?? null;
     const isCandidate = claim.targetType === QuestTargetType.CANDIDATE_VALIDATION;
+    const isGpsOnly = isCandidate && meta?.target_status === CandidateStatus.WAITING_FOR_GPS;
     const title = isCandidate
-      ? signName
-        ? `Verify ${signName}${signCode ? ` (${signCode})` : ''}`
-        : 'Verify Traffic Sign Candidate'
+      ? isGpsOnly
+        ? signName
+          ? `Verify GPS: ${signName}${signCode ? ` (${signCode})` : ''}`
+          : 'Verify GPS Location for Traffic Sign'
+        : signName
+          ? `Verify ${signName}${signCode ? ` (${signCode})` : ''}`
+          : 'Verify Traffic Sign Candidate'
       : `Revalidate Sign: ${signName || signCode || 'Traffic Sign'}`;
 
     const latitude = meta?.latitude ?? null;
@@ -450,6 +479,9 @@ export class BountyBoardService {
     return {
       ...claim,
       title,
+      verificationMode: isCandidate ? (isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS') : 'REVALIDATION',
+      requiresClassVote: isCandidate ? !isGpsOnly : false,
+      requiredGpsVerifications: isGpsOnly ? 3 : null,
       totalRewardCredits,
       remainingSeconds,
       isExpired,
@@ -743,7 +775,8 @@ export class BountyBoardService {
 
       if (
         candidate.status !== CandidateStatus.PENDING_REVIEW &&
-        candidate.status !== CandidateStatus.IN_CONSENSUS
+        candidate.status !== CandidateStatus.IN_CONSENSUS &&
+        candidate.status !== CandidateStatus.WAITING_FOR_GPS
       ) {
         throw new BadRequestException(`Candidate is not eligible for review (status: ${candidate.status}).`);
       }

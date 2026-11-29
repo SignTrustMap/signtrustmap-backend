@@ -5,6 +5,7 @@ import { SurveySubmission } from './survey-submission.entity';
 export enum CandidateStatus {
   PENDING_REVIEW = 'PENDING_REVIEW',
   IN_CONSENSUS = 'IN_CONSENSUS',
+  WAITING_FOR_GPS = 'WAITING_FOR_GPS',
   VERIFIED = 'VERIFIED',
   REJECTED = 'REJECTED',
   ESCALATED_MODERATION = 'ESCALATED_MODERATION',

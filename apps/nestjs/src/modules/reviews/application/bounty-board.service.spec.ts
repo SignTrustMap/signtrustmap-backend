@@ -638,4 +638,74 @@ describe('BountyBoardService', () => {
       });
     });
   });
+
+  describe('Flow 4: WAITING_FOR_GPS quests', () => {
+    it('returns WAITING_FOR_GPS candidates with GPS_ONLY verificationMode and allows GPS-less candidates when coordinates are supplied', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            id: 'cand-gps-1',
+            submission_id: 'sub-gps-1',
+            sign_crop_url: 'crops/gps-1.jpg',
+            best_frame_url: 'frames/gps-1.jpg',
+            confidence_score: 0.95,
+            spatial_confidence: 'HIGH',
+            target_status: 'WAITING_FOR_GPS',
+            bounty_credits: 15,
+            votes_count: 1,
+            is_promoted: true,
+            sign_type_id: 99,
+            sign_code: 'P.140',
+            sign_name: 'Biển mới',
+            latitude: null,
+            longitude: null,
+            distance_meters: null,
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      const quests = await service.getAvailableQuests('reviewer-1', {
+        latitude: 10.7769,
+        longitude: 106.7009,
+        radiusKm: 10,
+      });
+
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining("c.status IN ('PENDING_REVIEW', 'IN_CONSENSUS', 'WAITING_FOR_GPS')"),
+        [106.7009, 10.7769, 'reviewer-1', 10000],
+      );
+      expect(quests).toHaveLength(1);
+      expect(quests[0]).toMatchObject({
+        targetType: QuestTargetType.CANDIDATE_VALIDATION,
+        targetId: 'cand-gps-1',
+        targetStatus: 'WAITING_FOR_GPS',
+        verificationMode: 'GPS_ONLY',
+        requiresClassVote: false,
+        requiredGpsVerifications: 3,
+        signTypeId: 99,
+        signCode: 'P.140',
+        totalRewardCredits: 22,
+      });
+    });
+
+    it('allows claiming a WAITING_FOR_GPS candidate quest', async () => {
+      candidateRepo.findOne.mockResolvedValue({
+        id: 'cand-gps-claim',
+        status: 'WAITING_FOR_GPS',
+        reviewRound: 2,
+        bountyCredits: 15,
+        votesCount: 0,
+        submission: { surveyorId: 'surveyor-other' },
+      });
+
+      const claim = await service.claimQuest('reviewer-1', {
+        targetType: QuestTargetType.CANDIDATE_VALIDATION,
+        targetId: 'cand-gps-claim',
+      });
+
+      expect(claim.targetId).toBe('cand-gps-claim');
+      expect(claim.baseRewardCredits).toBe(15);
+    });
+  });
 });

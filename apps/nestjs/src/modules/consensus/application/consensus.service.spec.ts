@@ -741,5 +741,162 @@ describe('ConsensusService', () => {
         status: CandidateStatus.IN_CONSENSUS,
       });
     });
+
+    it('keeps WAITING_FOR_GPS candidate pending until 3 distinct reviewers verify GPS even with SINGLE_VOTE_CONSENSUS enabled', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 1,
+          alphaSmoothingFactor: 0.1,
+        }),
+      } as unknown as Repository<ConsensusConfig>;
+      const logRepo = {
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 'log-gps' })),
+      } as unknown as Repository<ConsensusLog>;
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-wait-gps',
+          status: CandidateStatus.WAITING_FOR_GPS,
+          predictedSignTypeId: 99,
+          selectedSignTypeId: 99,
+          reviewRound: 2,
+          signCropUrl: 'sign.jpg',
+          submissionId: 'sub-1',
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Repository<UnverifiedSignCandidate>;
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { reviewerId: 'rev-1', vote: 1, reviewRound: 2 },
+          { reviewerId: 'rev-2', vote: 1, reviewRound: 2 },
+        ]),
+      } as unknown as Repository<CandidateReview>;
+      const systemSwitchService = {
+        isEnabled: jest.fn().mockResolvedValue(true),
+      };
+
+      const service = new ConsensusService(
+        configRepo,
+        logRepo,
+        candidateRepo,
+        reviewRepo,
+        { query: jest.fn().mockResolvedValue([]) } as unknown as DataSource,
+        { resolveRewardAmount: jest.fn(), creditUser: jest.fn() } as unknown as WalletService,
+        { createBulk: jest.fn() } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        systemSwitchService as any,
+      );
+
+      const res = await service.evaluate('cand-wait-gps');
+      expect(res).toBeNull();
+      expect(candidateRepo.update).not.toHaveBeenCalled();
+      expect(logRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('publishes WAITING_FOR_GPS candidate directly to VERIFIED + verified_traffic_signs when 3 GPS verifications succeed and uses reviewer GPS fallback', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 3,
+          alphaSmoothingFactor: 0.1,
+        }),
+      } as unknown as Repository<ConsensusConfig>;
+      const logRepo = {
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 'log-gps-3' })),
+      } as unknown as Repository<ConsensusLog>;
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-wait-gps-ready',
+          status: CandidateStatus.WAITING_FOR_GPS,
+          predictedSignTypeId: 10,
+          selectedSignTypeId: 99,
+          reviewRound: 2,
+          bountyCredits: 15,
+          signCropUrl: 'sign.jpg',
+          submissionId: 'sub-gps-1',
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Repository<UnverifiedSignCandidate>;
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { reviewerId: 'rev-1', vote: 1, reviewRound: 2, suggestedSignTypeId: 10 },
+          { reviewerId: 'rev-2', vote: 1, reviewRound: 2, suggestedSignTypeId: 10 },
+          { reviewerId: 'rev-3', vote: 1, reviewRound: 2, suggestedSignTypeId: 10 },
+        ]),
+      } as unknown as Repository<CandidateReview>;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT reliability_score')) {
+          return [{ reliability_score: 100, is_provisional: false, total_correct_votes: 10, total_false_votes: 0 }];
+        }
+        if (sql.includes('FROM candidate_geo_estimations')) {
+          return []; // initially missing candidate_geo_estimations
+        }
+        if (sql.includes('FROM candidate_reviews') && sql.includes('reviewer_location')) {
+          return [
+            { lon: 106.7001, lat: 10.7761 },
+            { lon: 106.7002, lat: 10.7762 },
+            { lon: 106.7003, lat: 10.7763 },
+          ];
+        }
+        if (sql.includes('SELECT id FROM verified_traffic_signs')) {
+          return [{ id: 'vsign-gps-3' }];
+        }
+        return [];
+      });
+      const wallet = {
+        resolveRewardAmount: jest.fn().mockResolvedValue(5),
+        creditUser: jest.fn().mockResolvedValue(undefined),
+      } as unknown as WalletService;
+      const notifications = {
+        createBulk: jest.fn().mockResolvedValue(undefined),
+      } as unknown as NotificationsService;
+
+      const service = new ConsensusService(
+        configRepo,
+        logRepo,
+        candidateRepo,
+        reviewRepo,
+        { query } as unknown as DataSource,
+        wallet,
+        notifications,
+      );
+
+      const res = await service.evaluate('cand-wait-gps-ready');
+
+      expect(res).toMatchObject({
+        id: 'log-gps-3',
+        finalOutcome: 'APPROVED',
+        verifiedSignTypeId: 99,
+      });
+      expect(candidateRepo.update).toHaveBeenCalledWith('cand-wait-gps-ready', {
+        status: CandidateStatus.VERIFIED,
+      });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO candidate_geo_estimations'),
+        ['cand-wait-gps-ready', 106.7002, 10.7762, null],
+      );
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO verified_traffic_signs'),
+        [99, 'cand-wait-gps-ready', 106.7002, 10.7762, null, null, 'sign.jpg', null, null, null],
+      );
+      expect(wallet.creditUser).toHaveBeenCalledTimes(3);
+    });
   });
 });

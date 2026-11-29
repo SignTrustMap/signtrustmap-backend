@@ -856,7 +856,10 @@ describe('ModerationService (Scenario #4: missing sign type)', () => {
       { id: 'C1', status: CandidateStatus.MISSING_TYPE_HOLD },
       expect.objectContaining({
         predictedSignTypeId: 42,
-        status: CandidateStatus.PENDING_REVIEW,
+        selectedSignTypeId: 42,
+        selectedBy: 'staff-1',
+        selectionReason: 'STAFF_ADMIN_CLASS_FINALIZED',
+        status: CandidateStatus.WAITING_FOR_GPS,
         reviewRound: 2,
         votesCount: 0,
         firstVotedAt: null,
@@ -1568,7 +1571,10 @@ describe('ModerationService (Scenario #4: missing sign type)', () => {
       { id: 'C-BOOST', status: CandidateStatus.NEW_TYPE_HOLD },
       expect.objectContaining({
         predictedSignTypeId: 99,
-        status: CandidateStatus.PENDING_REVIEW,
+        selectedSignTypeId: 99,
+        selectedBy: 'ADMIN1',
+        selectionReason: 'STAFF_ADMIN_CLASS_FINALIZED',
+        status: CandidateStatus.WAITING_FOR_GPS,
         reviewRound: 2,
         votesCount: 0,
         firstVotedAt: null,

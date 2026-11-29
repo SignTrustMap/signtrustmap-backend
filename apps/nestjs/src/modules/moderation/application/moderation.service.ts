@@ -2108,7 +2108,7 @@ export class ModerationService {
 
     if (report.candidateId) {
       try {
-        await this.releaseCandidate(report.candidateId, created.id);
+        await this.releaseCandidate(report.candidateId, created.id, staffId, CandidateStatus.WAITING_FOR_GPS);
       } catch (e: any) {
         this.logger.warn('Failed to release candidate ' + report.candidateId + ': ' + (e as any)?.message);
       }
@@ -3109,6 +3109,9 @@ export class ModerationService {
     report.reviewedBy = staffId;
     report.staffNotes = dto.actionNote ?? dto.resolutionNote ?? null;
     await this.missing.save(report);
+    if (report.candidateId) {
+      await this.releaseCandidate(report.candidateId, saved.id, staffId, CandidateStatus.WAITING_FOR_GPS);
+    }
     this.logger.log('Approved report ' + reportId + ' -> created TrafficSignType #' + saved.id + ' (' + signCode + ')');
   }
   private async handleMergedReport(reportId: string, staffId: string, dto: ResolveCaseDto, targetSignTypeId: number) {
@@ -3122,7 +3125,7 @@ export class ModerationService {
     report.reviewedBy = staffId;
     report.staffNotes = dto.actionNote ?? dto.resolutionNote ?? null;
     await this.missing.save(report);
-    if (report.candidateId) await this.releaseCandidate(report.candidateId, targetSignTypeId);
+    if (report.candidateId) await this.releaseCandidate(report.candidateId, targetSignTypeId, staffId, CandidateStatus.PENDING_REVIEW);
     this.logger.log('Merged report ' + reportId + ' -> existing TrafficSignType #' + targetSignTypeId);
   }
 
@@ -3270,19 +3273,33 @@ export class ModerationService {
     return baseBounty + bonus;
   }
 
-  private async releaseCandidate(candidateId: string, signTypeId: number): Promise<void> {
+  private async releaseCandidate(
+    candidateId: string,
+    signTypeId: number,
+    resolvedBy?: string,
+    targetStatus: CandidateStatus = CandidateStatus.WAITING_FOR_GPS,
+  ): Promise<void> {
     try {
       const existing = await this.candRepo?.findOne?.({ where: { id: candidateId } });
       const nextRound = (existing?.reviewRound ?? 1) + 1;
       const boostedBounty = await this.computeRepublishedBountyCredits(existing?.bountyCredits);
       const now = new Date();
+      const isGpsWait = targetStatus === CandidateStatus.WAITING_FOR_GPS;
 
       if (this.candRepo && typeof this.candRepo.update === 'function') {
         await this.candRepo.update(
           { id: candidateId, status: CandidateStatus.NEW_TYPE_HOLD },
           {
             predictedSignTypeId: signTypeId,
-            status: CandidateStatus.PENDING_REVIEW,
+            ...(isGpsWait
+              ? {
+                  selectedSignTypeId: signTypeId,
+                  selectedBy: resolvedBy ?? existing?.selectedBy ?? null,
+                  selectedAt: now,
+                  selectionReason: 'STAFF_ADMIN_CLASS_FINALIZED',
+                }
+              : {}),
+            status: targetStatus,
             reviewRound: nextRound,
             votesCount: 0,
             firstVotedAt: null,
@@ -3296,7 +3313,11 @@ export class ModerationService {
         await this.dataSource.query(
           `UPDATE unverified_sign_candidates
            SET predicted_sign_type_id = $1,
-               status = 'PENDING_REVIEW',
+               selected_sign_type_id = CASE WHEN $5::boolean THEN $1 ELSE selected_sign_type_id END,
+               selected_by = CASE WHEN $5::boolean THEN COALESCE($6::uuid, selected_by) ELSE selected_by END,
+               selected_at = CASE WHEN $5::boolean THEN NOW() ELSE selected_at END,
+               selection_reason = CASE WHEN $5::boolean THEN 'STAFF_ADMIN_CLASS_FINALIZED' ELSE selection_reason END,
+               status = $4,
                review_round = COALESCE(review_round, 1) + 1,
                votes_count = 0,
                first_voted_at = NULL,
@@ -3304,7 +3325,7 @@ export class ModerationService {
                is_promoted = true,
                promoted_at = NOW()
            WHERE id = $2::uuid AND status IN ('NEW_TYPE_HOLD', 'MISSING_TYPE_HOLD')`,
-          [signTypeId, candidateId, boostedBounty],
+          [signTypeId, candidateId, boostedBounty, targetStatus, isGpsWait, resolvedBy ?? null],
         );
       }
 
@@ -3320,13 +3341,15 @@ export class ModerationService {
           },
           {
             status: QuestClaimStatus.ABANDONED,
-            penaltyNotes: 'Candidate released for new review round',
+            penaltyNotes: isGpsWait
+              ? 'Candidate class finalized by Staff+Admin and moved to WAITING_FOR_GPS'
+              : 'Candidate released for new review round',
           },
         ).catch(() => undefined);
       }
 
       this.logger.log(
-        'Released candidate ' + candidateId + ' to PENDING_REVIEW (type #' + signTypeId + ', round ' + nextRound + ', bounty ' + boostedBounty + ')',
+        'Released candidate ' + candidateId + ' to ' + targetStatus + ' (type #' + signTypeId + ', round ' + nextRound + ', bounty ' + boostedBounty + ')',
       );
     } catch (e: any) {
       this.logger.warn('Failed to release candidate ' + candidateId + ': ' + (e as any)?.message);
@@ -3342,10 +3365,10 @@ export class ModerationService {
       await this.candRepo.update({ id: report.candidateId }, { status: CandidateStatus.REJECTED });
       await this.notifyReporter(report, 'REJECTED', 'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i bá»‹ tá»« chá»‘i', 'BÃ¡o cÃ¡o "' + (report.proposedName || 'biá»ƒn bÃ¡o má»›i') + '" cá»§a báº¡n Ä‘Ã£ bá»‹ nhÃ¢n viÃªn tá»« chá»‘i.');
     } else if (report.status === MissingTypeStatus.MERGED && report.mergedIntoSignTypeId != null) {
-      await this.releaseCandidate(report.candidateId, report.mergedIntoSignTypeId);
+      await this.releaseCandidate(report.candidateId, report.mergedIntoSignTypeId, report.reviewedBy ?? undefined, CandidateStatus.PENDING_REVIEW);
       await this.notifyReporter(report, 'MERGED', 'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i Ä‘Ã£ Ä‘Æ°á»£c gá»™p', 'BÃ¡o cÃ¡o "' + (report.proposedName || 'biá»ƒn bÃ¡o má»›i') + '" cá»§a báº¡n Ä‘Ã£ Ä‘Æ°á»£c gá»™p vÃ o loáº¡i biá»ƒn bÃ¡o hiá»‡n cÃ³ #' + report.mergedIntoSignTypeId + '.');
     } else if (report.status === MissingTypeStatus.APPROVED && previousStatus !== MissingTypeStatus.APPROVED && report.mergedIntoSignTypeId != null) {
-      await this.releaseCandidate(report.candidateId, report.mergedIntoSignTypeId);
+      await this.releaseCandidate(report.candidateId, report.mergedIntoSignTypeId, report.reviewedBy ?? undefined, CandidateStatus.WAITING_FOR_GPS);
     } else if (report.status === MissingTypeStatus.INCOMPLETE || report.status === MissingTypeStatus.ESCALATED_ADMIN) {
       // candidate stays on hold; staff asked for more info
       const statusText = report.status === MissingTypeStatus.INCOMPLETE ? 'chÆ°a Ä‘áº§y Ä‘á»§' : 'Ä‘Æ°á»£c chuyá»ƒn Ä‘áº¿n quáº£n trá»‹ viÃªn';

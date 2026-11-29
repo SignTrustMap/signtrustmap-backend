@@ -27,7 +27,10 @@ import { CatalogSyncService } from '../../integrations/catalog-sync/catalog-sync
 import { MinioStorageService, STM_BUCKETS } from '../../integrations/minio/minio-storage.service';
 import { validateFileSignature } from '../survey/domain/media-validator';
 import { MediaFileType } from '../survey/domain/submission-contract';
-import { UnverifiedSignCandidate } from '../survey/infrastructure/persistence/unverified-sign-candidate.entity';
+import {
+  CandidateStatus,
+  UnverifiedSignCandidate,
+} from '../survey/infrastructure/persistence/unverified-sign-candidate.entity';
 import { SubmissionStatusHistory } from '../survey/infrastructure/persistence/submission-status-history.entity';
 
 export interface ListSignTypesOptions {
@@ -897,8 +900,11 @@ export class CatalogService {
           try {
             await this.candidateRepo.update(c.id, {
               predictedSignTypeId: signTypeId,
+              selectedSignTypeId: signTypeId,
+              selectedAt: new Date(),
+              selectionReason: 'CATALOG_REPROCESS_CLASS_FINALIZED',
               confidenceScore: sim,
-              status: 'PENDING_REVIEW' as any,
+              status: CandidateStatus.WAITING_FOR_GPS,
               reviewRound: nextRound,
               votesCount: 0,
               firstVotedAt: null,
@@ -911,8 +917,11 @@ export class CatalogService {
             await this.dataSource.query(
               `UPDATE unverified_sign_candidates
                SET predicted_sign_type_id = $1,
+                   selected_sign_type_id = $1,
+                   selected_at = NOW(),
+                   selection_reason = 'CATALOG_REPROCESS_CLASS_FINALIZED',
                    confidence_score = $2,
-                   status = 'PENDING_REVIEW',
+                   status = 'WAITING_FOR_GPS',
                    review_round = COALESCE(review_round, 1) + 1,
                    votes_count = 0,
                    first_voted_at = NULL,
@@ -928,8 +937,11 @@ export class CatalogService {
           await this.dataSource.query(
             `UPDATE unverified_sign_candidates
              SET predicted_sign_type_id = $1,
+                 selected_sign_type_id = $1,
+                 selected_at = NOW(),
+                 selection_reason = 'CATALOG_REPROCESS_CLASS_FINALIZED',
                  confidence_score = $2,
-                 status = 'PENDING_REVIEW',
+                 status = 'WAITING_FOR_GPS',
                  review_round = COALESCE(review_round, 1) + 1,
                  votes_count = 0,
                  first_voted_at = NULL,

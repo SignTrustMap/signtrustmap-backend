@@ -96,6 +96,10 @@ describe('CandidateReprocessingSpec (Flow 10 & Req 4.10)', () => {
     await catalogService.reprocessUnknownCandidates(301, 0.70);
 
     expect(mockDataSource.query).toHaveBeenCalledWith(
+      expect.stringContaining("status = 'WAITING_FOR_GPS'"),
+      [301, 0.85, 'cand-upgrade-1', 15],
+    );
+    expect(mockDataSource.query).toHaveBeenCalledWith(
       expect.stringContaining('review_round = COALESCE(review_round, 1) + 1'),
       [301, 0.85, 'cand-upgrade-1', 15],
     );

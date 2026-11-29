@@ -157,7 +157,7 @@ export class ReviewsService {
       .leftJoinAndSelect('candidate.predictedSignType', 'predictedSignType')
       .leftJoinAndSelect('candidate.submission', 'submission')
       .where('candidate.status IN (:...statuses)', {
-        statuses: [CandidateStatus.PENDING_REVIEW, CandidateStatus.IN_CONSENSUS],
+        statuses: [CandidateStatus.PENDING_REVIEW, CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS],
       });
 
     if (!allowSelfReview && reviewerId) {
@@ -256,6 +256,11 @@ export class ReviewsService {
     }
 
     for (const item of items) {
+      const isGpsOnly = item.status === CandidateStatus.WAITING_FOR_GPS;
+      (item as any).targetStatus = item.status;
+      (item as any).verificationMode = isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS';
+      (item as any).requiresClassVote = !isGpsOnly;
+      (item as any).requiredGpsVerifications = isGpsOnly ? 3 : null;
       try {
         const possibleSigns = await this.resolveTopPossibleSigns(item, { allowNetwork: false });
         (item as any).possibleSigns = possibleSigns;
@@ -441,11 +446,18 @@ export class ReviewsService {
       if (e instanceof ForbiddenException) throw e;
     }
 
-    if (candidate.status !== CandidateStatus.PENDING_REVIEW && candidate.status !== CandidateStatus.IN_CONSENSUS) throw new BadRequestException('Candidate ' + candidateId + ' is not pending review (status=' + candidate.status + ')');
+    const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
+    if (
+      candidate.status !== CandidateStatus.PENDING_REVIEW &&
+      candidate.status !== CandidateStatus.IN_CONSENSUS &&
+      !isGpsOnly
+    ) {
+      throw new BadRequestException('Candidate ' + candidateId + ' is not pending review (status=' + candidate.status + ')');
+    }
     const currentRound = candidate.reviewRound ?? 1;
     const existing = await this.reviewRepo.findOne({ where: { candidateId, reviewerId, reviewRound: currentRound } });
     if (existing) throw new ConflictException('You have already voted on this candidate');
-    if (dto.suggestedSignTypeId != null) {
+    if (!isGpsOnly && dto.suggestedSignTypeId != null) {
       const typeExists = await this.signTypeRepo.findOne({ where: { id: dto.suggestedSignTypeId } });
       if (!typeExists) throw new BadRequestException('suggestedSignTypeId ' + dto.suggestedSignTypeId + ' does not exist');
     }
@@ -454,24 +466,45 @@ export class ReviewsService {
     }
 
     // Physical On-Site Verification (GPS Geofence) Check
-    const isGpsEnforced = this.paramService
-      ? await this.paramService.getBoolean('reviewer.gps_enforcement_enabled', false)
-      : false;
+    // Flow 4 (WAITING_FOR_GPS): GPS geofence enforcement is mandatory regardless of gps_enforcement_enabled flag.
+    const isGpsEnforced = isGpsOnly
+      ? true
+      : this.paramService
+        ? await this.paramService.getBoolean('reviewer.gps_enforcement_enabled', false)
+        : false;
     const maxGeofenceRadius = this.paramService
       ? await this.paramService.getNumber('reviewer.gps_geofence_radius_meters', 50.0)
       : 50.0;
+
+    let hasExistingGeoEstimation = false;
+    const geoQueryRunner =
+      this.dataSource && typeof this.dataSource.query === 'function'
+        ? this.dataSource
+        : isGpsOnly && typeof (this.candidateRepo?.manager as any)?.query === 'function'
+          ? (this.candidateRepo.manager as any)
+          : null;
 
     if (isGpsEnforced) {
       if (dto.latitude == null || dto.longitude == null) {
         throw new BadRequestException('Physical coordinates (latitude, longitude) are required for on-site verification.');
       }
+      if (
+        !Number.isFinite(dto.latitude) ||
+        !Number.isFinite(dto.longitude) ||
+        dto.latitude < -90 ||
+        dto.latitude > 90 ||
+        dto.longitude < -180 ||
+        dto.longitude > 180
+      ) {
+        throw new BadRequestException('Invalid latitude/longitude coordinates.');
+      }
 
-      if (this.dataSource && typeof this.dataSource.query === 'function') {
+      if (geoQueryRunner) {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-        const geoRows: any[] = await this.dataSource.query(
+        const geoRows: any[] = await geoQueryRunner.query(
           `SELECT ST_DistanceSphere(
              ST_SetSRID(ST_MakePoint($1, $2), 4326),
-             sign_location
+             COALESCE(sign_location, vehicle_location)
            ) AS distance_meters
            FROM candidate_geo_estimations
            WHERE candidate_id = $3`,
@@ -479,6 +512,7 @@ export class ReviewsService {
         );
 
         if (geoRows.length > 0 && geoRows[0].distance_meters != null) {
+          hasExistingGeoEstimation = true;
           const dist = parseFloat(geoRows[0].distance_meters);
           if (dist > maxGeofenceRadius) {
             throw new BadRequestException(
@@ -497,7 +531,7 @@ export class ReviewsService {
       reviewerId,
       reviewRound: currentRound,
       vote: dto.vote,
-      suggestedSignTypeId: dto.suggestedSignTypeId ?? null,
+      suggestedSignTypeId: isGpsOnly ? null : (dto.suggestedSignTypeId ?? null),
       declineReason: (dto as any).declineReason ?? null,
       declineNote: (dto as any).declineNote ?? null,
       reviewerLocation:
@@ -513,22 +547,56 @@ export class ReviewsService {
       throw err;
     }
 
+    // Anchor real GPS coordinates into candidate_geo_estimations if candidate initially had none
+    if (
+      isGpsOnly &&
+      dto.vote === 1 &&
+      !hasExistingGeoEstimation &&
+      dto.latitude != null &&
+      dto.longitude != null &&
+      geoQueryRunner
+    ) {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS geometry upsert
+        await geoQueryRunner.query(
+          `INSERT INTO candidate_geo_estimations (
+             candidate_id, vehicle_location, sign_location, estimated_distance, bearing_angle, projection_method
+           ) VALUES (
+             $1,
+             ST_SetSRID(ST_MakePoint($2, $3), 4326),
+             ST_SetSRID(ST_MakePoint($2, $3), 4326),
+             0,
+             0,
+             'reviewer_gps_verified'
+           )
+           ON CONFLICT (candidate_id) DO UPDATE SET
+             sign_location = COALESCE(candidate_geo_estimations.sign_location, EXCLUDED.sign_location),
+             vehicle_location = COALESCE(candidate_geo_estimations.vehicle_location, EXCLUDED.vehicle_location)`,
+          [candidateId, dto.longitude, dto.latitude],
+        );
+      } catch (geoErr: any) {
+        this.logger.warn(`Failed to persist verified GPS anchor for candidate ${candidateId}: ${geoErr?.message}`);
+      }
+    }
+
     // Complete active bounty quest claim if applicable
     await this.completeCandidateQuestClaim(matchedClaim);
 
     // Track candidate votes count and bounty promotion
-    try {
-      const newVotes = (candidate.votesCount || 0) + 1;
-      const updateData: any = {
-        votesCount: newVotes,
-        firstVotedAt: candidate.firstVotedAt || new Date(),
-      };
-      if (newVotes > 0 && newVotes < 3) {
-        updateData.isPromoted = true;
-        updateData.promotedAt = candidate.promotedAt || new Date();
-      }
-      await this.candidateRepo.update(candidateId, updateData);
-    } catch {}
+    if (!isGpsOnly || dto.vote === 1) {
+      try {
+        const newVotes = (candidate.votesCount || 0) + 1;
+        const updateData: any = {
+          votesCount: newVotes,
+          firstVotedAt: candidate.firstVotedAt || new Date(),
+        };
+        if (newVotes > 0 && newVotes < 3) {
+          updateData.isPromoted = true;
+          updateData.promotedAt = candidate.promotedAt || new Date();
+        }
+        await this.candidateRepo.update(candidateId, updateData);
+      } catch {}
+    }
 
     // trigger consensus evaluation (fire-and-forget style but await to surface log if needed)
     let consensusLog = null;
@@ -556,15 +624,19 @@ export class ReviewsService {
     });
     if (!candidate) throw new NotFoundException('Candidate ' + candidateId + ' not found');
 
+    const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
     if (
       candidate.status !== CandidateStatus.PENDING_REVIEW &&
-      candidate.status !== CandidateStatus.IN_CONSENSUS
+      candidate.status !== CandidateStatus.IN_CONSENSUS &&
+      !isGpsOnly
     ) {
       return {
         eligible: false,
         canVote: false,
         candidateId,
         candidateStatus: candidate.status,
+        verificationMode: 'CLASS_AND_GPS',
+        requiresClassVote: true,
         isWithinProximity: false,
         distanceMeters: null,
         maxGeofenceRadius: null,
@@ -573,9 +645,11 @@ export class ReviewsService {
       };
     }
 
-    const isGpsEnforced = this.paramService
-      ? await this.paramService.getBoolean('reviewer.gps_enforcement_enabled', false)
-      : false;
+    const isGpsEnforced = isGpsOnly
+      ? true
+      : this.paramService
+        ? await this.paramService.getBoolean('reviewer.gps_enforcement_enabled', false)
+        : false;
     const maxGeofenceRadius = this.paramService
       ? await this.paramService.getNumber('reviewer.gps_geofence_radius_meters', 50.0)
       : 50.0;
@@ -583,15 +657,22 @@ export class ReviewsService {
     let distanceMeters: number | null = null;
     let targetLocation: { latitude: number; longitude: number } | null = null;
 
-    if (this.dataSource && typeof this.dataSource.query === 'function') {
+    const geoQueryRunner =
+      this.dataSource && typeof this.dataSource.query === 'function'
+        ? this.dataSource
+        : isGpsOnly && typeof (this.candidateRepo?.manager as any)?.query === 'function'
+          ? (this.candidateRepo.manager as any)
+          : null;
+
+    if (geoQueryRunner) {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-      const geoRows: any[] = await this.dataSource.query(
+      const geoRows: any[] = await geoQueryRunner.query(
         `SELECT ST_DistanceSphere(
            ST_SetSRID(ST_MakePoint($1, $2), 4326),
-           sign_location
+           COALESCE(sign_location, vehicle_location)
          ) AS distance_meters,
-         ST_Y(sign_location::geometry) AS target_lat,
-         ST_X(sign_location::geometry) AS target_lon
+         ST_Y(COALESCE(sign_location, vehicle_location)::geometry) AS target_lat,
+         ST_X(COALESCE(sign_location, vehicle_location)::geometry) AS target_lon
          FROM candidate_geo_estimations
          WHERE candidate_id = $3`,
         [coords.longitude, coords.latitude, candidateId],
@@ -619,7 +700,9 @@ export class ReviewsService {
     if (!isGpsEnforced) {
       message = 'GPS enforcement is currently disabled by system configuration.';
     } else if (distanceMeters == null) {
-      message = 'Sign candidate has no estimated geographic location.';
+      message = isGpsOnly
+        ? 'Ứng viên chưa có tọa độ GPS ước tính. Vị trí GPS thực tế của bạn sẽ được ghi nhận làm mốc cho biển báo này.'
+        : 'Sign candidate has no estimated geographic location.';
     } else if (isWithinProximity) {
       message = `Vị trí hợp lệ để xác thực tại hiện trường (cách biển báo ${distanceMeters}m <= ${maxGeofenceRadius}m).`;
     } else {
@@ -631,6 +714,9 @@ export class ReviewsService {
       canVote: eligible,
       candidateId,
       candidateStatus: candidate.status,
+      verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
+      requiresClassVote: !isGpsOnly,
+      gpsEnforced: isGpsEnforced,
       distanceMeters,
       maxGeofenceRadius,
       isWithinProximity,
@@ -1163,7 +1249,9 @@ export class ReviewsService {
 
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
       const geoRows: any[] = await (this.candidateRepo.manager as any).query(
-        `SELECT ST_X(sign_location::geometry) AS lon, ST_Y(sign_location::geometry) AS lat, traffic_direction, cardinal_direction
+        `SELECT COALESCE(ST_X(sign_location::geometry), ST_X(vehicle_location::geometry)) AS lon,
+                COALESCE(ST_Y(sign_location::geometry), ST_Y(vehicle_location::geometry)) AS lat,
+                traffic_direction, cardinal_direction
          FROM candidate_geo_estimations WHERE candidate_id = $1`,
         [candidateId],
       );
@@ -1204,6 +1292,11 @@ export class ReviewsService {
 
     // Resolve top 5 possible signs from the AI model
     const possibleSigns = await this.resolveTopPossibleSigns(candidate, { allowNetwork: true });
+    const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
+    (candidate as any).targetStatus = candidate.status;
+    (candidate as any).verificationMode = isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS';
+    (candidate as any).requiresClassVote = !isGpsOnly;
+    (candidate as any).requiredGpsVerifications = isGpsOnly ? 3 : null;
     (candidate as any).possibleSigns = possibleSigns;
     (candidate as any).top5 = possibleSigns;
     (candidate as any).remedySigns = possibleSigns;
@@ -1218,6 +1311,10 @@ export class ReviewsService {
 
     return {
       candidate,
+      targetStatus: candidate.status,
+      verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
+      requiresClassVote: !isGpsOnly,
+      requiredGpsVerifications: isGpsOnly ? 3 : null,
       possibleSigns,
       top5: possibleSigns,
       remedySigns: possibleSigns,
@@ -1251,7 +1348,7 @@ export class ReviewsService {
     else if (status === 'rejected') qb.andWhere('r.vote = -1');
     else if (status === 'unsure') qb.andWhere('r.vote = 0');
     else if (status === 'unprocessed' || status === 'Chưa xử lý') qb.andWhere('c.status = :cs', { cs: CandidateStatus.PENDING_REVIEW });
-    else if (status === 'in_review' || status === 'Đang xem xét' || status === 'in_consensus') qb.andWhere('c.status = :cs', { cs: CandidateStatus.IN_CONSENSUS });
+    else if (status === 'in_review' || status === 'Đang xem xét' || status === 'in_consensus') qb.andWhere('c.status IN (:...cs)', { cs: [CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS] });
     else if (status === 'reviewed' || status === 'Đã giải quyết') qb.andWhere('c.status IN (:...cs)', { cs: [CandidateStatus.VERIFIED, CandidateStatus.REJECTED, CandidateStatus.ESCALATED_MODERATION] });
     if (surveyorId) qb.andWhere('sub.surveyorId = :surveyorId', { surveyorId });
     if (search) {
@@ -1348,7 +1445,7 @@ export class ReviewsService {
   }
 
   getCandidateStatusTag(status: CandidateStatus | string): 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'RESOLVED' {
-    if (status === CandidateStatus.IN_CONSENSUS) {
+    if (status === CandidateStatus.IN_CONSENSUS || status === CandidateStatus.WAITING_FOR_GPS) {
       return 'IN_CONSENSUS';
     }
     if (
@@ -1429,7 +1526,7 @@ export class ReviewsService {
           .select([
             'COUNT(*)::int AS "all"',
             `COUNT(CASE WHEN c.status = '${CandidateStatus.PENDING_REVIEW}' THEN 1 END)::int AS "pendingReview"`,
-            `COUNT(CASE WHEN c.status = '${CandidateStatus.IN_CONSENSUS}' THEN 1 END)::int AS "inConsensus"`,
+            `COUNT(CASE WHEN c.status IN ('${CandidateStatus.IN_CONSENSUS}', '${CandidateStatus.WAITING_FOR_GPS}') THEN 1 END)::int AS "inConsensus"`,
             `COUNT(CASE WHEN c.status IN ('${CandidateStatus.VERIFIED}', '${CandidateStatus.REJECTED}', '${CandidateStatus.ESCALATED_MODERATION}') THEN 1 END)::int AS "resolved"`,
           ])
           .getRawOne();
@@ -1471,7 +1568,9 @@ export class ReviewsService {
     if (normStatus === 'PENDING_REVIEW') {
       qb.andWhere('c.status = :cStatus', { cStatus: CandidateStatus.PENDING_REVIEW });
     } else if (normStatus === 'IN_CONSENSUS') {
-      qb.andWhere('c.status = :cStatus', { cStatus: CandidateStatus.IN_CONSENSUS });
+      qb.andWhere('c.status IN (:...inConsensusStatuses)', {
+        inConsensusStatuses: [CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS],
+      });
     } else if (normStatus === 'RESOLVED') {
       qb.andWhere('c.status IN (:...resolvedStatuses)', {
         resolvedStatuses: [
@@ -1930,7 +2029,11 @@ export class ReviewsService {
     } catch {}
 
     // Reset status to PENDING_REVIEW if candidate was already processed or stuck
-    if (candidate.status !== CandidateStatus.PENDING_REVIEW && candidate.status !== CandidateStatus.IN_CONSENSUS) {
+    if (
+      candidate.status !== CandidateStatus.PENDING_REVIEW &&
+      candidate.status !== CandidateStatus.IN_CONSENSUS &&
+      candidate.status !== CandidateStatus.WAITING_FOR_GPS
+    ) {
       await this.candidateRepo.update(candidateId, { status: CandidateStatus.PENDING_REVIEW });
     }
 
