@@ -11,6 +11,8 @@ describe('PaymentsController (Payment Webhook & MoMo Sandbox Gateway)', () => {
   beforeEach(() => {
     service = {
       listPackages: jest.fn(),
+      listMyOrders: jest.fn(),
+      getMyOrder: jest.fn(),
       handleWebhook: jest.fn(),
     } as unknown as jest.Mocked<PaymentsService>;
 
@@ -184,6 +186,31 @@ describe('PaymentsController (Payment Webhook & MoMo Sandbox Gateway)', () => {
       await controller.cancelSimulatedPayment('STM-MOMO-100', mockRes as any);
 
       expect(mockRes.redirect).toHaveBeenCalledWith('http://localhost:3979/wallet?payment=cancelled');
+    });
+  });
+
+  describe('user payment order history', () => {
+    const user = { id: 'user-1', email: 'driver@test.com', role: 'DRIVER' };
+
+    it('listMyOrders forwards authenticated user ID and query params', async () => {
+      const expected = { items: [], total: 0, page: 1, pageSize: 20, totalPages: 0 };
+      service.listMyOrders.mockResolvedValue(expected as any);
+
+      const query = { page: 2, pageSize: 10, gateway: 'MOMO' };
+      const result = await controller.listMyOrders(user, query);
+
+      expect(service.listMyOrders).toHaveBeenCalledWith('user-1', query);
+      expect(result).toBe(expected);
+    });
+
+    it('getMyOrder forwards authenticated user ID and orderCode', async () => {
+      const expected = { orderCode: 'STM-1001', amountVnd: 50000 };
+      service.getMyOrder.mockResolvedValue(expected as any);
+
+      const result = await controller.getMyOrder(user, 'STM-1001');
+
+      expect(service.getMyOrder).toHaveBeenCalledWith('user-1', 'STM-1001');
+      expect(result).toBe(expected);
     });
   });
 });

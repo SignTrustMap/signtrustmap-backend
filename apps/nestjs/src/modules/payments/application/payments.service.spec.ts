@@ -1,6 +1,4 @@
 import {
-  BadRequestException,
-  ConflictException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -228,83 +226,81 @@ describe('PaymentsService (Phase 7 Payment Webhook Security & Idempotency)', () 
     });
   });
 
-  describe('Admin top-up package management', () => {
-    it('lists all packages ordered by id ascending', async () => {
-      const rows = [
-        { id: 1, packageName: 'Goi Co Ban', priceVnd: '20000.00', creditAmount: 40, isActive: true },
-        { id: 2, packageName: 'Goi Cu', priceVnd: '50000.00', creditAmount: 100, isActive: false },
-      ];
-      packagesRepo.find.mockResolvedValue(rows);
-
-      const result = await service.listAllPackagesAdmin();
-
-      expect(packagesRepo.find).toHaveBeenCalledWith({ order: { id: 'ASC' } });
-      expect(result).toEqual(rows);
-    });
-
-    it('creates a package with trimmed name and formatted priceVnd', async () => {
-      const created = await service.createPackage({
-        packageName: '  Goi Tieu Chuan  ',
-        priceVnd: 50000,
-        creditAmount: 120,
-      });
-
-      expect(packagesRepo.create).toHaveBeenCalledWith({
-        packageName: 'Goi Tieu Chuan',
-        priceVnd: '50000.00',
-        creditAmount: 120,
-        isActive: true,
-      });
-      expect(created.packageName).toBe('Goi Tieu Chuan');
-    });
-
-    it('rejects empty packageName after trim on create', async () => {
-      await expect(
-        service.createPackage({ packageName: '   ', priceVnd: 50000, creditAmount: 100 }),
-      ).rejects.toThrow(BadRequestException);
-    });
-
-    it('updates and toggles existing package', async () => {
-      const existing = {
-        id: 3,
-        packageName: 'Goi Cu',
-        priceVnd: '20000.00',
-        creditAmount: 40,
-        isActive: true,
+  describe('listMyOrders & getMyOrder', () => {
+    it('listMyOrders returns paginated orders owned by user with package metadata', async () => {
+      const orderQb: any = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([
+          [
+            {
+              id: 'order-1',
+              userId: 'user-1',
+              packageId: 1,
+              orderCode: 'STM-1001',
+              amountVnd: '50000.00',
+              gateway: 'MOMO',
+              status: PaymentStatus.SUCCESS,
+              createdAt: new Date('2026-04-01T10:00:00Z'),
+            },
+          ],
+          1,
+        ]),
       };
-      packagesRepo.findOne.mockResolvedValue(existing);
+      const pkgQb: any = {
+        where: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          {
+            id: 1,
+            packageName: 'Starter Pack',
+            creditAmount: 50,
+            priceVnd: '50000.00',
+          },
+        ]),
+      };
+      ordersRepo.createQueryBuilder = jest.fn().mockReturnValue(orderQb);
+      packagesRepo.createQueryBuilder = jest.fn().mockReturnValue(pkgQb);
 
-      const updated = await service.updatePackage(3, {
-        packageName: 'Goi Moi',
-        priceVnd: 99000,
-        creditAmount: 250,
+      const res = await service.listMyOrders('user-1', {
+        page: 1,
+        pageSize: 10,
+        status: PaymentStatus.SUCCESS,
+        gateway: 'momo',
       });
 
-      expect(updated.packageName).toBe('Goi Moi');
-      expect(updated.priceVnd).toBe('99000.00');
-      expect(updated.creditAmount).toBe(250);
-
-      const toggled = await service.togglePackage(3);
-      expect(toggled.isActive).toBe(false);
+      expect(orderQb.where).toHaveBeenCalledWith('po.userId = :userId', { userId: 'user-1' });
+      expect(res.total).toBe(1);
+      expect(res.items[0].amountVnd).toBe(50000);
+      expect(res.items[0].package?.packageName).toBe('Starter Pack');
     });
 
-    it('throws ConflictException when deleting a package with orders', async () => {
-      packagesRepo.findOne.mockResolvedValue({ id: 4, packageName: 'Goi A' });
-      ordersRepo.count.mockResolvedValue(2);
+    it('getMyOrder returns user order and throws NotFoundException for non-existent or foreign order', async () => {
+      ordersRepo.findOne.mockResolvedValueOnce({
+        id: 'order-1',
+        userId: 'user-1',
+        packageId: 2,
+        orderCode: 'STM-2001',
+        amountVnd: '100000.00',
+        gateway: 'MOMO',
+        status: PaymentStatus.PENDING,
+      });
+      packagesRepo.findOne.mockResolvedValueOnce({
+        id: 2,
+        packageName: 'Pro Pack',
+        creditAmount: 120,
+        priceVnd: '100000.00',
+      });
 
-      await expect(service.deletePackage(4)).rejects.toThrow(ConflictException);
-      expect(packagesRepo.remove).not.toHaveBeenCalled();
-    });
+      const found = await service.getMyOrder('user-1', 'STM-2001');
+      expect(found.orderCode).toBe('STM-2001');
+      expect(found.amountVnd).toBe(100000);
+      expect(found.package?.creditAmount).toBe(120);
 
-    it('deletes an unused package', async () => {
-      const pkg = { id: 5, packageName: 'Goi Tam' };
-      packagesRepo.findOne.mockResolvedValue(pkg);
-      ordersRepo.count.mockResolvedValue(0);
-
-      const result = await service.deletePackage(5);
-
-      expect(packagesRepo.remove).toHaveBeenCalledWith(pkg);
-      expect(result).toEqual({ deleted: true, id: 5 });
+      ordersRepo.findOne.mockResolvedValueOnce(null);
+      await expect(service.getMyOrder('user-1', 'STM-MISSING')).rejects.toThrow(NotFoundException);
     });
   });
 });

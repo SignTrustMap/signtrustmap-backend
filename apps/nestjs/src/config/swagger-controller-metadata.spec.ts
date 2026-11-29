@@ -11,6 +11,7 @@ import { ModerationController } from '../modules/moderation/presentation/moderat
 import { NavigationController } from '../modules/navigation/presentation/navigation.controller';
 import { RoutingController } from '../modules/navigation/presentation/routing.controller';
 import { NotificationsController } from '../modules/notifications/notifications.controller';
+import { AdminPaymentsController } from '../modules/payments/presentation/admin-payments.controller';
 import { PaymentsController } from '../modules/payments/presentation/payments.controller';
 import { PlacesController } from '../modules/places/places.controller';
 import { RevalidationController } from '../modules/revalidation/presentation/revalidation.controller';
@@ -45,6 +46,7 @@ const CONTROLLER_GROUPS = [
   { controller: NotificationsController, tag: 'Notifications' },
   { controller: PaymentsController, tag: 'Payments' },
   { controller: AdminController, tag: 'Admin' },
+  { controller: AdminPaymentsController, tag: 'Admin' },
   { controller: HealthController, tag: 'Health' },
 ];
 

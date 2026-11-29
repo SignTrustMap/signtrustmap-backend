@@ -14,13 +14,11 @@ import { PaymentOrder, PaymentStatus } from '../infrastructure/persistence/payme
 import { PaymentCallback } from '../infrastructure/persistence/payment-callback.entity';
 import { TopupPackage } from '../infrastructure/persistence/topup-package.entity';
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
-import {
-  CreditTransaction,
-  TransactionType,
-} from '../../wallet/infrastructure/persistence/credit-transaction.entity';
+import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
 import { CreateMomoPaymentDto } from '../presentation/dto/create-momo-payment.dto';
 import { MomoIpnDto } from '../presentation/dto/momo-ipn.dto';
+import { settlePaymentOrderInTransaction } from './payment-settlement.helper';
 
 @Injectable()
 export class MomoPaymentService {
@@ -355,49 +353,23 @@ export class MomoPaymentService {
 
     // Transactional settlement
     return this.dataSource.transaction(async (manager) => {
-      const freshOrder = await manager.findOne(PaymentOrder, {
-        where: { id: order.id },
-        lock: { mode: 'pessimistic_write' },
+      const settled = await settlePaymentOrderInTransaction(manager, {
+        orderId: order.id,
+        creditAmount: creditToAdd,
+        description: `Top-up via MoMo (${order.orderCode}, transId: ${dto.transId})`,
       });
-      if (!freshOrder) {
-        throw new NotFoundException('PaymentOrder disappeared');
-      }
-      if (freshOrder.status === PaymentStatus.SUCCESS) {
+      if (settled.alreadySettled) {
         return {
           resultCode: 0,
           message: 'Already settled inside transaction (idempotency guard)',
         };
       }
-
-      freshOrder.status = PaymentStatus.SUCCESS;
-      await manager.save(freshOrder);
-
-      let wallet = await manager.findOne(Wallet, { where: { userId: freshOrder.userId } });
-      if (!wallet) {
-        wallet = manager.create(Wallet, { userId: freshOrder.userId, balance: '0' });
-        wallet = await manager.save(wallet);
-      }
-
-      const newBal = BigInt(wallet.balance) + BigInt(creditToAdd);
-      await manager.update(Wallet, { id: wallet.id }, { balance: newBal.toString() });
-
-      const tx = manager.create(CreditTransaction, {
-        walletId: wallet.id,
-        amount: creditToAdd,
-        transactionType: TransactionType.TOP_UP,
-        referenceType: 'payment_order',
-        referenceId: freshOrder.id,
-        idempotencyKey: `payment:${freshOrder.id}`,
-        description: `Top-up via MoMo (${freshOrder.orderCode}, transId: ${dto.transId})`,
-      });
-      await manager.save(tx);
-
       return {
         resultCode: 0,
         message: 'Payment settled and wallet credited successfully',
-        orderId: freshOrder.orderCode,
+        orderId: settled.order.orderCode,
         credited: true,
-        creditAmount: creditToAdd,
+        creditAmount: settled.creditAmount,
       };
     });
   }

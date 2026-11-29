@@ -2,7 +2,6 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  ConflictException,
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
@@ -13,15 +12,10 @@ import { PaymentOrder, PaymentStatus } from '../infrastructure/persistence/payme
 import { PaymentCallback } from '../infrastructure/persistence/payment-callback.entity';
 import { TopupPackage } from '../infrastructure/persistence/topup-package.entity';
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
-import {
-  CreditTransaction,
-  TransactionType,
-} from '../../wallet/infrastructure/persistence/credit-transaction.entity';
+import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { PaymentWebhookDto } from '../presentation/dto/payment-webhook.dto';
-import {
-  CreateTopupPackageDto,
-  UpdateTopupPackageDto,
-} from '../presentation/dto/topup-package.dto';
+import { QueryMyPaymentOrdersDto } from '../presentation/dto/admin-payments.dto';
+import { settlePaymentOrderInTransaction } from './payment-settlement.helper';
 
 @Injectable()
 export class PaymentsService {
@@ -46,77 +40,82 @@ export class PaymentsService {
     });
   }
 
-  async listAllPackagesAdmin() {
-    return this.packages.find({
-      order: { id: 'ASC' },
-    });
+  /**
+   * Lists the authenticated user's own payment orders with package metadata
+   */
+  async listMyOrders(userId: string, query: QueryMyPaymentOrdersDto = {}) {
+    const page = Math.min(Math.max(1, query.page ?? 1), 100000);
+    const pageSize = Math.min(Math.max(1, query.pageSize ?? 20), 100);
+
+    const qb = this.orders
+      .createQueryBuilder('po')
+      .where('po.userId = :userId', { userId })
+      .orderBy('po.createdAt', 'DESC')
+      .skip((page - 1) * pageSize)
+      .take(pageSize);
+
+    if (query.status) {
+      qb.andWhere('po.status = :status', { status: query.status });
+    }
+    if (query.gateway?.trim()) {
+      qb.andWhere('UPPER(po.gateway) = UPPER(:gateway)', { gateway: query.gateway.trim() });
+    }
+
+    const [orders, total] = await qb.getManyAndCount();
+    const pkgIds = Array.from(new Set(orders.map((o) => o.packageId).filter((id) => id != null)));
+    const pkgMap = new Map<number, TopupPackage>();
+    if (pkgIds.length > 0 && typeof this.packages?.createQueryBuilder === 'function') {
+      const pkgs = await this.packages
+        .createQueryBuilder('pkg')
+        .where('pkg.id IN (:...pkgIds)', { pkgIds })
+        .getMany();
+      for (const pkg of pkgs) pkgMap.set(pkg.id, pkg);
+    }
+
+    return {
+      items: orders.map((order) => {
+        const pkg = pkgMap.get(order.packageId);
+        return {
+          ...order,
+          amountVnd: Number(order.amountVnd),
+          package: pkg
+            ? {
+                id: pkg.id,
+                packageName: pkg.packageName,
+                creditAmount: pkg.creditAmount,
+                priceVnd: Number(pkg.priceVnd),
+              }
+            : null,
+        };
+      }),
+      total,
+      page,
+      pageSize,
+      totalPages: Math.ceil(total / pageSize),
+    };
   }
 
-  async createPackage(dto: CreateTopupPackageDto) {
-    const trimmedName = dto.packageName.trim();
-    if (!trimmedName) {
-      throw new BadRequestException('Package name cannot be empty');
+  /**
+   * Retrieves a single payment order owned by the authenticated user
+   */
+  async getMyOrder(userId: string, orderCode: string) {
+    const order = await this.orders.findOne({ where: { userId, orderCode } });
+    if (!order) {
+      throw new NotFoundException(`PaymentOrder with orderCode "${orderCode}" not found`);
     }
-
-    const pkg = this.packages.create({
-      packageName: trimmedName,
-      priceVnd: Number(dto.priceVnd).toFixed(2),
-      creditAmount: dto.creditAmount,
-      isActive: dto.isActive ?? true,
-    });
-    return this.packages.save(pkg);
-  }
-
-  async updatePackage(id: number, dto: UpdateTopupPackageDto) {
-    const pkg = await this.packages.findOne({ where: { id } });
-    if (!pkg) {
-      throw new NotFoundException(`Top-up package #${id} not found`);
-    }
-
-    if (dto.packageName !== undefined) {
-      const trimmedName = dto.packageName.trim();
-      if (!trimmedName) {
-        throw new BadRequestException('Package name cannot be empty');
-      }
-      pkg.packageName = trimmedName;
-    }
-    if (dto.priceVnd !== undefined) {
-      pkg.priceVnd = Number(dto.priceVnd).toFixed(2);
-    }
-    if (dto.creditAmount !== undefined) {
-      pkg.creditAmount = dto.creditAmount;
-    }
-    if (dto.isActive !== undefined) {
-      pkg.isActive = dto.isActive;
-    }
-
-    return this.packages.save(pkg);
-  }
-
-  async togglePackage(id: number) {
-    const pkg = await this.packages.findOne({ where: { id } });
-    if (!pkg) {
-      throw new NotFoundException(`Top-up package #${id} not found`);
-    }
-    pkg.isActive = !pkg.isActive;
-    return this.packages.save(pkg);
-  }
-
-  async deletePackage(id: number) {
-    const pkg = await this.packages.findOne({ where: { id } });
-    if (!pkg) {
-      throw new NotFoundException(`Top-up package #${id} not found`);
-    }
-
-    const orderCount = await this.orders.count({ where: { packageId: id } });
-    if (orderCount > 0) {
-      throw new ConflictException(
-        'Cannot delete a package that already has payment orders; deactivate it instead.',
-      );
-    }
-
-    await this.packages.remove(pkg);
-    return { deleted: true, id };
+    const pkg = await this.packages.findOne({ where: { id: order.packageId } });
+    return {
+      ...order,
+      amountVnd: Number(order.amountVnd),
+      package: pkg
+        ? {
+            id: pkg.id,
+            packageName: pkg.packageName,
+            creditAmount: pkg.creditAmount,
+            priceVnd: Number(pkg.priceVnd),
+          }
+        : null,
+    };
   }
 
   /**
@@ -210,38 +209,36 @@ export class PaymentsService {
 
     // Atomic: set order SUCCESS, credit wallet, insert credit transaction
     return this.dataSource.transaction(async (manager) => {
-      const fresh = await manager.findOne(PaymentOrder, {
-        where: { id: order.id },
-        lock: { mode: 'pessimistic_write' },
+      const settled = await settlePaymentOrderInTransaction(manager, {
+        orderId: order.id,
+        creditAmount: pkg.creditAmount,
+        description: `Top-up ${pkg.packageName} via ${order.gateway} (${order.orderCode})`,
       });
-      if (!fresh) throw new NotFoundException('PaymentOrder disappeared');
-      if (fresh.status === PaymentStatus.SUCCESS) {
-        return { callbackId: savedCb.id, orderId: fresh.id, orderCode: fresh.orderCode, status: PaymentStatus.SUCCESS, credited: false, message: 'Already settled inside transaction — no double credit' };
+      if (settled.alreadySettled) {
+        return {
+          callbackId: savedCb.id,
+          orderId: settled.order.id,
+          orderCode: settled.order.orderCode,
+          status: PaymentStatus.SUCCESS,
+          credited: false,
+          message: 'Already settled inside transaction — no double credit',
+        };
       }
-      fresh.status = PaymentStatus.SUCCESS;
-      await manager.save(fresh);
-
-      let wallet = await manager.findOne(Wallet, { where: { userId: fresh.userId } });
-      if (!wallet) {
-        wallet = manager.create(Wallet, { userId: fresh.userId, balance: '0' });
-        wallet = await manager.save(wallet);
-      }
-      const newBal = BigInt(wallet.balance) + BigInt(pkg.creditAmount);
-      await manager.update(Wallet, { id: wallet.id }, { balance: newBal.toString() });
-
-      const tx = manager.create(CreditTransaction, {
-        walletId: wallet.id, amount: pkg.creditAmount, transactionType: TransactionType.TOP_UP,
-        idempotencyKey: `payment:${fresh.id}`,
-        referenceType: 'payment_order', referenceId: fresh.id,
-        description: `Top-up ${pkg.packageName} via ${fresh.gateway} (${fresh.orderCode})`,
-      });
-      const savedTx = await manager.save(tx);
-      const updated = await manager.findOne(Wallet, { where: { id: wallet.id } });
       return {
-        callbackId: savedCb.id, orderId: fresh.id, orderCode: fresh.orderCode,
-        status: PaymentStatus.SUCCESS, credited: true,
-        creditAmount: pkg.creditAmount, walletBalance: Number(updated!.balance),
-        transaction: { id: savedTx.id, amount: savedTx.amount, type: savedTx.transactionType },
+        callbackId: savedCb.id,
+        orderId: settled.order.id,
+        orderCode: settled.order.orderCode,
+        status: PaymentStatus.SUCCESS,
+        credited: true,
+        creditAmount: settled.creditAmount,
+        walletBalance: settled.walletBalance,
+        transaction: settled.transaction
+          ? {
+              id: settled.transaction.id,
+              amount: settled.transaction.amount,
+              type: settled.transaction.transactionType,
+            }
+          : null,
       };
     });
   }

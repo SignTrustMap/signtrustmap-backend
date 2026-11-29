@@ -21,6 +21,7 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { PaymentWebhookDto } from './dto/payment-webhook.dto';
 import { CreateMomoPaymentDto } from './dto/create-momo-payment.dto';
 import { MomoIpnDto } from './dto/momo-ipn.dto';
+import { QueryMyPaymentOrdersDto } from './dto/admin-payments.dto';
 
 @ApiTags('Payments')
 @Controller('payments')
@@ -38,6 +39,32 @@ export class PaymentsController {
   @Get('packages')
   listPackages() {
     return this.svc.listPackages();
+  }
+
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'List my top-up payment orders',
+    description: 'Retrieve paginated top-up payment orders created by the authenticated user',
+  })
+  @Get('orders/me')
+  listMyOrders(
+    @CurrentUser() user: any,
+    @Query() query: QueryMyPaymentOrdersDto,
+  ) {
+    return this.svc.listMyOrders(user.id, query);
+  }
+
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Get my payment order detail',
+    description: 'Retrieve a specific top-up payment order belonging to the authenticated user by orderCode',
+  })
+  @Get('orders/me/:orderCode')
+  getMyOrder(
+    @CurrentUser() user: any,
+    @Param('orderCode') orderCode: string,
+  ) {
+    return this.svc.getMyOrder(user.id, orderCode);
   }
 
   @Public()
