@@ -1,8 +1,13 @@
 import 'reflect-metadata';
+import { IS_PUBLIC_KEY } from '../common/decorators/public.decorator';
+import { ROLES_KEY } from '../common/decorators/roles.decorator';
 import { AdminController } from '../modules/admin/admin.controller';
+import { AdminAiopsProxyController } from '../modules/admin/aiops-proxy.controller';
+import { MlopsController } from '../modules/admin/mlops.controller';
 import { AuthController } from '../modules/auth/presentation/auth.controller';
 import { CatalogController } from '../modules/catalog/catalog.controller';
 import { DailyTasksController } from '../modules/daily-tasks/daily-tasks.controller';
+import { GeocodingController } from '../modules/geocoding/presentation/geocoding.controller';
 import { SpatialAdminController } from '../modules/spatial-admin/presentation/spatial-admin.controller';
 import { SignGeolocationController } from '../modules/geolocation/presentation/sign-geolocation.controller';
 import { HealthController } from '../modules/health/presentation/health.controller';
@@ -10,15 +15,20 @@ import { LeaderboardController } from '../modules/leaderboard/leaderboard.contro
 import { ModerationController } from '../modules/moderation/presentation/moderation.controller';
 import { NavigationController } from '../modules/navigation/presentation/navigation.controller';
 import { RoutingController } from '../modules/navigation/presentation/routing.controller';
+import { SavedRoutesController } from '../modules/navigation/presentation/saved-routes.controller';
 import { NotificationsController } from '../modules/notifications/notifications.controller';
 import { AdminPaymentsController } from '../modules/payments/presentation/admin-payments.controller';
 import { PaymentsController } from '../modules/payments/presentation/payments.controller';
 import { PlacesController } from '../modules/places/places.controller';
 import { RevalidationController } from '../modules/revalidation/presentation/revalidation.controller';
+import { BountyBoardController } from '../modules/reviews/presentation/bounty-board.controller';
+import { CandidatesController } from '../modules/reviews/presentation/candidates.controller';
 import { ReviewsController } from '../modules/reviews/presentation/reviews.controller';
+import { RewardsController } from '../modules/rewards/presentation/rewards.controller';
 import { VerifiedSignController } from '../modules/sign-map/presentation/verified-sign.controller';
 import { CameraProfileController } from '../modules/survey/presentation/camera-profile.controller';
 import { SurveyController } from '../modules/survey/presentation/survey.controller';
+import { SystemParametersController } from '../modules/system-parameters/system-parameters.controller';
 import { WalletController } from '../modules/wallet/presentation/wallet.controller';
 import { OPENAPI_TAGS } from './swagger.config';
 
@@ -50,6 +60,19 @@ const CONTROLLER_GROUPS = [
   { controller: HealthController, tag: 'Health' },
 ];
 
+const ADDITIONAL_CONTROLLERS = [
+  { controller: AdminAiopsProxyController, tag: 'Admin AIOps Governance' },
+  { controller: MlopsController, tag: 'MLOps Operations' },
+  { controller: GeocodingController, tag: 'Geocoding' },
+  { controller: SavedRoutesController, tag: 'Saved Routes' },
+  { controller: BountyBoardController, tag: 'Reviewer Bounty Board' },
+  { controller: CandidatesController, tag: 'Candidates' },
+  { controller: RewardsController, tag: 'Admin Rewards' },
+  { controller: SystemParametersController, tag: 'Admin System Parameters' },
+];
+
+const ALL_CONTROLLERS = [...CONTROLLER_GROUPS, ...ADDITIONAL_CONTROLLERS];
+
 describe('OpenAPI controller metadata', () => {
   it.each(CONTROLLER_GROUPS)('$controller.name uses the $tag group', ({
     controller,
@@ -61,7 +84,14 @@ describe('OpenAPI controller metadata', () => {
     expect(configuredTags).toContain(tag);
   });
 
-  it.each(CONTROLLER_GROUPS)(
+  it.each(ADDITIONAL_CONTROLLERS)(
+    '$controller.name defines @ApiTags([$tag])',
+    ({ controller, tag }) => {
+      expect(Reflect.getMetadata(API_TAGS_METADATA, controller)).toEqual([tag]);
+    },
+  );
+
+  it.each(ALL_CONTROLLERS)(
     '$controller.name explains each endpoint',
     ({ controller }) => {
       const prototype = controller.prototype as unknown as Record<
@@ -89,4 +119,13 @@ describe('OpenAPI controller metadata', () => {
       }
     },
   );
+
+  it('keeps HealthController public for Docker/Coolify health probes', () => {
+    expect(Reflect.getMetadata(IS_PUBLIC_KEY, HealthController)).toBe(true);
+  });
+
+  it('enforces @Roles(ADMIN) on AdminAiopsProxyController and SystemParametersController', () => {
+    expect(Reflect.getMetadata(ROLES_KEY, AdminAiopsProxyController)).toEqual(['ADMIN']);
+    expect(Reflect.getMetadata(ROLES_KEY, SystemParametersController)).toEqual(['ADMIN']);
+  });
 });
