@@ -18,7 +18,7 @@ from typing import Any, Sequence
 import httpx
 import redis
 from celery import shared_task
-from sqlalchemy import case, delete, func, insert, or_, select, text, update
+from sqlalchemy import and_, case, delete, func, insert, or_, select, text, update
 
 from app.config import settings
 from app.db_sync import get_sync_db
@@ -507,26 +507,94 @@ def _complete_batch_submission(
 
 
 
+def _normalize_sign_label(value: Any) -> str:
+    """Collapse whitespace, hyphens, and underscores for catalog matching."""
+    return re.sub(r"[\s\-_]+", "_", str(value or "").strip().lower()).strip("_")
+
+
+def _extract_standard_code(sign: dict[str, Any]) -> str:
+    top1 = sign.get("top1")
+    top1_code = top1.get("standard_code") if isinstance(top1, dict) else None
+    return str(sign.get("standard_code") or top1_code or "").strip()
+
+
+def _build_code_match(db_sign_code, db_sign_code_norm, lowered: str, normalized: str):
+    clauses = [db_sign_code == lowered]
+    if normalized:
+        clauses.append(db_sign_code_norm == normalized)
+    return or_(*clauses)
+
+
 def _resolve_sign_type_id(db, sign: dict[str, Any]) -> int | None:
-    class_name = str(sign.get("class_name", "")).strip()
-    lowered = func.lower(class_name)
+    """Resolve an AI sign detection label or standard_code to an active traffic_sign_types.id."""
+    raw_class_name = str(sign.get("class_name") or "").strip()
+    raw_standard_code = _extract_standard_code(sign)
+    if not raw_class_name and not raw_standard_code:
+        return None
+
+    lowered_class = raw_class_name.lower()
+    normalized_class = _normalize_sign_label(raw_class_name)
+    lowered_code = raw_standard_code.lower()
+    normalized_code = _normalize_sign_label(raw_standard_code)
+
+    db_sign_code = func.lower(TrafficSignType.sign_code)
+    db_sign_code_norm = func.regexp_replace(db_sign_code, r"[\s\-_]+", "_", "g")
+    db_slug_norm = func.regexp_replace(
+        func.lower(func.coalesce(TrafficSignType.slug, "")), r"[\s\-_]+", "_", "g"
+    )
+    db_name_en = func.lower(func.coalesce(TrafficSignType.name_en, ""))
+    db_name_en_norm = func.regexp_replace(db_name_en, r"[\s\-_]+", "_", "g")
+
+    predicates = []
+    class_matches_code = None
+    class_matches_slug = None
+    class_matches_name_exact = None
+    class_matches_name_norm = None
+
+    if raw_class_name:
+        class_matches_code = _build_code_match(
+            db_sign_code, db_sign_code_norm, lowered_class, normalized_class
+        )
+        class_matches_name_exact = db_name_en == lowered_class
+        predicates.extend([class_matches_code, class_matches_name_exact])
+        if normalized_class:
+            class_matches_slug = db_slug_norm == normalized_class
+            class_matches_name_norm = db_name_en_norm == normalized_class
+            predicates.extend([class_matches_slug, class_matches_name_norm])
+
+    standard_matches_code = None
+    if raw_standard_code:
+        standard_matches_code = _build_code_match(
+            db_sign_code, db_sign_code_norm, lowered_code, normalized_code
+        )
+        predicates.append(standard_matches_code)
+
+    rank_cases = []
+    rank = 0
+    if class_matches_code is not None:
+        rank_cases.append((class_matches_code, rank))
+        rank += 1
+    if raw_class_name and standard_matches_code is not None:
+        class_name_or_slug = [
+            c for c in (class_matches_slug, class_matches_name_exact, class_matches_name_norm) if c is not None
+        ]
+        if class_name_or_slug:
+            rank_cases.append((and_(or_(*class_name_or_slug), standard_matches_code), rank))
+            rank += 1
+    for clause in (class_matches_slug, class_matches_name_exact, class_matches_name_norm, standard_matches_code):
+        if clause is not None:
+            rank_cases.append((clause, rank))
+            rank += 1
+
     stmt = (
         select(TrafficSignType.id)
         .where(
             TrafficSignType.is_active == True,  # noqa: E712
-            or_(
-                func.lower(TrafficSignType.slug) == lowered,
-                func.lower(TrafficSignType.sign_code) == lowered,
-                func.lower(func.replace(TrafficSignType.sign_code, "-", "_")) == lowered,
-                func.lower(func.replace(TrafficSignType.name_en, " ", "_")) == lowered,
-            ),
+            or_(*predicates),
         )
         .order_by(
-            case(
-                (func.lower(TrafficSignType.sign_code) == lowered, 0),
-                (func.lower(TrafficSignType.slug) == lowered, 1),
-                else_=2,
-            )
+            case(*rank_cases, else_=rank),
+            TrafficSignType.id.asc(),
         )
         .limit(1)
     )

@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+from sqlalchemy.dialects import postgresql
+
 from app.tasks import ai_pipeline
 from app.tasks.gpx_sync import (
     calculate_bearing,
@@ -562,5 +564,51 @@ class AiPipelineContractTests(TestCase):
         self.assertIn("yolo26", result["version_tag"])
         self.assertTrue(db.commit.called)
 
+    def test_normalize_sign_label_and_extract_standard_code(self) -> None:
+        self.assertEqual(ai_pipeline._normalize_sign_label("No overtaking"), "no_overtaking")
+        self.assertEqual(ai_pipeline._normalize_sign_label("  Two-way   traffic "), "two_way_traffic")
+        self.assertEqual(ai_pipeline._normalize_sign_label("P.127-40"), "p.127_40")
+        self.assertEqual(ai_pipeline._normalize_sign_label("---"), "")
 
+        self.assertEqual(ai_pipeline._extract_standard_code({"standard_code": "P.125"}), "P.125")
+        self.assertEqual(
+            ai_pipeline._extract_standard_code({"top1": {"standard_code": "S.509b"}}),
+            "S.509b",
+        )
+        self.assertEqual(ai_pipeline._extract_standard_code({}), "")
+
+    def test_resolve_sign_type_id_returns_none_for_blank_sign(self) -> None:
+        db = MagicMock()
+        self.assertIsNone(ai_pipeline._resolve_sign_type_id(db, {}))
+        self.assertIsNone(ai_pipeline._resolve_sign_type_id(db, {"class_name": "   "}))
+        db.execute.assert_not_called()
+
+    def test_resolve_sign_type_id_matches_spaced_labels_and_top1_code(self) -> None:
+        db = MagicMock()
+        db.execute.return_value.mappings.return_value.first.return_value = {"id": 78}
+
+        resolved = ai_pipeline._resolve_sign_type_id(db, {"class_name": "No overtaking"})
+        self.assertEqual(resolved, 78)
+
+        stmt = db.execute.call_args[0][0]
+        compiled = stmt.compile(dialect=postgresql.dialect())
+        sql_text = str(compiled)
+        params = set(compiled.params.values())
+        self.assertIn("no overtaking", params)
+        self.assertIn("no_overtaking", params)
+        self.assertIn("regexp_replace", sql_text)
+        self.assertIn("traffic_sign_types.id ASC", sql_text)
+
+        db.reset_mock()
+        db.execute.return_value.mappings.return_value.first.return_value = {"id": 677}
+        resolved_with_code = ai_pipeline._resolve_sign_type_id(
+            db,
+            {"class_name": "No parking", "top1": {"standard_code": "S.509b"}},
+        )
+        self.assertEqual(resolved_with_code, 677)
+        compiled_with_code = db.execute.call_args[0][0].compile(dialect=postgresql.dialect())
+        params_with_code = set(compiled_with_code.params.values())
+        self.assertIn("no parking", params_with_code)
+        self.assertIn("no_parking", params_with_code)
+        self.assertIn("s.509b", params_with_code)
 
