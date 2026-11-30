@@ -32,6 +32,12 @@ import {
   type CardinalDirection,
   normalizeCardinalDirection,
 } from '../../sign-map/domain/cardinal-direction';
+import {
+  CONSENSUS_MIN_VOTES_REQUIRED_PARAM,
+  DEFAULT_REQUIRED_VERIFICATIONS,
+  GPS_VERIFICATION_REQUIRED_COUNT_PARAM,
+  resolvePositiveIntegerParam,
+} from './review-parameter.helper';
 
 const RECAPTURE_GEOFENCE_METERS = 100;
 const RECAPTURE_QUEST_RADIUS_KM = 5;
@@ -255,12 +261,17 @@ export class ReviewsService {
       return { items: [], total: 0, page: safePage, pageSize: safeSize, totalPages: 0 };
     }
 
+    const hasWaitingForGps = items.some((item) => item.status === CandidateStatus.WAITING_FOR_GPS);
+    const requiredGpsVerifications = hasWaitingForGps
+      ? await resolvePositiveIntegerParam(this.paramService, GPS_VERIFICATION_REQUIRED_COUNT_PARAM)
+      : DEFAULT_REQUIRED_VERIFICATIONS;
+
     for (const item of items) {
       const isGpsOnly = item.status === CandidateStatus.WAITING_FOR_GPS;
       (item as any).targetStatus = item.status;
       (item as any).verificationMode = isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS';
       (item as any).requiresClassVote = !isGpsOnly;
-      (item as any).requiredGpsVerifications = isGpsOnly ? 3 : null;
+      (item as any).requiredGpsVerifications = isGpsOnly ? requiredGpsVerifications : null;
       try {
         const possibleSigns = await this.resolveTopPossibleSigns(item, { allowNetwork: false });
         (item as any).possibleSigns = possibleSigns;
@@ -585,12 +596,16 @@ export class ReviewsService {
     // Track candidate votes count and bounty promotion
     if (!isGpsOnly || dto.vote === 1) {
       try {
+        const promotionThreshold = await resolvePositiveIntegerParam(
+          this.paramService,
+          isGpsOnly ? GPS_VERIFICATION_REQUIRED_COUNT_PARAM : CONSENSUS_MIN_VOTES_REQUIRED_PARAM,
+        );
         const newVotes = (candidate.votesCount || 0) + 1;
         const updateData: any = {
           votesCount: newVotes,
           firstVotedAt: candidate.firstVotedAt || new Date(),
         };
-        if (newVotes > 0 && newVotes < 3) {
+        if (newVotes > 0 && newVotes < promotionThreshold) {
           updateData.isPromoted = true;
           updateData.promotedAt = candidate.promotedAt || new Date();
         }
@@ -1293,10 +1308,13 @@ export class ReviewsService {
     // Resolve top 5 possible signs from the AI model
     const possibleSigns = await this.resolveTopPossibleSigns(candidate, { allowNetwork: true });
     const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
+    const requiredGpsVerifications = isGpsOnly
+      ? await resolvePositiveIntegerParam(this.paramService, GPS_VERIFICATION_REQUIRED_COUNT_PARAM)
+      : null;
     (candidate as any).targetStatus = candidate.status;
     (candidate as any).verificationMode = isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS';
     (candidate as any).requiresClassVote = !isGpsOnly;
-    (candidate as any).requiredGpsVerifications = isGpsOnly ? 3 : null;
+    (candidate as any).requiredGpsVerifications = requiredGpsVerifications;
     (candidate as any).possibleSigns = possibleSigns;
     (candidate as any).top5 = possibleSigns;
     (candidate as any).remedySigns = possibleSigns;
@@ -1314,7 +1332,7 @@ export class ReviewsService {
       targetStatus: candidate.status,
       verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
       requiresClassVote: !isGpsOnly,
-      requiredGpsVerifications: isGpsOnly ? 3 : null,
+      requiredGpsVerifications,
       possibleSigns,
       top5: possibleSigns,
       remedySigns: possibleSigns,

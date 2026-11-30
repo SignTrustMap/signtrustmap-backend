@@ -1404,56 +1404,131 @@ export class AdminService {
     return value;
   }
 
+  private async resolveGpsVerificationRequiredCount(fallback = 3): Promise<number> {
+    const safeFallback =
+      Number.isFinite(Number(fallback)) && Math.trunc(Number(fallback)) >= 1
+        ? Math.trunc(Number(fallback))
+        : 3;
+    if (!this.paramService || typeof this.paramService.getNumber !== 'function') {
+      return safeFallback;
+    }
+    const raw = await this.paramService.getNumber('reviewer.gps_verification_required_count', safeFallback);
+    const parsed = Math.trunc(Number(raw));
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : safeFallback;
+  }
+
+  private formatConsensusConfigResponse(
+    c: Record<string, any>,
+    gpsVerificationRequiredCount: number,
+    normalizeRejection = false,
+  ): {
+    id?: number;
+    approvalThreshold: number;
+    rejectionThreshold: number;
+    minVotesRequired: number;
+    gpsVerificationRequiredCount: number;
+    maxVotesLimit: number;
+    alphaSmoothingFactor: number;
+    weightCorrect: number;
+    penaltyFalse: number;
+    minSampleBaseline: number;
+    minReliabilityThreshold: number;
+    consecutiveErrorLimit: number;
+    suspensionCooldownDays: number;
+    provisionalVoteWeight: number;
+    provisionalMinReliabilityThreshold: number;
+    provisionalConsecutiveErrorLimit: number;
+    provisionalAutoBanEnabled: boolean;
+    createdBy?: string | null;
+    isActive: boolean;
+    effectiveFrom?: Date | string;
+  } {
+    const rawRejection = Number(c.rejectionThreshold ?? c.rejection_threshold);
+    return {
+      id: c.id,
+      approvalThreshold: Number(c.approvalThreshold ?? c.approval_threshold),
+      rejectionThreshold: normalizeRejection ? this.normalizeRejectionThreshold(rawRejection) : rawRejection,
+      minVotesRequired: Number(c.minVotesRequired ?? c.min_votes_required),
+      gpsVerificationRequiredCount,
+      maxVotesLimit: Number(c.maxVotesLimit ?? c.max_votes_limit ?? 9),
+      alphaSmoothingFactor: Number(c.alphaSmoothingFactor ?? c.alpha_smoothing_factor),
+      weightCorrect: Number(c.weightCorrect ?? c.weight_correct),
+      penaltyFalse: Number(c.penaltyFalse ?? c.penalty_false),
+      minSampleBaseline: Number(c.minSampleBaseline ?? c.min_sample_baseline),
+      minReliabilityThreshold: Number(c.minReliabilityThreshold ?? c.min_reliability_threshold),
+      consecutiveErrorLimit: Number(c.consecutiveErrorLimit ?? c.consecutive_error_limit),
+      suspensionCooldownDays: Number(c.suspensionCooldownDays ?? c.suspension_cooldown_days),
+      provisionalVoteWeight: Number(c.provisionalVoteWeight ?? c.provisional_vote_weight),
+      provisionalMinReliabilityThreshold: Number(
+        c.provisionalMinReliabilityThreshold ?? c.provisional_min_reliability_threshold ?? 40.0,
+      ),
+      provisionalConsecutiveErrorLimit: Number(
+        c.provisionalConsecutiveErrorLimit ?? c.provisional_consecutive_error_limit ?? 2,
+      ),
+      provisionalAutoBanEnabled: c.provisionalAutoBanEnabled ?? c.provisional_auto_ban_enabled ?? true,
+      createdBy: c.createdBy ?? c.created_by,
+      isActive: c.isActive ?? c.is_active,
+      effectiveFrom: c.effectiveFrom ?? c.effective_from,
+    };
+  }
+
   /**
    * Retrieves current active consensus config parameters
    */
-  async getConsensusConfig() {
+  async getConsensusConfig(): Promise<{
+    id?: number;
+    approvalThreshold: number;
+    rejectionThreshold: number;
+    minVotesRequired: number;
+    gpsVerificationRequiredCount: number;
+    maxVotesLimit: number;
+    alphaSmoothingFactor: number;
+    weightCorrect: number;
+    penaltyFalse: number;
+    minSampleBaseline: number;
+    minReliabilityThreshold: number;
+    consecutiveErrorLimit: number;
+    suspensionCooldownDays: number;
+    provisionalVoteWeight: number;
+    provisionalMinReliabilityThreshold: number;
+    provisionalConsecutiveErrorLimit: number;
+    provisionalAutoBanEnabled: boolean;
+    createdBy?: string | null;
+    isActive: boolean;
+    effectiveFrom?: Date | string;
+  }> {
+    const buildDefaultConfig = async () => ({
+      approvalThreshold: 2.0,
+      rejectionThreshold: -2.0,
+      minVotesRequired: 3,
+      gpsVerificationRequiredCount: await this.resolveGpsVerificationRequiredCount(3),
+      maxVotesLimit: 9,
+      alphaSmoothingFactor: 0.1,
+      weightCorrect: 1.0,
+      penaltyFalse: 2.0,
+      minSampleBaseline: 5,
+      minReliabilityThreshold: 50.0,
+      consecutiveErrorLimit: 3,
+      suspensionCooldownDays: 7,
+      provisionalVoteWeight: 0.5,
+      provisionalMinReliabilityThreshold: 40.0,
+      provisionalConsecutiveErrorLimit: 2,
+      provisionalAutoBanEnabled: true,
+      isActive: true,
+    });
+
     if (this.consensusConfigRepo && typeof this.consensusConfigRepo.findOne === 'function') {
       const c = await this.consensusConfigRepo.findOne({
         where: { isActive: true },
         order: { effectiveFrom: 'DESC' },
       });
       if (!c) {
-        return {
-          approvalThreshold: 2.0,
-          rejectionThreshold: -2.0,
-          minVotesRequired: 3,
-          maxVotesLimit: 9,
-          alphaSmoothingFactor: 0.1,
-          weightCorrect: 1.0,
-          penaltyFalse: 2.0,
-          minSampleBaseline: 5,
-          minReliabilityThreshold: 50.0,
-          consecutiveErrorLimit: 3,
-          suspensionCooldownDays: 7,
-          provisionalVoteWeight: 0.5,
-          provisionalMinReliabilityThreshold: 40.0,
-          provisionalConsecutiveErrorLimit: 2,
-          provisionalAutoBanEnabled: true,
-          isActive: true,
-        };
+        return buildDefaultConfig();
       }
-      return {
-        id: c.id,
-        approvalThreshold: Number(c.approvalThreshold),
-        rejectionThreshold: this.normalizeRejectionThreshold(Number(c.rejectionThreshold)),
-        minVotesRequired: Number(c.minVotesRequired),
-        maxVotesLimit: Number(c.maxVotesLimit ?? 9),
-        alphaSmoothingFactor: Number(c.alphaSmoothingFactor),
-        weightCorrect: Number(c.weightCorrect),
-        penaltyFalse: Number(c.penaltyFalse),
-        minSampleBaseline: Number(c.minSampleBaseline),
-        minReliabilityThreshold: Number(c.minReliabilityThreshold),
-        consecutiveErrorLimit: Number(c.consecutiveErrorLimit),
-        suspensionCooldownDays: Number(c.suspensionCooldownDays),
-        provisionalVoteWeight: Number(c.provisionalVoteWeight),
-        provisionalMinReliabilityThreshold: Number(c.provisionalMinReliabilityThreshold ?? 40.0),
-        provisionalConsecutiveErrorLimit: Number(c.provisionalConsecutiveErrorLimit ?? 2),
-        provisionalAutoBanEnabled: c.provisionalAutoBanEnabled ?? true,
-        createdBy: c.createdBy,
-        isActive: c.isActive,
-        effectiveFrom: c.effectiveFrom,
-      };
+      const gpsVerificationRequiredCount = await this.resolveGpsVerificationRequiredCount(
+        Number(c.gpsVerificationRequiredCount ?? 3),
+      );
+      return this.formatConsensusConfigResponse(c as any, gpsVerificationRequiredCount, true);
     }
 
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
@@ -1461,47 +1536,13 @@ export class AdminService {
       `SELECT * FROM consensus_configs WHERE is_active = true ORDER BY effective_from DESC LIMIT 1`,
     );
     if (rows.length === 0) {
-      return {
-        approvalThreshold: 2.0,
-        rejectionThreshold: -2.0,
-        minVotesRequired: 3,
-        maxVotesLimit: 9,
-        alphaSmoothingFactor: 0.1,
-        weightCorrect: 1.0,
-        penaltyFalse: 2.0,
-        minSampleBaseline: 5,
-        minReliabilityThreshold: 50.0,
-        consecutiveErrorLimit: 3,
-        suspensionCooldownDays: 7,
-        provisionalVoteWeight: 0.5,
-        provisionalMinReliabilityThreshold: 40.0,
-        provisionalConsecutiveErrorLimit: 2,
-        provisionalAutoBanEnabled: true,
-        isActive: true,
-      };
+      return buildDefaultConfig();
     }
     const c = rows[0];
-    return {
-      id: c.id,
-      approvalThreshold: Number(c.approval_threshold),
-      rejectionThreshold: this.normalizeRejectionThreshold(Number(c.rejection_threshold)),
-      minVotesRequired: Number(c.min_votes_required),
-      maxVotesLimit: Number(c.max_votes_limit ?? 9),
-      alphaSmoothingFactor: Number(c.alpha_smoothing_factor),
-      weightCorrect: Number(c.weight_correct),
-      penaltyFalse: Number(c.penalty_false),
-      minSampleBaseline: Number(c.min_sample_baseline),
-      minReliabilityThreshold: Number(c.min_reliability_threshold),
-      consecutiveErrorLimit: Number(c.consecutive_error_limit),
-      suspensionCooldownDays: Number(c.suspension_cooldown_days),
-      provisionalVoteWeight: Number(c.provisional_vote_weight),
-      provisionalMinReliabilityThreshold: Number(c.provisional_min_reliability_threshold ?? 40.0),
-      provisionalConsecutiveErrorLimit: Number(c.provisional_consecutive_error_limit ?? 2),
-      provisionalAutoBanEnabled: c.provisional_auto_ban_enabled ?? true,
-      createdBy: c.created_by,
-      isActive: c.is_active,
-      effectiveFrom: c.effective_from,
-    };
+    const gpsVerificationRequiredCount = await this.resolveGpsVerificationRequiredCount(
+      Number(c.gps_verification_required_count ?? 3),
+    );
+    return this.formatConsensusConfigResponse(c, gpsVerificationRequiredCount, true);
   }
 
   /**
@@ -1518,6 +1559,8 @@ export class AdminService {
     const approvalThreshold = dto.approvalThreshold ?? current.approvalThreshold;
     const rejectionThreshold = dto.rejectionThreshold ?? this.normalizeRejectionThreshold(current.rejectionThreshold);
     const minVotesRequired = dto.minVotesRequired ?? current.minVotesRequired;
+    const gpsVerificationRequiredCount =
+      dto.gpsVerificationRequiredCount ?? current.gpsVerificationRequiredCount ?? 3;
     const maxVotesLimit = dto.maxVotesLimit ?? current.maxVotesLimit ?? 9;
     const alphaSmoothingFactor = dto.alphaSmoothingFactor ?? current.alphaSmoothingFactor;
     const weightCorrect = dto.weightCorrect ?? current.weightCorrect;
@@ -1534,12 +1577,34 @@ export class AdminService {
     const provisionalAutoBanEnabled =
       dto.provisionalAutoBanEnabled ?? current.provisionalAutoBanEnabled ?? true;
 
+    const syncGpsParameter = async () => {
+      if (
+        dto.gpsVerificationRequiredCount !== undefined &&
+        this.paramService &&
+        typeof this.paramService.update === 'function'
+      ) {
+        try {
+          await this.paramService.update(
+            'reviewer.gps_verification_required_count',
+            String(gpsVerificationRequiredCount),
+            dto.reason?.trim() || 'Updated via admin consensus config API',
+            adminUserId,
+            ip ?? null,
+            null,
+          );
+        } catch {
+          // Non-fatal when running against legacy DB rows or mocked user IDs
+        }
+      }
+    };
+
     if (this.consensusConfigRepo && this.auditLogRepo) {
       await this.consensusConfigRepo.update({ isActive: true }, { isActive: false });
       const created = this.consensusConfigRepo.create({
         approvalThreshold,
         rejectionThreshold,
         minVotesRequired,
+        gpsVerificationRequiredCount,
         maxVotesLimit,
         alphaSmoothingFactor,
         weightCorrect,
@@ -1568,27 +1633,8 @@ export class AdminService {
           ipAddress: ip ?? null,
         }),
       );
-      return {
-        id: inserted.id,
-        approvalThreshold: Number(inserted.approvalThreshold),
-        rejectionThreshold: Number(inserted.rejectionThreshold),
-        minVotesRequired: Number(inserted.minVotesRequired),
-        maxVotesLimit: Number(inserted.maxVotesLimit ?? 9),
-        alphaSmoothingFactor: Number(inserted.alphaSmoothingFactor),
-        weightCorrect: Number(inserted.weightCorrect),
-        penaltyFalse: Number(inserted.penaltyFalse),
-        minSampleBaseline: Number(inserted.minSampleBaseline),
-        minReliabilityThreshold: Number(inserted.minReliabilityThreshold),
-        consecutiveErrorLimit: Number(inserted.consecutiveErrorLimit),
-        suspensionCooldownDays: Number(inserted.suspensionCooldownDays),
-        provisionalVoteWeight: Number(inserted.provisionalVoteWeight),
-        provisionalMinReliabilityThreshold: Number(inserted.provisionalMinReliabilityThreshold ?? 40.0),
-        provisionalConsecutiveErrorLimit: Number(inserted.provisionalConsecutiveErrorLimit ?? 2),
-        provisionalAutoBanEnabled: inserted.provisionalAutoBanEnabled ?? true,
-        createdBy: inserted.createdBy,
-        isActive: inserted.isActive,
-        effectiveFrom: inserted.effectiveFrom,
-      };
+      await syncGpsParameter();
+      return this.formatConsensusConfigResponse(inserted as any, Number(inserted.gpsVerificationRequiredCount ?? gpsVerificationRequiredCount));
     }
 
     // Deactivate previous active configs
@@ -1598,17 +1644,18 @@ export class AdminService {
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     const result = await this.dataSource.query(
       `INSERT INTO consensus_configs (
-        approval_threshold, rejection_threshold, min_votes_required, max_votes_limit, alpha_smoothing_factor,
+        approval_threshold, rejection_threshold, min_votes_required, gps_verification_required_count, max_votes_limit, alpha_smoothing_factor,
         weight_correct, penalty_false, min_sample_baseline, min_reliability_threshold,
         consecutive_error_limit, suspension_cooldown_days, provisional_vote_weight,
         provisional_min_reliability_threshold, provisional_consecutive_error_limit, provisional_auto_ban_enabled,
         created_by, is_active, effective_from
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, true, NOW())
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, true, NOW())
       RETURNING *`,
       [
         approvalThreshold,
         rejectionThreshold,
         minVotesRequired,
+        gpsVerificationRequiredCount,
         maxVotesLimit,
         alphaSmoothingFactor,
         weightCorrect,
@@ -1639,27 +1686,11 @@ export class AdminService {
       ],
     );
 
-    return {
-      id: inserted.id,
-      approvalThreshold: Number(inserted.approval_threshold),
-      rejectionThreshold: Number(inserted.rejection_threshold),
-      minVotesRequired: Number(inserted.min_votes_required),
-      maxVotesLimit: Number(inserted.max_votes_limit ?? 9),
-      alphaSmoothingFactor: Number(inserted.alpha_smoothing_factor),
-      weightCorrect: Number(inserted.weight_correct),
-      penaltyFalse: Number(inserted.penalty_false),
-      minSampleBaseline: Number(inserted.min_sample_baseline),
-      minReliabilityThreshold: Number(inserted.min_reliability_threshold),
-      consecutiveErrorLimit: Number(inserted.consecutive_error_limit),
-      suspensionCooldownDays: Number(inserted.suspension_cooldown_days),
-      provisionalVoteWeight: Number(inserted.provisional_vote_weight),
-      provisionalMinReliabilityThreshold: Number(inserted.provisional_min_reliability_threshold ?? 40.0),
-      provisionalConsecutiveErrorLimit: Number(inserted.provisional_consecutive_error_limit ?? 2),
-      provisionalAutoBanEnabled: inserted.provisional_auto_ban_enabled ?? true,
-      createdBy: inserted.created_by,
-      isActive: inserted.is_active,
-      effectiveFrom: inserted.effective_from,
-    };
+    await syncGpsParameter();
+    return this.formatConsensusConfigResponse(
+      inserted,
+      Number(inserted.gps_verification_required_count ?? gpsVerificationRequiredCount),
+    );
   }
 
   /**

@@ -92,6 +92,19 @@ export class UpdateConsensusConfigDto {
   @Min(1)
   minVotesRequired?: number;
 
+  @ApiPropertyOptional({
+    description: 'Minimum distinct on-site GPS verifications required for WAITING_FOR_GPS candidates',
+    example: 3,
+    minimum: 1,
+    maximum: 20,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  gpsVerificationRequiredCount?: number;
+
   @ApiPropertyOptional({ description: 'Maximum reviewer votes allowed per task', example: 9, minimum: 1 })
   @IsOptional()
   @Type(() => Number)

@@ -707,5 +707,76 @@ describe('BountyBoardService', () => {
       expect(claim.targetId).toBe('cand-gps-claim');
       expect(claim.baseRewardCredits).toBe(15);
     });
+
+    it('uses dynamic reviewer.gps_verification_required_count for requiredGpsVerifications and bounty escalation', async () => {
+      paramService.getNumber.mockImplementation((key: string, def: number) => {
+        if (key === 'reviewer.gps_verification_required_count') return Promise.resolve(5);
+        if (key === 'consensus.min_votes_required') return Promise.resolve(4);
+        return Promise.resolve(def);
+      });
+
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            id: 'cand-gps-dyn',
+            submission_id: 'sub-gps-dyn',
+            sign_crop_url: 'crops/gps-dyn.jpg',
+            best_frame_url: 'frames/gps-dyn.jpg',
+            confidence_score: 0.95,
+            spatial_confidence: 'HIGH',
+            target_status: 'WAITING_FOR_GPS',
+            bounty_credits: 10,
+            votes_count: 3, // >= 3 but < 5 -> still escalates when threshold is 5
+            is_promoted: true,
+            sign_type_id: 99,
+            sign_code: 'P.140',
+            sign_name: 'Biển mới',
+            latitude: 10.77,
+            longitude: 106.7,
+            distance_meters: 50,
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      const quests = await service.getAvailableQuests('reviewer-1', {});
+      expect(quests[0]).toMatchObject({
+        targetId: 'cand-gps-dyn',
+        requiredGpsVerifications: 5,
+        escalatedBonusCredits: 15, // floor(3 * 0.5 * 10)
+        totalRewardCredits: 25,
+      });
+
+      questRepo.find.mockResolvedValue([
+        {
+          id: 'claim-gps-dyn',
+          reviewerId: 'reviewer-1',
+          targetType: QuestTargetType.CANDIDATE_VALIDATION,
+          targetId: 'cand-gps-dyn',
+          status: QuestClaimStatus.CLAIMED,
+          expiresAt: new Date(Date.now() + 60_000),
+          baseRewardCredits: 10,
+          escalatedBonusCredits: 15,
+        },
+      ]);
+      candidateRepo.createQueryBuilder.mockReturnValue(
+        makeQueryBuilderMock([
+          {
+            id: 'cand-gps-dyn',
+            target_status: 'WAITING_FOR_GPS',
+            votes_count: 3,
+            is_promoted: true,
+            latitude: 10.77,
+            longitude: 106.7,
+          },
+        ]),
+      );
+
+      const myClaims = await service.getMyClaims('reviewer-1');
+      expect(myClaims[0]).toMatchObject({
+        id: 'claim-gps-dyn',
+        verificationMode: 'GPS_ONLY',
+        requiredGpsVerifications: 5,
+      });
+    });
   });
 });

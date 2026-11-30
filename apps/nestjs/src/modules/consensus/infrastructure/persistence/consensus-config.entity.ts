@@ -14,6 +14,9 @@ export class ConsensusConfig {
   @Column({ name: 'min_votes_required', type: 'int', default: 3 })
   minVotesRequired: number;
 
+  @Column({ name: 'gps_verification_required_count', type: 'int', default: 3 })
+  gpsVerificationRequiredCount: number;
+
   @Column({ name: 'max_votes_limit', type: 'int', default: 9 })
   maxVotesLimit: number;
 

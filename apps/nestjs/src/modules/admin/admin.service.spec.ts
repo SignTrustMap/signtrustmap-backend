@@ -1124,5 +1124,87 @@ describe('AdminService', () => {
       expect(result.provisionalConsecutiveErrorLimit).toBe(2);
       expect(result.provisionalAutoBanEnabled).toBe(true);
     });
+
+    it('reads and updates gpsVerificationRequiredCount and syncs system parameter when paramService is present', async () => {
+      const paramService = {
+        getNumber: jest.fn().mockResolvedValue(5),
+        update: jest.fn().mockResolvedValue(undefined),
+      };
+      const svcWithParams = new AdminService(
+        dataSource as unknown as DataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService as any,
+      );
+
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            id: 1,
+            approval_threshold: 2.0,
+            rejection_threshold: -2.0,
+            min_votes_required: 3,
+            gps_verification_required_count: 3,
+            max_votes_limit: 9,
+            alpha_smoothing_factor: 0.1,
+            weight_correct: 1.0,
+            penalty_false: 2.0,
+            min_sample_baseline: 5,
+            min_reliability_threshold: 50.0,
+            consecutive_error_limit: 3,
+            suspension_cooldown_days: 7,
+            provisional_vote_weight: 0.5,
+            is_active: true,
+          },
+        ])
+        .mockResolvedValueOnce([]) // deactivate previous
+        .mockResolvedValueOnce([
+          {
+            id: 4,
+            approval_threshold: 2.0,
+            rejection_threshold: -2.0,
+            min_votes_required: 3,
+            gps_verification_required_count: 6,
+            max_votes_limit: 9,
+            alpha_smoothing_factor: 0.1,
+            weight_correct: 1.0,
+            penalty_false: 2.0,
+            min_sample_baseline: 5,
+            min_reliability_threshold: 50.0,
+            consecutive_error_limit: 3,
+            suspension_cooldown_days: 7,
+            provisional_vote_weight: 0.5,
+            created_by: 'admin-uuid-1',
+            is_active: true,
+            effective_from: new Date(),
+          },
+        ])
+        .mockResolvedValueOnce([]); // audit log
+
+      const result = await svcWithParams.updateConsensusConfig(
+        { gpsVerificationRequiredCount: 6, reason: 'Increase GPS checks' },
+        'admin-uuid-1',
+        '127.0.0.1',
+      );
+
+      expect(result.gpsVerificationRequiredCount).toBe(6);
+      expect(paramService.getNumber).toHaveBeenCalledWith('reviewer.gps_verification_required_count', 3);
+      expect(paramService.update).toHaveBeenCalledWith(
+        'reviewer.gps_verification_required_count',
+        '6',
+        'Increase GPS checks',
+        'admin-uuid-1',
+        '127.0.0.1',
+        null,
+      );
+    });
   });
 });

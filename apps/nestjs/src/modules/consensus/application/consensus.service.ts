@@ -32,8 +32,6 @@ import {
   normalizeCardinalDirection,
 } from '../../sign-map/domain/cardinal-direction';
 
-const GPS_VERIFICATION_REQUIRED_COUNT = 3;
-
 @Injectable()
 export class ConsensusService {
   private readonly logger = new Logger(ConsensusService.name);
@@ -148,8 +146,10 @@ export class ConsensusService {
     const uniqueReviews = Array.from(uniqueByReviewer.values());
     const successfulGpsReviews = uniqueReviews.filter((r) => r.vote === 1);
     const rejectedGpsReviews = uniqueReviews.filter((r) => r.vote === -1);
+    const parsedGpsCount = Math.trunc(Number(config.gpsVerificationRequiredCount ?? 3));
+    const requiredGpsCount = Number.isFinite(parsedGpsCount) && parsedGpsCount >= 1 ? parsedGpsCount : 3;
 
-    if (successfulGpsReviews.length >= GPS_VERIFICATION_REQUIRED_COUNT) {
+    if (successfulGpsReviews.length >= requiredGpsCount) {
       const finalizedSignTypeId = candidate.selectedSignTypeId ?? candidate.predictedSignTypeId;
       const { voterDetails } = await this.scoreReviews(successfulGpsReviews, config);
 
@@ -166,7 +166,7 @@ export class ConsensusService {
       return savedLog;
     }
 
-    if (rejectedGpsReviews.length >= GPS_VERIFICATION_REQUIRED_COUNT) {
+    if (rejectedGpsReviews.length >= requiredGpsCount) {
       const { voterDetails } = await this.scoreReviews(rejectedGpsReviews, config);
 
       const log = this.logRepo.create({
@@ -193,6 +193,7 @@ export class ConsensusService {
         approvalThreshold: 0.5,
         rejectionThreshold: -0.5,
         minVotesRequired: 3,
+        gpsVerificationRequiredCount: 3,
         alphaSmoothingFactor: 0.1,
         weightCorrect: 1.0,
         penaltyFalse: 2.0,
@@ -216,6 +217,10 @@ export class ConsensusService {
         approvalThreshold: await this.paramService.getNumber('consensus.approval_threshold', config.approvalThreshold),
         rejectionThreshold: await this.paramService.getNumber('consensus.rejection_threshold', config.rejectionThreshold),
         minVotesRequired: await this.paramService.getNumber('consensus.min_votes_required', config.minVotesRequired),
+        gpsVerificationRequiredCount: await this.paramService.getNumber(
+          'reviewer.gps_verification_required_count',
+          config.gpsVerificationRequiredCount ?? 3,
+        ),
         maxVotesLimit: await this.paramService.getNumber('consensus.max_votes_limit', config.maxVotesLimit ?? 9),
         alphaSmoothingFactor: await this.paramService.getNumber('consensus.alpha_smoothing_factor', config.alphaSmoothingFactor),
         weightCorrect: await this.paramService.getNumber('consensus.weight_correct', config.weightCorrect),
@@ -233,6 +238,10 @@ export class ConsensusService {
     } else if (config.rejectionThreshold > -0.1) {
       config.rejectionThreshold = -0.5;
     }
+
+    const parsedGpsCount = Math.trunc(Number(config.gpsVerificationRequiredCount ?? 3));
+    config.gpsVerificationRequiredCount =
+      Number.isFinite(parsedGpsCount) && parsedGpsCount >= 1 ? parsedGpsCount : 3;
 
     return config;
   }

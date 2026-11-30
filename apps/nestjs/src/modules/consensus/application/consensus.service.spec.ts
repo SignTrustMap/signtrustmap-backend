@@ -898,5 +898,104 @@ describe('ConsensusService', () => {
       );
       expect(wallet.creditUser).toHaveBeenCalledTimes(3);
     });
+
+    it('uses parameterized reviewer.gps_verification_required_count from SystemParametersService for WAITING_FOR_GPS consensus', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 3,
+          gpsVerificationRequiredCount: 3,
+          alphaSmoothingFactor: 0.1,
+        }),
+      } as unknown as Repository<ConsensusConfig>;
+      const logRepo = {
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 'log-gps-param' })),
+      } as unknown as Repository<ConsensusLog>;
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-wait-gps-param',
+          status: CandidateStatus.WAITING_FOR_GPS,
+          predictedSignTypeId: 10,
+          selectedSignTypeId: 99,
+          reviewRound: 2,
+          bountyCredits: 15,
+          signCropUrl: 'sign.jpg',
+          submissionId: 'sub-gps-param',
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Repository<UnverifiedSignCandidate>;
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { reviewerId: 'rev-1', vote: 1, reviewRound: 2, suggestedSignTypeId: null },
+          { reviewerId: 'rev-2', vote: 1, reviewRound: 2, suggestedSignTypeId: null },
+          { reviewerId: 'rev-3', vote: 1, reviewRound: 2, suggestedSignTypeId: null },
+        ]),
+      } as unknown as Repository<CandidateReview>;
+      const paramService = {
+        getNumber: jest.fn(async (key: string, def: number) =>
+          key === 'reviewer.gps_verification_required_count' ? 4 : def,
+        ),
+        getBoolean: jest.fn().mockResolvedValue(false),
+      };
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT reliability_score')) {
+          return [{ reliability_score: 100, is_provisional: false, total_correct_votes: 10, total_false_votes: 0 }];
+        }
+        if (sql.includes('FROM candidate_geo_estimations')) {
+          return [{ lat: 10.7762, lon: 106.7002 }];
+        }
+        if (sql.includes('SELECT id FROM verified_traffic_signs')) {
+          return [{ id: 'vsign-gps-param' }];
+        }
+        return [];
+      });
+
+      const service = new ConsensusService(
+        configRepo,
+        logRepo,
+        candidateRepo,
+        reviewRepo,
+        { query } as unknown as DataSource,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(5), creditUser: jest.fn() } as unknown as WalletService,
+        { createBulk: jest.fn() } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService as any,
+      );
+
+      // 3 distinct reviews is still below configured threshold 4 -> remains pending
+      const pendingRes = await service.evaluate('cand-wait-gps-param');
+      expect(pendingRes).toBeNull();
+      expect(logRepo.save).not.toHaveBeenCalled();
+
+      // 4th distinct review reaches configured threshold 4 -> approves
+      (reviewRepo.find as jest.Mock).mockResolvedValueOnce([
+        { reviewerId: 'rev-1', vote: 1, reviewRound: 2, suggestedSignTypeId: null },
+        { reviewerId: 'rev-2', vote: 1, reviewRound: 2, suggestedSignTypeId: null },
+        { reviewerId: 'rev-3', vote: 1, reviewRound: 2, suggestedSignTypeId: null },
+        { reviewerId: 'rev-4', vote: 1, reviewRound: 2, suggestedSignTypeId: null },
+      ]);
+
+      const approvedRes = await service.evaluate('cand-wait-gps-param');
+      expect(approvedRes).toMatchObject({
+        id: 'log-gps-param',
+        finalOutcome: 'APPROVED',
+        calculatedScore: 4,
+      });
+    });
   });
 });

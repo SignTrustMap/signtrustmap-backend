@@ -600,6 +600,7 @@ CREATE TABLE "consensus_configs" (
   "approval_threshold" float NOT NULL,
   "rejection_threshold" float NOT NULL,
   "min_votes_required" int NOT NULL DEFAULT 3,
+  "gps_verification_required_count" int NOT NULL DEFAULT 3,
   "alpha_smoothing_factor" float NOT NULL DEFAULT 0.1,
   "weight_correct" float NOT NULL DEFAULT 1.0,
   "penalty_false" float NOT NULL DEFAULT 2.0,

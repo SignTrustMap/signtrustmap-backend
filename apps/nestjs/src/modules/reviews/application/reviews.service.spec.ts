@@ -2157,5 +2157,79 @@ describe('ReviewsService', () => {
       );
       expect(consensusService.evaluate).toHaveBeenCalledWith('cand-gps-2');
     });
+
+    it('reads reviewer.gps_verification_required_count dynamically in queue and getCandidateDetail', async () => {
+      const gpsCandidate = {
+        id: 'cand-gps-cfg',
+        status: CandidateStatus.WAITING_FOR_GPS,
+        predictedSignTypeId: 99,
+        selectedSignTypeId: 99,
+        possibleSigns: [{ id: 99, signCode: 'P.140', nameVi: 'Biển mới', nameEn: 'New sign', score: 0.9 }],
+      };
+      const regularCandidate = {
+        id: 'cand-reg-cfg',
+        status: CandidateStatus.PENDING_REVIEW,
+        predictedSignTypeId: 102,
+        possibleSigns: [{ id: 102, signCode: 'P.102', nameVi: 'Cấm đi ngược chiều', nameEn: 'No entry', score: 0.9 }],
+      };
+
+      const query = {
+        addOrderBy: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([[gpsCandidate, regularCandidate], 2]),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+      } as unknown as SelectQueryBuilder<UnverifiedSignCandidate>;
+
+      const candidates = {
+        createQueryBuilder: jest.fn().mockReturnValue(query),
+        findOne: jest.fn().mockResolvedValue({ ...gpsCandidate }),
+        manager: { query: jest.fn().mockResolvedValue([]) },
+      } as unknown as Repository<UnverifiedSignCandidate>;
+
+      const reviews = {
+        count: jest.fn().mockResolvedValue(1),
+        find: jest.fn().mockResolvedValue([]),
+      } as unknown as Repository<CandidateReview>;
+
+      const paramService = {
+        getNumber: jest.fn(async (key: string, def: number) =>
+          key === 'reviewer.gps_verification_required_count' ? 5 : def,
+        ),
+        getBoolean: jest.fn().mockResolvedValue(false),
+      } as any;
+
+      const service = new ReviewsService(
+        candidates,
+        reviews,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService,
+      );
+
+      const queueRes = await service.queue('rev-1', 1, 20);
+      expect((queueRes.items[0] as any).requiredGpsVerifications).toBe(5);
+      expect((queueRes.items[1] as any).requiredGpsVerifications).toBeNull();
+
+      const detailRes = await service.getCandidateDetail('cand-gps-cfg');
+      expect(detailRes.requiredGpsVerifications).toBe(5);
+      expect((detailRes.candidate as any).requiredGpsVerifications).toBe(5);
+    });
   });
 });

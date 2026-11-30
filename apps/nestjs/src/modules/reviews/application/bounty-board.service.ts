@@ -33,6 +33,12 @@ import {
   bearingToCardinalDirection,
   normalizeCardinalDirection,
 } from '../../sign-map/domain/cardinal-direction';
+import {
+  CONSENSUS_MIN_VOTES_REQUIRED_PARAM,
+  DEFAULT_REQUIRED_VERIFICATIONS,
+  GPS_VERIFICATION_REQUIRED_COUNT_PARAM,
+  resolvePositiveIntegerParam,
+} from './review-parameter.helper';
 
 @Injectable()
 export class BountyBoardService {
@@ -70,6 +76,11 @@ export class BountyBoardService {
 
     // 1. Fetch available sign candidates
     if (!query.targetType || query.targetType === QuestTargetType.CANDIDATE_VALIDATION) {
+      const [minVotesRequired, requiredGpsVerifications] = await Promise.all([
+        resolvePositiveIntegerParam(this.paramService, CONSENSUS_MIN_VOTES_REQUIRED_PARAM),
+        resolvePositiveIntegerParam(this.paramService, GPS_VERIFICATION_REQUIRED_COUNT_PARAM),
+      ]);
+
       let candidateSql = `
         SELECT 
           c.id,
@@ -126,15 +137,16 @@ export class BountyBoardService {
       const candidateRows: any[] = await this.dataSource.query(candidateSql, params);
 
       for (const row of candidateRows) {
+        const targetStatus = row.target_status ?? CandidateStatus.PENDING_REVIEW;
+        const isGpsOnly = targetStatus === CandidateStatus.WAITING_FOR_GPS;
+        const escalationLimit = isGpsOnly ? requiredGpsVerifications : minVotesRequired;
         const baseReward = row.bounty_credits || 10;
         const n = row.votes_count || 0;
         let escalatedBonus = 0;
-        if (escalationEnabled && n > 0 && n < 3) {
+        if (escalationEnabled && n > 0 && n < escalationLimit) {
           escalatedBonus = Math.floor(n * escalationMultiplier * baseReward);
         }
 
-        const targetStatus = row.target_status ?? CandidateStatus.PENDING_REVIEW;
-        const isGpsOnly = targetStatus === CandidateStatus.WAITING_FOR_GPS;
         let lat = this.toFiniteNumber(row.latitude);
         let lon = this.toFiniteNumber(row.longitude);
         if ((lat == null || lon == null) && row.submission_note) {
@@ -151,7 +163,7 @@ export class BountyBoardService {
           targetStatus,
           verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
           requiresClassVote: !isGpsOnly,
-          requiredGpsVerifications: isGpsOnly ? 3 : null,
+          requiredGpsVerifications: isGpsOnly ? requiredGpsVerifications : null,
           title: isGpsOnly
             ? (row.sign_name ? `Verify GPS: ${row.sign_name} (${row.sign_code})` : 'Verify GPS Location for Traffic Sign')
             : (row.sign_name ? `Verify ${row.sign_name} (${row.sign_code})` : 'Verify Traffic Sign Candidate'),
@@ -303,13 +315,24 @@ export class BountyBoardService {
     const userLon = query?.longitude;
     const hasUserCoords = userLat != null && userLon != null;
 
+    const requiredGpsVerifications =
+      candidateIds.length > 0
+        ? await resolvePositiveIntegerParam(this.paramService, GPS_VERIFICATION_REQUIRED_COUNT_PARAM)
+        : DEFAULT_REQUIRED_VERIFICATIONS;
+
     const enriched = claims.map((claim) => {
       const targetMeta =
         claim.targetType === QuestTargetType.CANDIDATE_VALIDATION
           ? candidateMap.get(claim.targetId) ?? null
           : taskMap.get(claim.targetId) ?? null;
 
-      return this.buildEnrichedClaim(claim, targetMeta, nowMs, hasUserCoords ? { lat: userLat, lon: userLon } : null);
+      return this.buildEnrichedClaim(
+        claim,
+        targetMeta,
+        nowMs,
+        hasUserCoords ? { lat: userLat, lon: userLon } : null,
+        requiredGpsVerifications,
+      );
     });
 
     await this.populateMissingAddresses(enriched);
@@ -441,6 +464,7 @@ export class BountyBoardService {
     meta: any | null,
     nowMs: number,
     userCoords: { lat: number; lon: number } | null,
+    requiredGpsVerifications = DEFAULT_REQUIRED_VERIFICATIONS,
   ) {
     const expiresAtMs = claim.expiresAt ? new Date(claim.expiresAt).getTime() : 0;
     const isExpired =
@@ -481,7 +505,7 @@ export class BountyBoardService {
       title,
       verificationMode: isCandidate ? (isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS') : 'REVALIDATION',
       requiresClassVote: isCandidate ? !isGpsOnly : false,
-      requiredGpsVerifications: isGpsOnly ? 3 : null,
+      requiredGpsVerifications: isGpsOnly ? requiredGpsVerifications : null,
       totalRewardCredits,
       remainingSeconds,
       isExpired,
@@ -799,8 +823,13 @@ export class BountyBoardService {
       const n = candidate.votesCount || 0;
       const escalationEnabled = await this.paramService.getBoolean('reviewer.bounty_escalation_enabled', true);
       const escalationMultiplier = await this.paramService.getNumber('reviewer.bounty_escalation_multiplier', 0.5);
+      const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
+      const escalationLimit = await resolvePositiveIntegerParam(
+        this.paramService,
+        isGpsOnly ? GPS_VERIFICATION_REQUIRED_COUNT_PARAM : CONSENSUS_MIN_VOTES_REQUIRED_PARAM,
+      );
 
-      if (escalationEnabled && n > 0 && n < 3) {
+      if (escalationEnabled && n > 0 && n < escalationLimit) {
         escalatedBonus = Math.floor(n * escalationMultiplier * baseReward);
       }
     } else {
