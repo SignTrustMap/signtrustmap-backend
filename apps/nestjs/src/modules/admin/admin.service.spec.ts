@@ -1207,4 +1207,116 @@ describe('AdminService', () => {
       );
     });
   });
+
+  describe('banned user report bounty release integration', () => {
+    it('releases open reports of a banned user onto the bounty board in updateUserStatus and skips on SUSPENDED', async () => {
+      const moderationService = {
+        releaseReportsForBannedUsers: jest.fn().mockResolvedValue({
+          rejectedReports: 2,
+          createdBountyCandidates: 2,
+        }),
+      };
+      const svcWithMod = new AdminService(
+        dataSource as unknown as DataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        moderationService as any,
+      );
+
+      dataSource.query
+        .mockResolvedValueOnce([{ id: 'u-suspend', status: 'ACTIVE' }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      await svcWithMod.updateUserStatus('u-suspend', 'SUSPENDED', 'Cooldown', 'admin-1');
+      expect(moderationService.releaseReportsForBannedUsers).not.toHaveBeenCalled();
+
+      dataSource.query
+        .mockResolvedValueOnce([{ id: 'u-ban', status: 'ACTIVE' }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      await svcWithMod.updateUserStatus('u-ban', 'BANNED', 'Spam reports', 'admin-1', '127.0.0.1');
+      expect(moderationService.releaseReportsForBannedUsers).toHaveBeenCalledWith(['u-ban'], {
+        reason: 'Spam reports',
+        actorId: 'admin-1',
+      });
+    });
+
+    it('releases open reports for all banned accounts during executeBanWave', async () => {
+      const moderationService = {
+        releaseReportsForBannedUsers: jest.fn().mockResolvedValue({
+          rejectedReports: 1,
+          createdBountyCandidates: 1,
+        }),
+      };
+      const svcWithMod = new AdminService(
+        dataSource as unknown as DataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        moderationService as any,
+      );
+
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            id: 'u-wave-1',
+            email: 'w1@stm.dev',
+            full_name: 'Wave One',
+            old_status: 'ACTIVE',
+            reliability_score: 15,
+            total_reviews: 4,
+            consecutive_errors: 3,
+            is_provisional: true,
+          },
+          {
+            id: 'u-wave-2',
+            email: 'w2@stm.dev',
+            full_name: 'Wave Two',
+            old_status: 'ACTIVE',
+            reliability_score: 20,
+            total_reviews: 5,
+            consecutive_errors: 2,
+            is_provisional: false,
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+
+      await svcWithMod.executeBanWave(
+        { reliabilityThreshold: 35, reason: 'Ban wave cleanup' },
+        'admin-1',
+        '10.0.0.1',
+      );
+
+      expect(moderationService.releaseReportsForBannedUsers).toHaveBeenCalledWith(
+        ['u-wave-1', 'u-wave-2'],
+        {
+          reason: 'Ban wave cleanup',
+          actorId: 'admin-1',
+        },
+      );
+    });
+  });
 });

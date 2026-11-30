@@ -997,5 +997,80 @@ describe('ConsensusService', () => {
         calculatedScore: 4,
       });
     });
+
+    it('releases open reports onto the bounty board when a provisional reviewer is auto-banned', async () => {
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT * FROM reviewer_profiles')) {
+          return [
+            {
+              reliability_score: 0.0,
+              total_correct_votes: 0,
+              total_false_votes: 1,
+              consecutive_errors: 1,
+              total_reviews: 1,
+              correct_reviews: 0,
+            },
+          ];
+        }
+        if (sql.includes('SELECT u.id, u.status')) {
+          return [{ id: 'u-autoban-1', status: 'ACTIVE' }];
+        }
+        return [];
+      });
+      const moderationService = {
+        releaseReportsForBannedUsers: jest.fn().mockResolvedValue({
+          rejectedReports: 1,
+          createdBountyCandidates: 1,
+        }),
+      };
+
+      const service = new ConsensusService(
+        { findOne: jest.fn() } as any,
+        { create: jest.fn(), save: jest.fn() } as any,
+        { findOne: jest.fn(), update: jest.fn() } as any,
+        { find: jest.fn() } as any,
+        { query } as unknown as DataSource,
+        { resolveRewardAmount: jest.fn(), creditUser: jest.fn() } as unknown as WalletService,
+        { create: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        moderationService as any,
+      );
+
+      const result = await service.updateReviewerProfile(
+        'u-autoban-1',
+        0,
+        {
+          weightCorrect: 1.0,
+          penaltyFalse: 2.0,
+          minSampleBaseline: 5,
+          minReliabilityThreshold: 50.0,
+          consecutiveErrorLimit: 3,
+          provisionalMinReliabilityThreshold: 40.0,
+          provisionalConsecutiveErrorLimit: 2,
+          provisionalAutoBanEnabled: true,
+        } as any,
+        'log-autoban-1',
+      );
+
+      expect(result.auto_banned).toBe(true);
+      expect(moderationService.releaseReportsForBannedUsers).toHaveBeenCalledWith(
+        ['u-autoban-1'],
+        { reason: expect.stringContaining('Tự động khóa tài khoản mới') },
+      );
+    });
   });
 });

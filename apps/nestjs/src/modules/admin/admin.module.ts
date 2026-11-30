@@ -1,10 +1,11 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdminService } from './admin.service';
 import { AdminController } from './admin.controller';
 import { MlopsController } from './mlops.controller';
 import { AdminAiopsProxyController } from './aiops-proxy.controller';
 import { WalletModule } from '../wallet/wallet.module';
+import { ModerationModule } from '../moderation/moderation.module';
 import { User } from '../auth/infrastructure/persistence/user.entity';
 import { UserRole } from '../auth/infrastructure/persistence/user-role.entity';
 import { Role } from '../auth/infrastructure/persistence/role.entity';
@@ -22,6 +23,7 @@ import { SystemSwitchModule } from './system-switch.module';
   imports: [
     WalletModule,
     SystemSwitchModule,
+    forwardRef(() => ModerationModule),
     TypeOrmModule.forFeature([
       User,
       UserRole,

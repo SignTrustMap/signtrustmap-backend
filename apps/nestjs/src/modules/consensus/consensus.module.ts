@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConsensusService } from './application/consensus.service';
 import { ConsensusConfig } from './infrastructure/persistence/consensus-config.entity';
@@ -20,6 +20,7 @@ import { WalletModule } from '../wallet/wallet.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { SpatialAdminModule } from '../spatial-admin/spatial-admin.module';
 import { DailyTasksModule } from '../daily-tasks/daily-tasks.module';
+import { ModerationModule } from '../moderation/moderation.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { DailyTasksModule } from '../daily-tasks/daily-tasks.module';
     NotificationsModule,
     SpatialAdminModule,
     DailyTasksModule,
+    forwardRef(() => ModerationModule),
   ],
   providers: [ConsensusService],
   exports: [ConsensusService],

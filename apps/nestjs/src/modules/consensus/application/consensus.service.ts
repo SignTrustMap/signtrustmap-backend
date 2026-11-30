@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
 import { ConsensusConfig } from '../infrastructure/persistence/consensus-config.entity';
@@ -26,6 +26,7 @@ import { ModerationCase } from '../../moderation/infrastructure/persistence/mode
 import { RevalidationTask, TaskStatus } from '../../revalidation/infrastructure/persistence/revalidation-task.entity';
 import { SystemSwitchService } from '../../admin/system-switch.service';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
+import { ModerationService } from '../../moderation/application/moderation.service';
 import {
   bearingToCardinalDirection,
   type CardinalDirection,
@@ -59,6 +60,7 @@ export class ConsensusService {
     @Optional() private readonly systemSwitchService?: SystemSwitchService,
     @Optional() private readonly paramService?: SystemParametersService,
     @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaimRepo?: Repository<ReviewerQuestClaim>,
+    @Optional() @Inject(forwardRef(() => ModerationService)) private readonly moderationService?: ModerationService,
   ) {}
 
   async evaluate(candidateId: string): Promise<ConsensusLog | null> {
@@ -1160,6 +1162,15 @@ export class ConsensusService {
               ],
             );
             autoBanned = true;
+            if (this.moderationService && typeof this.moderationService.releaseReportsForBannedUsers === 'function') {
+              await this.moderationService
+                .releaseReportsForBannedUsers([reviewerId], { reason: autoBanReason })
+                .catch((releaseErr: any) => {
+                  this.logger.warn(
+                    'Failed to release reports for auto-banned reviewer ' + reviewerId + ': ' + releaseErr?.message,
+                  );
+                });
+            }
             if (this.notificationsService && typeof this.notificationsService.create === 'function') {
               await this.notificationsService
                 .create(

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository, In } from 'typeorm';
 import { User } from '../auth/infrastructure/persistence/user.entity';
@@ -12,6 +12,7 @@ import { ConsensusConfig } from '../consensus/infrastructure/persistence/consens
 import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshness-rule.entity';
 import { RewardRule } from '../rewards/infrastructure/persistence/reward-rule.entity';
 import { SystemParametersService } from '../system-parameters/system-parameters.service';
+import { ModerationService } from '../moderation/application/moderation.service';
 import {
   bearingToCardinalDirection,
   normalizeCardinalDirection,
@@ -52,6 +53,7 @@ export class AdminService {
     @Optional() @InjectRepository(FreshnessRule) private readonly freshnessRuleRepo?: Repository<FreshnessRule>,
     @Optional() @InjectRepository(RewardRule) private readonly rewardRuleRepo?: Repository<RewardRule>,
     @Optional() private readonly paramService?: SystemParametersService,
+    @Optional() @Inject(forwardRef(() => ModerationService)) private readonly moderationService?: ModerationService,
   ) {}
   async listUsers(q: {
     role?: string;
@@ -852,10 +854,11 @@ export class AdminService {
     };
   }
   async updateUserStatus(userId: string, newStatus: string, reason: string | undefined, changedBy: string, ip?: string) {
+    let oldStatus: string;
     if (this.userRepo && typeof this.userRepo.findOne === 'function' && this.userStatusHistoryRepo && this.auditLogRepo) {
       const user = await this.userRepo.findOne({ where: { id: userId } });
       if (!user) throw new NotFoundException('User ' + userId + ' not found');
-      const oldStatus = user.status;
+      oldStatus = user.status;
       if (oldStatus === newStatus) throw new BadRequestException('User is already ' + newStatus);
       await this.userRepo.update(userId, { status: newStatus as any });
       await this.userStatusHistoryRepo.save(
@@ -878,20 +881,26 @@ export class AdminService {
           ipAddress: ip ?? null,
         }),
       );
-      return { userId, oldStatus, newStatus };
+    } else {
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      const rows: any[] = await this.dataSource.query('SELECT id, status FROM users WHERE id=$1', [userId]);
+      if (rows.length === 0) throw new NotFoundException('User ' + userId + ' not found');
+      oldStatus = rows[0].status;
+      if (oldStatus === newStatus) throw new BadRequestException('User is already ' + newStatus);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      await this.dataSource.query('UPDATE users SET status=$1, updated_at=now() WHERE id=$2', [newStatus, userId]);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      await this.dataSource.query('INSERT INTO user_status_history (user_id, old_status, new_status, reason, changed_by) VALUES ($1,$2,$3,$4,$5)', [userId, oldStatus, newStatus, reason ?? null, changedBy]);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      await this.dataSource.query("INSERT INTO audit_logs (user_id, action, resource_name, resource_id, old_values, new_values, ip_address) VALUES ($1,'UPDATE_USER_STATUS','users',$2,$3,$4,$5)", [changedBy, userId, JSON.stringify({ status: oldStatus }), JSON.stringify({ status: newStatus, reason }), ip ?? null]);
     }
 
-    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-    const rows: any[] = await this.dataSource.query('SELECT id, status FROM users WHERE id=$1', [userId]);
-    if (rows.length === 0) throw new NotFoundException('User ' + userId + ' not found');
-    const oldStatus = rows[0].status;
-    if (oldStatus === newStatus) throw new BadRequestException('User is already ' + newStatus);
-    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-    await this.dataSource.query('UPDATE users SET status=$1, updated_at=now() WHERE id=$2', [newStatus, userId]);
-    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-    await this.dataSource.query('INSERT INTO user_status_history (user_id, old_status, new_status, reason, changed_by) VALUES ($1,$2,$3,$4,$5)', [userId, oldStatus, newStatus, reason ?? null, changedBy]);
-    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-    await this.dataSource.query("INSERT INTO audit_logs (user_id, action, resource_name, resource_id, old_values, new_values, ip_address) VALUES ($1,'UPDATE_USER_STATUS','users',$2,$3,$4,$5)", [changedBy, userId, JSON.stringify({ status: oldStatus }), JSON.stringify({ status: newStatus, reason }), ip ?? null]);
+    if (newStatus === 'BANNED' && this.moderationService) {
+      await this.moderationService.releaseReportsForBannedUsers([userId], {
+        reason: reason ?? 'User account banned',
+        actorId: changedBy,
+      });
+    }
     return { userId, oldStatus, newStatus };
   }
 
@@ -1146,9 +1155,22 @@ export class AdminService {
     if (typeof this.dataSource?.transaction === 'function') {
       await this.dataSource.transaction(async (manager) => {
         await applyBan(manager);
+        if (this.moderationService) {
+          await this.moderationService.releaseReportsForBannedUsers(targetIds, {
+            reason,
+            actorId: adminUserId,
+            manager,
+          });
+        }
       });
     } else {
       await applyBan(this.dataSource);
+      if (this.moderationService) {
+        await this.moderationService.releaseReportsForBannedUsers(targetIds, {
+          reason,
+          actorId: adminUserId,
+        });
+      }
     }
 
     return {

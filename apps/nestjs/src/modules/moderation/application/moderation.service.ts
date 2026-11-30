@@ -923,61 +923,12 @@ export class ModerationService {
       }
 
       if (report.candidateId) {
-        let candidate: { id: string; status: CandidateStatus } | null = null;
-        if (typeof manager.getRepository === 'function') {
-          candidate = await manager.getRepository(UnverifiedSignCandidate)
-            .createQueryBuilder('c')
-            .setLock('pessimistic_write')
-            .where('c.id = :id', { id: report.candidateId })
-            .getOne();
-        } else if (typeof manager.query === 'function') {
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          const candidates: any[] = await manager.query(
-            `SELECT id, status FROM unverified_sign_candidates WHERE id = $1 FOR UPDATE`,
-            [report.candidateId],
-          );
-          candidate = candidates[0] ?? null;
-        }
-        if (!candidate) throw new NotFoundException('Candidate ' + report.candidateId + ' not found');
-        if (![CandidateStatus.NEW_TYPE_HOLD, CandidateStatus.RECAPTURE_REQUESTED].includes(candidate.status)) {
-          throw new ConflictException('Candidate is not in a state that can be rejected with this report');
-        }
-
-        let updateCandAffected = 0;
-        if (typeof manager.getRepository === 'function') {
-          const res = await manager.getRepository(UnverifiedSignCandidate)
-            .createQueryBuilder()
-            .update(UnverifiedSignCandidate)
-            .set({ status: CandidateStatus.REJECTED })
-            .where('id = :id AND status = :status', { id: candidate.id, status: candidate.status })
-            .execute();
-          updateCandAffected = res.affected ?? 0;
-          await manager.getRepository(CandidateRecaptureRequest)
-            .createQueryBuilder()
-            .update(CandidateRecaptureRequest)
-            .set({ completedAt: new Date() })
-            .where('candidateId = :candidateId AND completedAt IS NULL', { candidateId: candidate.id })
-            .execute();
-          await this.abandonClaimedCandidateQuests(manager, candidate.id, 'Candidate rejected on admin report decision');
-        } else if (typeof manager.query === 'function') {
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          const updatedCandidates: any[] = await manager.query(
-            `UPDATE unverified_sign_candidates SET status = $2
-             WHERE id = $1 AND status = $3
-             RETURNING id`,
-            [candidate.id, CandidateStatus.REJECTED, candidate.status],
-          );
-          updateCandAffected = getAffectedRowCount(updatedCandidates);
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          await manager.query(
-            `UPDATE candidate_recapture_requests
-             SET completed_at = NOW()
-             WHERE candidate_id = $1 AND completed_at IS NULL`,
-            [candidate.id],
-          );
-        }
-        if (updateCandAffected !== 1) throw new ConflictException('Candidate state changed while rejecting report');
-        await this.createReplacementBountyCandidate(manager, candidate as any);
+        await this.rejectHeldCandidateForReport(
+          manager,
+          report.candidateId,
+          'Candidate rejected on admin report decision',
+          'Candidate state changed while rejecting report',
+        );
       }
 
       let updateReportAffected = 0;
@@ -1224,59 +1175,12 @@ export class ModerationService {
       if (target.status === 'BANNED') throw new BadRequestException('Selected user is already BANNED');
 
       if (report.candidateId) {
-        let candidate: { id: string; status: CandidateStatus } | null = null;
-        if (typeof manager.getRepository === 'function') {
-          candidate = await manager.getRepository(UnverifiedSignCandidate)
-            .createQueryBuilder('c')
-            .setLock('pessimistic_write')
-            .where('c.id = :id', { id: report.candidateId })
-            .getOne();
-        } else if (typeof manager.query === 'function') {
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          const candidates: any[] = await manager.query(
-            `SELECT id, status FROM unverified_sign_candidates WHERE id = $1 FOR UPDATE`,
-            [report.candidateId],
-          );
-          candidate = candidates[0] ?? null;
-        }
-        if (!candidate) throw new NotFoundException('Candidate ' + report.candidateId + ' not found');
-        if (![CandidateStatus.NEW_TYPE_HOLD, CandidateStatus.RECAPTURE_REQUESTED].includes(candidate.status)) {
-          throw new ConflictException('Candidate is not in a state that can be rejected with this report');
-        }
-
-        let updateCandAffected = 0;
-        if (typeof manager.getRepository === 'function') {
-          const res = await manager.getRepository(UnverifiedSignCandidate)
-            .createQueryBuilder()
-            .update(UnverifiedSignCandidate)
-            .set({ status: CandidateStatus.REJECTED })
-            .where('id = :id AND status = :status', { id: candidate.id, status: candidate.status })
-            .execute();
-          updateCandAffected = res.affected ?? 0;
-          await manager.getRepository(CandidateRecaptureRequest)
-            .createQueryBuilder()
-            .update(CandidateRecaptureRequest)
-            .set({ completedAt: new Date() })
-            .where('candidateId = :candidateId AND completedAt IS NULL', { candidateId: candidate.id })
-            .execute();
-        } else if (typeof manager.query === 'function') {
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          const updatedCandidates: any[] = await manager.query(
-            `UPDATE unverified_sign_candidates SET status = $2
-             WHERE id = $1 AND status = $3
-             RETURNING id`,
-            [candidate.id, CandidateStatus.REJECTED, candidate.status],
-          );
-          updateCandAffected = getAffectedRowCount(updatedCandidates);
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          await manager.query(
-            `UPDATE candidate_recapture_requests
-             SET completed_at = NOW()
-             WHERE candidate_id = $1 AND completed_at IS NULL`,
-            [candidate.id],
-          );
-        }
-        if (updateCandAffected !== 1) throw new ConflictException('Candidate state changed while banning involved user');
+        await this.rejectHeldCandidateForReport(
+          manager,
+          report.candidateId,
+          'Candidate rejected on admin user ban',
+          'Candidate state changed while banning involved user',
+        );
       }
 
       let updateReportAffected = 0;
@@ -1360,6 +1264,12 @@ export class ModerationService {
         'BAN_USER',
         `${targetRole} user ${target.id} banned: ${reason}`,
       );
+      await this.releaseReportsForBannedUsers([target.id], {
+        reason,
+        actorId: adminId,
+        excludeReportId: reportId,
+        manager,
+      });
       return {
         reporterId: report.reporterId,
         proposedName: report.proposedName,
@@ -3491,6 +3401,308 @@ export class ModerationService {
     } catch (e: any) {
       this.logger.warn(`Failed to abandon claimed quests for candidate ${candidateId}: ${e?.message}`);
     }
+  }
+
+  /**
+   * Rejects a held candidate linked to a report, closes recapture requests/claims,
+   * and publishes a replacement bounty candidate at the exact same location.
+   */
+  private async rejectHeldCandidateForReport(
+    manager: any,
+    candidateId: string,
+    questPenaltyNotes: string,
+    conflictMessage: string,
+  ): Promise<string | null> {
+    let candidate: (Partial<UnverifiedSignCandidate> & { id: string; status: CandidateStatus }) | null = null;
+    if (typeof manager.getRepository === 'function') {
+      candidate = await manager.getRepository(UnverifiedSignCandidate)
+        .createQueryBuilder('c')
+        .setLock('pessimistic_write')
+        .where('c.id = :id', { id: candidateId })
+        .getOne();
+    } else if (typeof manager.query === 'function') {
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      const candidates: any[] = await manager.query(
+        `SELECT id, status, bounty_credits FROM unverified_sign_candidates WHERE id = $1 FOR UPDATE`,
+        [candidateId],
+      );
+      candidate = candidates[0] ?? null;
+    }
+    if (!candidate) throw new NotFoundException('Candidate ' + candidateId + ' not found');
+    if (![CandidateStatus.NEW_TYPE_HOLD, CandidateStatus.RECAPTURE_REQUESTED].includes(candidate.status)) {
+      throw new ConflictException('Candidate is not in a state that can be rejected with this report');
+    }
+
+    let updateCandAffected = 0;
+    if (typeof manager.getRepository === 'function') {
+      const res = await manager.getRepository(UnverifiedSignCandidate)
+        .createQueryBuilder()
+        .update(UnverifiedSignCandidate)
+        .set({ status: CandidateStatus.REJECTED })
+        .where('id = :id AND status = :status', { id: candidate.id, status: candidate.status })
+        .execute();
+      updateCandAffected = res.affected ?? 0;
+      await manager.getRepository(CandidateRecaptureRequest)
+        .createQueryBuilder()
+        .update(CandidateRecaptureRequest)
+        .set({ completedAt: new Date() })
+        .where('candidateId = :candidateId AND completedAt IS NULL', { candidateId: candidate.id })
+        .execute();
+      await this.abandonClaimedCandidateQuests(manager, candidate.id, questPenaltyNotes);
+    } else if (typeof manager.query === 'function') {
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      const updatedCandidates: any[] = await manager.query(
+        `UPDATE unverified_sign_candidates SET status = $2
+         WHERE id = $1 AND status = $3
+         RETURNING id`,
+        [candidate.id, CandidateStatus.REJECTED, candidate.status],
+      );
+      updateCandAffected = getAffectedRowCount(updatedCandidates);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      await manager.query(
+        `UPDATE candidate_recapture_requests
+         SET completed_at = NOW()
+         WHERE candidate_id = $1 AND completed_at IS NULL`,
+        [candidate.id],
+      );
+      await this.abandonClaimedCandidateQuests(manager, candidate.id, questPenaltyNotes);
+    }
+    if (updateCandAffected !== 1) throw new ConflictException(conflictMessage);
+    return this.createReplacementBountyCandidate(manager, candidate as any);
+  }
+
+  /**
+   * Rejects any open new-sign reports belonging to banned accounts and places their
+   * held candidate locations back on the bounty board, matching admin report rejection.
+   */
+  async releaseReportsForBannedUsers(
+    userIds: string[],
+    options?: {
+      reason?: string | null;
+      actorId?: string | null;
+      excludeReportId?: string | null;
+      manager?: any;
+    },
+  ): Promise<{ rejectedReports: number; createdBountyCandidates: number }> {
+    const uniqueUserIds = Array.from(
+      new Set((userIds ?? []).filter((id): id is string => typeof id === 'string' && id.trim().length > 0)),
+    );
+    if (uniqueUserIds.length === 0) {
+      return { rejectedReports: 0, createdBountyCandidates: 0 };
+    }
+
+    const note = options?.reason?.trim() || 'Report rejected because associated account was banned';
+    const actorId = options?.actorId ?? null;
+    const excludeReportId = options?.excludeReportId ?? null;
+
+    const execute = async (manager: any): Promise<{ rejectedReports: number; createdBountyCandidates: number }> => {
+      if (!manager) return { rejectedReports: 0, createdBountyCandidates: 0 };
+      let rejectedReports = 0;
+      let createdBountyCandidates = 0;
+
+      if (typeof manager.getRepository === 'function') {
+        const reportRepo = manager.getRepository(MissingSignTypeReport);
+        const qb = reportRepo
+          .createQueryBuilder('r')
+          .setLock('pessimistic_write')
+          .where('r.status NOT IN (:...terminalStatuses)', {
+            terminalStatuses: [MissingTypeStatus.MERGED, MissingTypeStatus.APPROVED, MissingTypeStatus.REJECTED],
+          })
+          .andWhere('(r.originalReporterId IN (:...userIds) OR r.reporterId IN (:...userIds))', {
+            userIds: uniqueUserIds,
+          });
+        if (excludeReportId) {
+          qb.andWhere('r.id <> :excludeReportId', { excludeReportId });
+        }
+        const openReports: MissingSignTypeReport[] = await qb.getMany();
+        if (!Array.isArray(openReports) || openReports.length === 0) {
+          return { rejectedReports: 0, createdBountyCandidates: 0 };
+        }
+
+        const now = new Date();
+        for (const report of openReports) {
+          const updateFields: Record<string, any> = {
+            status: MissingTypeStatus.REJECTED,
+            staffNotes: note,
+            updatedAt: now,
+          };
+          if (actorId) updateFields.reviewedBy = actorId;
+          const updRes = await reportRepo
+            .createQueryBuilder()
+            .update(MissingSignTypeReport)
+            .set(updateFields)
+            .where('id = :id AND status NOT IN (:...terminalStatuses)', {
+              id: report.id,
+              terminalStatuses: [MissingTypeStatus.MERGED, MissingTypeStatus.APPROVED, MissingTypeStatus.REJECTED],
+            })
+            .execute();
+          if ((updRes.affected ?? 0) !== 1) continue;
+          rejectedReports++;
+
+          if (report.candidateId) {
+            const candidate = await manager.getRepository(UnverifiedSignCandidate)
+              .createQueryBuilder('c')
+              .setLock('pessimistic_write')
+              .where('c.id = :id', { id: report.candidateId })
+              .getOne();
+            if (
+              candidate &&
+              [CandidateStatus.NEW_TYPE_HOLD, CandidateStatus.RECAPTURE_REQUESTED].includes(candidate.status)
+            ) {
+              const candRes = await manager.getRepository(UnverifiedSignCandidate)
+                .createQueryBuilder()
+                .update(UnverifiedSignCandidate)
+                .set({ status: CandidateStatus.REJECTED })
+                .where('id = :id AND status = :status', { id: candidate.id, status: candidate.status })
+                .execute();
+              if ((candRes.affected ?? 0) === 1) {
+                await manager.getRepository(CandidateRecaptureRequest)
+                  .createQueryBuilder()
+                  .update(CandidateRecaptureRequest)
+                  .set({ completedAt: now })
+                  .where('candidateId = :candidateId AND completedAt IS NULL', { candidateId: candidate.id })
+                  .execute();
+                await this.abandonClaimedCandidateQuests(manager, candidate.id, 'Candidate rejected on account ban');
+                const replacementId = await this.createReplacementBountyCandidate(manager, candidate as any);
+                if (replacementId) createdBountyCandidates++;
+              }
+            }
+          }
+
+          const caseRepo = manager.getRepository(ModerationCase);
+          const actionRepo = manager.getRepository(ModerationAction);
+          const openCases = await caseRepo.find({
+            where: {
+              targetEntityId: report.id,
+              targetEntityType: In(['missing_sign_type_report', 'new_sign_type_report', 'missing_type_report', 'report']),
+              status: In([ModerationStatus.PENDING, ModerationStatus.IN_REVIEW, ModerationStatus.ESCALATED_ADMIN]),
+            },
+          });
+          for (const mc of openCases) {
+            mc.status = ModerationStatus.RESOLVED;
+            mc.resolutionNote = note;
+            mc.resolvedAt = now;
+            if (!mc.assignedStaffId && actorId) mc.assignedStaffId = actorId;
+            await caseRepo.save(mc);
+            if (actorId) {
+              await actionRepo.save(
+                actionRepo.create({
+                  caseId: mc.id,
+                  actionType: 'BAN_USER',
+                  performedBy: actorId,
+                  note,
+                }),
+              );
+            }
+          }
+        }
+        return { rejectedReports, createdBountyCandidates };
+      }
+
+      if (typeof manager.query === 'function') {
+        const params: any[] = [uniqueUserIds];
+        let excludeClause = '';
+        if (excludeReportId) {
+          params.push(excludeReportId);
+          excludeClause = `AND id <> $2`;
+        }
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback query for banning account reports when ORM manager is unavailable
+        const openReports: any[] = await manager.query(
+          `SELECT id, candidate_id, reporter_id, original_reporter_id, proposed_name, status
+           FROM missing_sign_type_reports
+           WHERE status NOT IN ('MERGED', 'APPROVED', 'REJECTED')
+             AND (original_reporter_id = ANY($1::uuid[]) OR reporter_id = ANY($1::uuid[]))
+             ${excludeClause}
+           FOR UPDATE`,
+          params,
+        );
+        if (!Array.isArray(openReports) || openReports.length === 0) {
+          return { rejectedReports: 0, createdBountyCandidates: 0 };
+        }
+
+        for (const report of openReports) {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback update for open report rejection on account ban
+          const updatedReports: any[] = await manager.query(
+            `UPDATE missing_sign_type_reports
+             SET status = $2, staff_notes = $3, reviewed_by = COALESCE($4, reviewed_by), updated_at = NOW()
+             WHERE id = $1 AND status NOT IN ('MERGED', 'APPROVED', 'REJECTED')
+             RETURNING id`,
+            [report.id, MissingTypeStatus.REJECTED, note, actorId],
+          );
+          if (getAffectedRowCount(updatedReports) !== 1) continue;
+          rejectedReports++;
+
+          const candidateId = report.candidate_id ?? report.candidateId;
+          if (candidateId) {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback query for locking candidate on account ban
+            const candidates: any[] = await manager.query(
+              `SELECT id, status, bounty_credits FROM unverified_sign_candidates WHERE id = $1 FOR UPDATE`,
+              [candidateId],
+            );
+            const candidate = Array.isArray(candidates) ? candidates[0] : null;
+            if (
+              candidate &&
+              [CandidateStatus.NEW_TYPE_HOLD, CandidateStatus.RECAPTURE_REQUESTED].includes(candidate.status)
+            ) {
+              // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback update for rejecting candidate on account ban
+              const updatedCandidates: any[] = await manager.query(
+                `UPDATE unverified_sign_candidates SET status = $2
+                 WHERE id = $1 AND status = $3
+                 RETURNING id`,
+                [candidate.id, CandidateStatus.REJECTED, candidate.status],
+              );
+              if (getAffectedRowCount(updatedCandidates) === 1) {
+                // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback update for completing recapture requests on account ban
+                await manager.query(
+                  `UPDATE candidate_recapture_requests
+                   SET completed_at = NOW()
+                   WHERE candidate_id = $1 AND completed_at IS NULL`,
+                  [candidate.id],
+                );
+                await this.abandonClaimedCandidateQuests(manager, candidate.id, 'Candidate rejected on account ban');
+                const replacementId = await this.createReplacementBountyCandidate(manager, candidate);
+                if (replacementId) createdBountyCandidates++;
+              }
+            }
+          }
+
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback update for closing open moderation cases on account ban
+          const closedCases: any[] = await manager.query(
+            `UPDATE moderation_cases
+             SET status = 'RESOLVED',
+                 resolution_note = COALESCE($2, resolution_note),
+                 resolved_at = NOW(),
+                 assigned_staff_id = COALESCE(assigned_staff_id, $3)
+             WHERE target_entity_id = $1
+               AND target_entity_type IN ('missing_sign_type_report', 'new_sign_type_report', 'missing_type_report', 'report')
+               AND status IN ('PENDING', 'IN_REVIEW', 'ESCALATED_ADMIN')
+             RETURNING id`,
+            [report.id, note, actorId],
+          );
+          if (actorId && Array.isArray(closedCases)) {
+            for (const mc of closedCases) {
+              if (!mc?.id) continue;
+              // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback insert for moderation action on account ban
+              await manager.query(
+                `INSERT INTO moderation_actions (case_id, action_type, performed_by, note)
+                 VALUES ($1, 'BAN_USER', $2, $3)`,
+                [mc.id, actorId, note],
+              );
+            }
+          }
+        }
+      }
+
+      return { rejectedReports, createdBountyCandidates };
+    };
+
+    if (options?.manager) {
+      return execute(options.manager);
+    }
+    if (typeof this.dataSource?.transaction === 'function') {
+      return this.dataSource.transaction((txManager) => execute(txManager));
+    }
+    return execute(this.dataSource);
   }
 
   /**
