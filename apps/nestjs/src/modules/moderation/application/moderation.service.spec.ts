@@ -222,12 +222,15 @@ describe('ModerationService (Scenario #4: missing sign type)', () => {
           id: 'R1',
           candidate_id: 'C1',
           reporter_id: 'U1',
+          original_reporter_id: 'U1',
           proposed_name: 'Unknown sign',
           status: MissingTypeStatus.PENDING,
         }])
         .mockResolvedValueOnce([{ id: 'C1', status: CandidateStatus.MISSING_TYPE_HOLD }])
         .mockResolvedValueOnce([{ id: 'R1' }])
         .mockResolvedValueOnce([{ id: 'C1' }])
+        .mockResolvedValueOnce([{ id: 'C2-BOUNTY' }])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([{ id: 'CASE1' }])
         .mockResolvedValueOnce([]),
     };
@@ -238,6 +241,14 @@ describe('ModerationService (Scenario #4: missing sign type)', () => {
     expect(manager.query).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE unverified_sign_candidates'),
       ['C1', CandidateStatus.REJECTED, null, CandidateStatus.MISSING_TYPE_HOLD],
+    );
+    expect(manager.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO unverified_sign_candidates'),
+      ['C1', CandidateStatus.PENDING_REVIEW, 15],
+    );
+    expect(manager.query).toHaveBeenCalledWith(
+      expect.stringContaining('INSERT INTO candidate_geo_estimations'),
+      ['C2-BOUNTY', 'C1'],
     );
     expect(manager.query).toHaveBeenCalledWith(
       expect.stringContaining("VALUES ($1, $2, $3, $4)"),
@@ -1592,5 +1603,493 @@ describe('ModerationService (Scenario #4: missing sign type)', () => {
       },
       expect.objectContaining({ status: 'ABANDONED' }),
     );
+  });
+
+  describe('rejected new-sign report replacement bounty board & reviewer penalties', () => {
+    function buildRichService(overrides?: {
+      walletBalance?: number;
+      reliabilityScore?: number;
+      penaltyCredits?: number;
+      penaltyScore?: number;
+    }) {
+      const cases = { findOne: jest.fn(), findAndCount: jest.fn().mockResolvedValue([[], 0]), find: jest.fn().mockResolvedValue([]), save: jest.fn((v: any) => ({ id: 'CASE-1', ...v })), create: jest.fn((v: any) => v), createQueryBuilder: jest.fn() };
+      const actions = { create: jest.fn((v: any) => v), save: jest.fn((v: any) => v), find: jest.fn().mockResolvedValue([]) };
+      const missing = { findOne: jest.fn(), findAndCount: jest.fn().mockResolvedValue([[], 0]), save: jest.fn((v: any) => v), createQueryBuilder: jest.fn() };
+      const catRepo = { findOne: jest.fn() };
+      const signTypeRepo = { findOne: jest.fn() };
+      const candRepo = {
+        findOne: jest.fn(),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        create: jest.fn((v: any) => ({ ...v })),
+        save: jest.fn(async (v: any) => ({ id: 'C-NEW-1', ...v })),
+      };
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([]),
+        transaction: jest.fn(),
+      };
+      const notifications = { create: jest.fn().mockResolvedValue(undefined) };
+      const catalogService = { createSignType: jest.fn() };
+      const catalogSyncService = { syncLabels: jest.fn().mockResolvedValue(undefined) };
+      const walletService = {
+        getWallet: jest.fn().mockResolvedValue({ wallet: { id: 'W1', balance: overrides?.walletBalance ?? 100 } }),
+        deductUser: jest.fn().mockResolvedValue({ walletId: 'W1', newBalance: 80, txId: 'TX1' }),
+      };
+      const paramService = {
+        getBoolean: jest.fn().mockResolvedValue(true),
+        getNumber: jest.fn().mockImplementation(async (key: string, fallback: number) => {
+          if (key === 'reviewer.new_sign_rejection_penalty_credits') return overrides?.penaltyCredits ?? 20;
+          if (key === 'reviewer.new_sign_rejection_penalty_score') return overrides?.penaltyScore ?? 5.0;
+          if (key === 'reviewer.bounty_escalation_multiplier') return 0.5;
+          return fallback;
+        }),
+      };
+      const questClaimRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+      const skippedRepo = { delete: jest.fn().mockResolvedValue({ affected: 0 }) };
+      const geoEstimationRepo = { findOne: jest.fn(), create: jest.fn((v: any) => v), save: jest.fn((v: any) => v) };
+      const reviewerProfileRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          userId: 'REV-1',
+          reliabilityScore: overrides?.reliabilityScore ?? 90.0,
+        }),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        create: jest.fn((v: any) => v),
+        save: jest.fn((v: any) => v),
+      };
+      const reviewerReliabilityHistoryRepo = {
+        create: jest.fn((v: any) => v),
+        save: jest.fn(async (v: any) => ({ id: '1', ...v })),
+      };
+
+      const service = new ModerationService(
+        cases as any,
+        actions as any,
+        missing as any,
+        catRepo as any,
+        signTypeRepo as any,
+        candRepo as any,
+        dataSource as any,
+        notifications as any,
+        catalogService as any,
+        catalogSyncService as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        walletService as any,
+        paramService as any,
+        undefined,
+        undefined,
+        questClaimRepo as any,
+        skippedRepo as any,
+        geoEstimationRepo as any,
+        reviewerProfileRepo as any,
+        reviewerReliabilityHistoryRepo as any,
+      );
+
+      return {
+        service,
+        cases,
+        actions,
+        missing,
+        candRepo,
+        dataSource,
+        notifications,
+        walletService,
+        paramService,
+        questClaimRepo,
+        geoEstimationRepo,
+        reviewerProfileRepo,
+        reviewerReliabilityHistoryRepo,
+      };
+    }
+
+    function makeTxManager(params: {
+      report: any;
+      candidate: any;
+      replacementId?: string;
+    }) {
+      const reportQb = {
+        setLock: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue(params.report),
+      };
+      const reportUpdateQb = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const reportRepo = {
+        createQueryBuilder: jest.fn()
+          .mockReturnValueOnce(reportQb)
+          .mockReturnValueOnce(reportUpdateQb),
+      };
+
+      const candQb = {
+        setLock: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue(params.candidate),
+      };
+      const candUpdateQb = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const candTxRepo = {
+        createQueryBuilder: jest.fn()
+          .mockReturnValueOnce(candQb)
+          .mockReturnValueOnce(candUpdateQb),
+        create: jest.fn((v: any) => ({ ...v })),
+        save: jest.fn(async (v: any) => ({ id: params.replacementId ?? 'C-NEW-BOUNTY', ...v })),
+      };
+
+      const claimUpdateQb = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const claimTxRepo = { createQueryBuilder: jest.fn().mockReturnValue(claimUpdateQb) };
+
+      const recaptureUpdateQb = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 0 }),
+      };
+      const recaptureTxRepo = { createQueryBuilder: jest.fn().mockReturnValue(recaptureUpdateQb) };
+
+      const existingCaseQb = {
+        setLock: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue(null),
+      };
+      const caseTxRepo = {
+        createQueryBuilder: jest.fn().mockReturnValue(existingCaseQb),
+        create: jest.fn((v: any) => v),
+        save: jest.fn(async (v: any) => ({ id: 'CASE-TX-1', ...v })),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const actionTxRepo = {
+        create: jest.fn((v: any) => v),
+        save: jest.fn(async (v: any) => v),
+      };
+
+      const manager: any = {
+        query: jest.fn().mockResolvedValue([]),
+        getRepository: jest.fn((entity: any) => {
+          const name = entity?.name;
+          if (name === 'NewSignTypeReport') return reportRepo;
+          if (name === 'UnverifiedSignCandidate') return candTxRepo;
+          if (name === 'ReviewerQuestClaim') return claimTxRepo;
+          if (name === 'CandidateRecaptureRequest') return recaptureTxRepo;
+          if (name === 'ModerationCase') return caseTxRepo;
+          if (name === 'ModerationAction') return actionTxRepo;
+          return {};
+        }),
+      };
+
+      return { manager, candTxRepo, reportUpdateQb };
+    }
+
+    it('staff REJECT creates a new bounty board candidate at the same location, deducts reviewer credits, and reduces reliability score', async () => {
+      const {
+        service,
+        missing,
+        dataSource,
+        walletService,
+        reviewerProfileRepo,
+        reviewerReliabilityHistoryRepo,
+        notifications,
+      } = buildRichService({ walletBalance: 100, reliabilityScore: 90.0 });
+
+      const report = {
+        id: 'R-STAFF-1',
+        status: MissingTypeStatus.PENDING,
+        candidateId: 'C-ORIG-1',
+        reporterId: 'REV-1',
+        originalReporterId: 'REV-1',
+        proposedName: 'Fake New Sign',
+      };
+      const candidate = {
+        id: 'C-ORIG-1',
+        submissionId: 'SUB-1',
+        predictedSignTypeId: 12,
+        confidenceScore: 0.85,
+        bestFrameUrl: 'frames/best.jpg',
+        signCropUrl: 'crops/sign.jpg',
+        spatialConfidence: 'HIGH',
+        activeLearningPriority: 0.5,
+        possibleSigns: [{ signTypeId: 12, confidence: 0.85 }],
+        status: CandidateStatus.NEW_TYPE_HOLD,
+        bountyCredits: 10,
+      };
+      missing.findOne
+        .mockResolvedValueOnce(report)
+        .mockResolvedValueOnce({ ...report, status: MissingTypeStatus.REJECTED });
+
+      const { manager, candTxRepo } = makeTxManager({
+        report,
+        candidate,
+        replacementId: 'C-BOUNTY-2',
+      });
+      dataSource.transaction.mockImplementation((fn: (m: any) => any) => fn(manager));
+
+      await service.updateNewSignReport('R-STAFF-1', 'STAFF-1', {
+        actionType: 'REJECT',
+        staffNotes: 'Existing sign type in catalog',
+      });
+
+      expect(candTxRepo.create).toHaveBeenCalledWith(expect.objectContaining({
+        submissionId: 'SUB-1',
+        predictedSignTypeId: 12,
+        bestFrameUrl: 'frames/best.jpg',
+        signCropUrl: 'crops/sign.jpg',
+        status: CandidateStatus.PENDING_REVIEW,
+        bountyCredits: 15,
+        isPromoted: true,
+        votesCount: 0,
+        reviewRound: 1,
+      }));
+      expect(candTxRepo.save).toHaveBeenCalled();
+      expect(manager.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO candidate_geo_estimations'),
+        ['C-BOUNTY-2', 'C-ORIG-1'],
+      );
+      expect(walletService.deductUser).toHaveBeenCalledWith(
+        'REV-1',
+        20,
+        'MANUAL_ADJUSTMENT',
+        'missing_sign_type_report',
+        'R-STAFF-1',
+        expect.stringContaining('Penalty for rejected new-sign report'),
+        expect.objectContaining({ idempotencyKey: 'new_sign_report_rejected_penalty:R-STAFF-1' }),
+      );
+      expect(reviewerProfileRepo.update).toHaveBeenCalledWith(
+        'REV-1',
+        expect.objectContaining({ reliabilityScore: 85 }),
+      );
+      expect(reviewerReliabilityHistoryRepo.save).toHaveBeenCalledWith(expect.objectContaining({
+        reviewerId: 'REV-1',
+        consensusLogId: null,
+        oldScore: 90,
+        newScore: 85,
+        alignmentValue: -1,
+      }));
+      expect(notifications.create).toHaveBeenCalledWith(
+        'REV-1',
+        'MISSING_TYPE_REJECTED',
+        expect.any(String),
+        expect.any(String),
+        'missing_sign_type_report',
+        'R-STAFF-1',
+      );
+    });
+
+    it('admin REJECT on escalated report penalizes originalReporterId (even after recapture) and creates replacement bounty candidate', async () => {
+      const {
+        service,
+        missing,
+        dataSource,
+        walletService,
+        reviewerProfileRepo,
+        reviewerReliabilityHistoryRepo,
+      } = buildRichService({ walletBalance: 5, reliabilityScore: 3.0 });
+
+      const report = {
+        id: 'R-ADMIN-1',
+        status: MissingTypeStatus.ESCALATED_ADMIN,
+        candidateId: 'C-ORIG-2',
+        reporterId: 'SURV-RECAPTURE',
+        originalReporterId: 'REV-1',
+        proposedName: 'Bogus Escalation',
+      };
+      const candidate = {
+        id: 'C-ORIG-2',
+        submissionId: 'SUB-2',
+        predictedSignTypeId: 25,
+        confidenceScore: 0.91,
+        bestFrameUrl: 'frames/best2.jpg',
+        signCropUrl: 'crops/sign2.jpg',
+        spatialConfidence: 'HIGH',
+        status: CandidateStatus.NEW_TYPE_HOLD,
+        bountyCredits: 10,
+      };
+      missing.findOne.mockResolvedValue({ ...report, status: MissingTypeStatus.REJECTED });
+
+      const { manager, candTxRepo } = makeTxManager({
+        report,
+        candidate,
+        replacementId: 'C-BOUNTY-3',
+      });
+      dataSource.transaction.mockImplementation((fn: (m: any) => any) => fn(manager));
+
+      await service.applyAdminNewSignReportAction('R-ADMIN-1', 'ADMIN-1', {
+        actionType: 'REJECT',
+        reason: 'Not a new sign type',
+      });
+
+      expect(candTxRepo.create).toHaveBeenCalledWith(expect.objectContaining({
+        submissionId: 'SUB-2',
+        predictedSignTypeId: 25,
+        status: CandidateStatus.PENDING_REVIEW,
+        bountyCredits: 15,
+      }));
+      expect(manager.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO candidate_geo_estimations'),
+        ['C-BOUNTY-3', 'C-ORIG-2'],
+      );
+      // Wallet balance is 5 < 20 -> clamped to 5 and billed to REV-1 (originalReporterId), not SURV-RECAPTURE
+      expect(walletService.deductUser).toHaveBeenCalledWith(
+        'REV-1',
+        5,
+        'MANUAL_ADJUSTMENT',
+        'missing_sign_type_report',
+        'R-ADMIN-1',
+        expect.stringContaining('Not a new sign type'),
+        expect.objectContaining({ idempotencyKey: 'new_sign_report_rejected_penalty:R-ADMIN-1' }),
+      );
+      // Reliability score 3.0 - 5.0 -> clamped to 0
+      expect(reviewerProfileRepo.update).toHaveBeenCalledWith(
+        'REV-1',
+        expect.objectContaining({ reliabilityScore: 0 }),
+      );
+      expect(reviewerReliabilityHistoryRepo.save).toHaveBeenCalledWith(expect.objectContaining({
+        reviewerId: 'REV-1',
+        oldScore: 3,
+        newScore: 0,
+        alignmentValue: -1,
+      }));
+    });
+
+    it('direct status REJECTED update is idempotent and skips deduction when wallet balance is zero', async () => {
+      const {
+        service,
+        missing,
+        candRepo,
+        dataSource,
+        walletService,
+        reviewerProfileRepo,
+      } = buildRichService({ walletBalance: 0, reliabilityScore: 60.0 });
+
+      const report = {
+        id: 'R-DIRECT-1',
+        status: MissingTypeStatus.PENDING,
+        candidateId: 'C-ORIG-3',
+        reporterId: 'REV-1',
+        originalReporterId: 'REV-1',
+        proposedName: 'Invalid Sign',
+      };
+      missing.findOne.mockResolvedValue(report);
+      candRepo.findOne.mockResolvedValue({
+        id: 'C-ORIG-3',
+        submissionId: 'SUB-3',
+        predictedSignTypeId: 7,
+        confidenceScore: 0.77,
+        bestFrameUrl: 'frames/3.jpg',
+        signCropUrl: 'crops/3.jpg',
+        status: CandidateStatus.NEW_TYPE_HOLD,
+        bountyCredits: 10,
+      });
+
+      await service.updateNewSignReport('R-DIRECT-1', 'STAFF-1', {
+        status: MissingTypeStatus.REJECTED,
+        staffNotes: 'Already exists',
+      });
+
+      expect(candRepo.update).toHaveBeenCalledWith({ id: 'C-ORIG-3' }, { status: CandidateStatus.REJECTED });
+      expect(candRepo.create).toHaveBeenCalledWith(expect.objectContaining({
+        submissionId: 'SUB-3',
+        status: CandidateStatus.PENDING_REVIEW,
+        bountyCredits: 15,
+      }));
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO candidate_geo_estimations'),
+        ['C-NEW-1', 'C-ORIG-3'],
+      );
+      expect(walletService.deductUser).not.toHaveBeenCalled();
+      expect(reviewerProfileRepo.update).toHaveBeenCalledWith(
+        'REV-1',
+        expect.objectContaining({ reliabilityScore: 55 }),
+      );
+
+      // Calling again on an already REJECTED report should not re-penalize or create another bounty candidate
+      candRepo.create.mockClear();
+      reviewerProfileRepo.update.mockClear();
+      await service.updateNewSignReport('R-DIRECT-1', 'STAFF-1', {
+        status: MissingTypeStatus.REJECTED,
+      });
+      expect(candRepo.create).not.toHaveBeenCalled();
+      expect(reviewerProfileRepo.update).not.toHaveBeenCalled();
+    });
+
+    it('resolveCase with REJECT on CATALOG_PROPOSAL rejects report, creates bounty board, and penalizes reviewer', async () => {
+      const {
+        service,
+        cases,
+        missing,
+        candRepo,
+        walletService,
+        reviewerProfileRepo,
+      } = buildRichService({ walletBalance: 40, reliabilityScore: 80.0 });
+
+      cases.findOne.mockResolvedValue({
+        id: 'CASE-CAT-1',
+        caseType: 'CATALOG_PROPOSAL',
+        targetEntityType: 'missing_sign_type_report',
+        targetEntityId: 'R-CAT-1',
+        status: 'PENDING',
+      });
+      const reportObj = {
+        id: 'R-CAT-1',
+        status: MissingTypeStatus.ESCALATED_ADMIN,
+        candidateId: 'C-CAT-1',
+        reporterId: 'REV-1',
+        originalReporterId: 'REV-1',
+        proposedName: 'Test Sign',
+      };
+      missing.findOne.mockResolvedValue(reportObj);
+      candRepo.findOne.mockResolvedValue({
+        id: 'C-CAT-1',
+        submissionId: 'SUB-CAT-1',
+        predictedSignTypeId: 3,
+        confidenceScore: 0.8,
+        bestFrameUrl: 'frames/cat.jpg',
+        signCropUrl: 'crops/cat.jpg',
+        status: CandidateStatus.NEW_TYPE_HOLD,
+        bountyCredits: 10,
+      });
+
+      await service.resolveCase('CASE-CAT-1', 'ADMIN-1', {
+        actionType: 'REJECT',
+        resolutionNote: 'Invalid proposal',
+      });
+
+      expect(reportObj.status).toBe(MissingTypeStatus.REJECTED);
+      expect(candRepo.update).toHaveBeenCalledWith({ id: 'C-CAT-1' }, { status: CandidateStatus.REJECTED });
+      expect(candRepo.create).toHaveBeenCalledWith(expect.objectContaining({
+        submissionId: 'SUB-CAT-1',
+        status: CandidateStatus.PENDING_REVIEW,
+      }));
+      expect(walletService.deductUser).toHaveBeenCalledWith(
+        'REV-1',
+        20,
+        'MANUAL_ADJUSTMENT',
+        'missing_sign_type_report',
+        'R-CAT-1',
+        expect.stringContaining('Invalid proposal'),
+        expect.objectContaining({ idempotencyKey: 'new_sign_report_rejected_penalty:R-CAT-1' }),
+      );
+      expect(reviewerProfileRepo.update).toHaveBeenCalledWith(
+        'REV-1',
+        expect.objectContaining({ reliabilityScore: 75 }),
+      );
+    });
   });
 });

@@ -7,7 +7,7 @@ import { ModerationAction } from '../infrastructure/persistence/moderation-actio
 import { ModerationCase, ModerationStatus, ModerationType } from '../infrastructure/persistence/moderation-case.entity';
 import { SignCategory } from '../../catalog/sign-category.entity';
 import { TrafficSignType } from '../../catalog/traffic-sign-type.entity';
-import { UnverifiedSignCandidate, CandidateStatus } from '../../survey/infrastructure/persistence/unverified-sign-candidate.entity';
+import { UnverifiedSignCandidate, CandidateStatus, SpatialConfidenceLevel } from '../../survey/infrastructure/persistence/unverified-sign-candidate.entity';
 import { CandidateRecaptureRequest } from '../../reviews/infrastructure/persistence/candidate-recapture-request.entity';
 import {
   ReviewerQuestClaim,
@@ -15,6 +15,8 @@ import {
   QuestClaimStatus,
 } from '../../reviews/infrastructure/persistence/reviewer-quest-claim.entity';
 import { ReviewerSkippedCandidate } from '../../reviews/infrastructure/persistence/reviewer-skipped-candidate.entity';
+import { ReviewerProfile } from '../../reviews/infrastructure/persistence/reviewer-profile.entity';
+import { ReviewerReliabilityHistory } from '../../reviews/infrastructure/persistence/reviewer-reliability-history.entity';
 import { User, UserStatus } from '../../auth/infrastructure/persistence/user.entity';
 import { UserRole } from '../../auth/infrastructure/persistence/user-role.entity';
 import { Role } from '../../auth/infrastructure/persistence/role.entity';
@@ -85,6 +87,9 @@ export class ModerationService {
     @Optional() @InjectRepository(SurveyorReputationHistory) private readonly surveyorReputationRepo?: Repository<SurveyorReputationHistory>,
     @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaimRepo?: Repository<ReviewerQuestClaim>,
     @Optional() @InjectRepository(ReviewerSkippedCandidate) private readonly skippedRepo?: Repository<ReviewerSkippedCandidate>,
+    @Optional() @InjectRepository(CandidateGeoEstimation) private readonly geoEstimationRepo?: Repository<CandidateGeoEstimation>,
+    @Optional() @InjectRepository(ReviewerProfile) private readonly reviewerProfileRepo?: Repository<ReviewerProfile>,
+    @Optional() @InjectRepository(ReviewerReliabilityHistory) private readonly reviewerReliabilityHistoryRepo?: Repository<ReviewerReliabilityHistory>,
   ) {}
 
   /**
@@ -466,7 +471,14 @@ export class ModerationService {
     }
 
     const result = await this.dataSource.transaction(async (manager) => {
-      let report: { id: string; candidateId?: string | null; reporterId?: string | null; proposedName?: string | null; status: MissingTypeStatus } | null = null;
+      let report: {
+        id: string;
+        candidateId?: string | null;
+        reporterId?: string | null;
+        originalReporterId?: string | null;
+        proposedName?: string | null;
+        status: MissingTypeStatus;
+      } | null = null;
       if (typeof manager.getRepository === 'function') {
         const found = await manager.getRepository(MissingSignTypeReport)
           .createQueryBuilder('r')
@@ -478,6 +490,7 @@ export class ModerationService {
             id: found.id,
             candidateId: found.candidateId,
             reporterId: found.reporterId,
+            originalReporterId: found.originalReporterId,
             proposedName: found.proposedName,
             status: found.status,
           };
@@ -485,7 +498,7 @@ export class ModerationService {
       } else if (typeof manager.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const reportRows: any[] = await manager.query(
-          `SELECT id, candidate_id, reporter_id, proposed_name, status
+          `SELECT id, candidate_id, reporter_id, original_reporter_id, proposed_name, status
            FROM missing_sign_type_reports
            WHERE id = $1
            FOR UPDATE`,
@@ -496,6 +509,7 @@ export class ModerationService {
             id: reportRows[0].id,
             candidateId: reportRows[0].candidate_id,
             reporterId: reportRows[0].reporter_id,
+            originalReporterId: reportRows[0].original_reporter_id,
             proposedName: reportRows[0].proposed_name,
             status: reportRows[0].status,
           };
@@ -623,6 +637,9 @@ export class ModerationService {
           updateCandAffected = getAffectedRowCount(candidateUpdate);
         }
         if (updateCandAffected !== 1) throw new ConflictException('Candidate state changed before applying staff decision');
+        if (decision === 'REJECT' && candidateSnapshot) {
+          await this.createReplacementBountyCandidate(manager, candidateSnapshot as any);
+        }
       }
 
       let caseId: string | undefined;
@@ -663,13 +680,22 @@ export class ModerationService {
           [caseId, decision, staffId, note],
         );
       }
-      return { reporterId: report.reporterId, proposedName: report.proposedName };
+      return {
+        reporterId: report.reporterId,
+        originalReporterId: report.originalReporterId,
+        proposedName: report.proposedName,
+      };
     });
 
-    if (result.reporterId) {
+    const targetReporterId = result.originalReporterId ?? result.reporterId;
+    if (decision === 'REJECT') {
+      await this.applyRejectedNewSignReporterPenalty(reportId, targetReporterId, note);
+    }
+
+    if (targetReporterId) {
       const isMerge = decision === 'MERGE';
       await this.notifyReporter(
-        { id: reportId, reporterId: result.reporterId, proposedName: result.proposedName },
+        { id: reportId, reporterId: targetReporterId, proposedName: result.proposedName },
         decision === 'MERGE' ? 'MERGED' : 'REJECTED',
         isMerge ? 'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i Ä‘Ã£ Ä‘Æ°á»£c gá»™p' : 'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i bá»‹ tá»« chá»‘i',
         isMerge
@@ -847,7 +873,14 @@ export class ModerationService {
 
   private async rejectEscalatedReport(reportId: string, adminId: string, reason: string) {
     const result = await this.dataSource.transaction(async (manager) => {
-      let report: { id: string; candidateId?: string | null; reporterId?: string | null; proposedName?: string | null; status: MissingTypeStatus } | null = null;
+      let report: {
+        id: string;
+        candidateId?: string | null;
+        reporterId?: string | null;
+        originalReporterId?: string | null;
+        proposedName?: string | null;
+        status: MissingTypeStatus;
+      } | null = null;
       if (typeof manager.getRepository === 'function') {
         const found = await manager.getRepository(MissingSignTypeReport)
           .createQueryBuilder('r')
@@ -859,6 +892,7 @@ export class ModerationService {
             id: found.id,
             candidateId: found.candidateId,
             reporterId: found.reporterId,
+            originalReporterId: found.originalReporterId,
             proposedName: found.proposedName,
             status: found.status,
           };
@@ -866,7 +900,7 @@ export class ModerationService {
       } else if (typeof manager.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const reportRows: any[] = await manager.query(
-          `SELECT id, candidate_id, reporter_id, proposed_name, status
+          `SELECT id, candidate_id, reporter_id, original_reporter_id, proposed_name, status
            FROM missing_sign_type_reports
            WHERE id = $1
            FOR UPDATE`,
@@ -877,6 +911,7 @@ export class ModerationService {
             id: reportRows[0].id,
             candidateId: reportRows[0].candidate_id,
             reporterId: reportRows[0].reporter_id,
+            originalReporterId: reportRows[0].original_reporter_id,
             proposedName: reportRows[0].proposed_name,
             status: reportRows[0].status,
           };
@@ -923,6 +958,7 @@ export class ModerationService {
             .set({ completedAt: new Date() })
             .where('candidateId = :candidateId AND completedAt IS NULL', { candidateId: candidate.id })
             .execute();
+          await this.abandonClaimedCandidateQuests(manager, candidate.id, 'Candidate rejected on admin report decision');
         } else if (typeof manager.query === 'function') {
           // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
           const updatedCandidates: any[] = await manager.query(
@@ -941,6 +977,7 @@ export class ModerationService {
           );
         }
         if (updateCandAffected !== 1) throw new ConflictException('Candidate state changed while rejecting report');
+        await this.createReplacementBountyCandidate(manager, candidate as any);
       }
 
       let updateReportAffected = 0;
@@ -970,11 +1007,18 @@ export class ModerationService {
       }
       if (updateReportAffected !== 1) throw new ConflictException('Report state changed while applying admin rejection');
       await this.resolveAdminReportCase(manager, reportId, adminId, 'REJECT', reason);
-      return { reporterId: report.reporterId, proposedName: report.proposedName };
+      return {
+        reporterId: report.reporterId,
+        originalReporterId: report.originalReporterId,
+        proposedName: report.proposedName,
+      };
     });
 
+    const targetReporterId = result.originalReporterId ?? result.reporterId;
+    await this.applyRejectedNewSignReporterPenalty(reportId, targetReporterId, reason);
+
     await this.notifyReporter(
-      { id: reportId, reporterId: result.reporterId, proposedName: result.proposedName },
+      { id: reportId, reporterId: targetReporterId, proposedName: result.proposedName },
       'REJECTED',
       'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i bá»‹ tá»« chá»‘i',
       'BÃ¡o cÃ¡o "' + (result.proposedName || 'biá»ƒn bÃ¡o má»›i') + '" Ä‘Ã£ bá»‹ quáº£n trá»‹ viÃªn tá»« chá»‘i.',
@@ -1580,7 +1624,14 @@ export class ModerationService {
     assignedSurveyorId?: string,
   ) {
     const result = await this.dataSource.transaction(async (manager) => {
-      let report: { id: string; candidateId?: string | null; reporterId?: string | null; proposedName?: string | null; status: MissingTypeStatus } | null = null;
+      let report: {
+        id: string;
+        candidateId?: string | null;
+        reporterId?: string | null;
+        originalReporterId?: string | null;
+        proposedName?: string | null;
+        status: MissingTypeStatus;
+      } | null = null;
       if (typeof manager.getRepository === 'function') {
         const found = await manager.getRepository(MissingSignTypeReport)
           .createQueryBuilder('r')
@@ -1592,6 +1643,7 @@ export class ModerationService {
             id: found.id,
             candidateId: found.candidateId,
             reporterId: found.reporterId,
+            originalReporterId: found.originalReporterId,
             proposedName: found.proposedName,
             status: found.status,
           };
@@ -1599,7 +1651,7 @@ export class ModerationService {
       } else if (typeof manager.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const reportRows: any[] = await manager.query(
-          `SELECT id, candidate_id, reporter_id, proposed_name, status
+          `SELECT id, candidate_id, reporter_id, original_reporter_id, proposed_name, status
            FROM missing_sign_type_reports
            WHERE id = $1
            FOR UPDATE`,
@@ -1610,6 +1662,7 @@ export class ModerationService {
             id: reportRows[0].id,
             candidateId: reportRows[0].candidate_id,
             reporterId: reportRows[0].reporter_id,
+            originalReporterId: reportRows[0].original_reporter_id,
             proposedName: reportRows[0].proposed_name,
             status: reportRows[0].status,
           };
@@ -2800,15 +2853,19 @@ export class ModerationService {
       );
     }
     // Catalog side-effects for missing-type workflow
+    const isCaseReject = actionType === 'REJECT' || actionType === 'REJECTED' || actionType === 'DISMISS';
     if (actionType === 'APPROVED' && reportId) {
       await this.handleApprovedReport(reportId, staffId, dto);
     } else if (actionType === 'MERGED' && reportId && targetTypeId) {
       await this.handleMergedReport(reportId, staffId, dto, targetTypeId);
-    } else if ((actionType === 'APPROVED' || actionType === 'MERGED') && mc.caseType === 'CATALOG_PROPOSAL' as any) {
+    } else if (isCaseReject && reportId) {
+      await this.handleRejectedReport(reportId, staffId, dto);
+    } else if ((actionType === 'APPROVED' || actionType === 'MERGED' || isCaseReject) && mc.caseType === 'CATALOG_PROPOSAL' as any) {
       // Legacy: case target is the missing report id
       const rid = mc.targetEntityId;
       if (rid && actionType === 'APPROVED') await this.handleApprovedReport(rid, staffId, dto);
       else if (rid && actionType === 'MERGED' && targetTypeId) await this.handleMergedReport(rid, staffId, dto, targetTypeId);
+      else if (rid && isCaseReject) await this.handleRejectedReport(rid, staffId, dto);
     }
     mc.status = ModerationStatus.RESOLVED;
     mc.resolutionNote = dto.resolutionNote;
@@ -2822,8 +2879,24 @@ export class ModerationService {
       const relatedReportId = reportId || (mc.caseType === 'CATALOG_PROPOSAL' as any ? mc.targetEntityId : null);
       if (relatedReportId) {
         const rep: any = await this.missing.findOne({ where: { id: relatedReportId } as any });
-        const actionText: Record<string, string> = { APPROVED: 'đã được chấp thuận', MERGED: 'đã được gộp vào loại biển báo hiện có', REJECTED: 'đã bị từ chối' };
-        if (rep?.reporterId) await this.notificationsService.create(rep.reporterId, 'MODERATION_RESOLVED', 'Cập nhật báo cáo biển báo mới', 'Báo cáo "' + (rep.proposedName || 'biển báo mới') + '" của bạn ' + (actionText[actionType] ?? 'đã được xử lý') + '.', 'moderation_case', mc.id);
+        const actionText: Record<string, string> = {
+          APPROVED: 'đã được chấp thuận',
+          MERGED: 'đã được gộp vào loại biển báo hiện có',
+          REJECTED: 'đã bị từ chối',
+          REJECT: 'đã bị từ chối',
+          DISMISS: 'đã bị từ chối',
+        };
+        const notifyUserId = rep?.originalReporterId ?? rep?.reporterId;
+        if (notifyUserId) {
+          await this.notificationsService.create(
+            notifyUserId,
+            'MODERATION_RESOLVED',
+            'Cập nhật báo cáo biển báo mới',
+            'Báo cáo "' + (rep.proposedName || 'biển báo mới') + '" của bạn ' + (actionText[actionType] ?? 'đã được xử lý') + '.',
+            'moderation_case',
+            mc.id,
+          );
+        }
       }
     } catch {}
     return mc;
@@ -3129,6 +3202,36 @@ export class ModerationService {
     this.logger.log('Merged report ' + reportId + ' -> existing TrafficSignType #' + targetSignTypeId);
   }
 
+  private async handleRejectedReport(reportId: string, staffId: string, dto: ResolveCaseDto) {
+    const report = await this.missing.findOne({ where: { id: reportId } as any });
+    if (!report) throw new NotFoundException('MissingSignTypeReport ' + reportId + ' not found');
+    if (
+      report.status === MissingTypeStatus.REJECTED ||
+      report.status === MissingTypeStatus.APPROVED ||
+      report.status === MissingTypeStatus.MERGED
+    ) {
+      return;
+    }
+    const reason = dto.actionNote ?? dto.resolutionNote ?? null;
+    report.status = MissingTypeStatus.REJECTED;
+    report.reviewedBy = staffId;
+    report.staffNotes = reason;
+    await this.missing.save(report);
+
+    if (report.candidateId) {
+      const candidate = await this.candRepo.findOne({ where: { id: report.candidateId } });
+      if (candidate) {
+        await this.candRepo.update({ id: report.candidateId }, { status: CandidateStatus.REJECTED });
+        await this.abandonClaimedCandidateQuests(null, report.candidateId, 'Candidate rejected on moderation report');
+        await this.createReplacementBountyCandidate(null, candidate);
+      }
+    }
+
+    const penalizedReviewerId = report.originalReporterId ?? report.reporterId;
+    await this.applyRejectedNewSignReporterPenalty(reportId, penalizedReviewerId, reason);
+    this.logger.log('Rejected report ' + reportId + ' via moderation case resolution');
+  }
+
   // ---------------------------------------------------------------------------
   // HELPERS
   // ---------------------------------------------------------------------------
@@ -3356,15 +3459,363 @@ export class ModerationService {
     }
   }
 
+  private async abandonClaimedCandidateQuests(
+    manager: any | null,
+    candidateId: string,
+    penaltyNotes: string,
+  ): Promise<void> {
+    try {
+      if (manager && typeof manager.getRepository === 'function') {
+        await manager.getRepository(ReviewerQuestClaim)
+          .createQueryBuilder()
+          .update(ReviewerQuestClaim)
+          .set({ status: QuestClaimStatus.ABANDONED, penaltyNotes })
+          .where('targetId = :candidateId AND targetType = :targetType AND status = :status', {
+            candidateId,
+            targetType: QuestTargetType.CANDIDATE_VALIDATION,
+            status: QuestClaimStatus.CLAIMED,
+          })
+          .execute();
+        return;
+      }
+      if (this.questClaimRepo && typeof this.questClaimRepo.update === 'function') {
+        await this.questClaimRepo.update(
+          {
+            targetId: candidateId,
+            targetType: QuestTargetType.CANDIDATE_VALIDATION,
+            status: QuestClaimStatus.CLAIMED,
+          },
+          { status: QuestClaimStatus.ABANDONED, penaltyNotes },
+        );
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to abandon claimed quests for candidate ${candidateId}: ${e?.message}`);
+    }
+  }
+
+  /**
+   * Creates a fresh PENDING_REVIEW bounty board candidate at the exact same location
+   * when a new-sign report is rejected, so community verification can still proceed.
+   */
+  private async createReplacementBountyCandidate(
+    manager: any | null,
+    sourceCandidate: Partial<UnverifiedSignCandidate> & { id: string },
+  ): Promise<string | null> {
+    try {
+      const boostedBounty = await this.computeRepublishedBountyCredits(
+        sourceCandidate.bountyCredits ?? (sourceCandidate as any).bounty_credits,
+      );
+      const now = new Date();
+      const candRepo =
+        manager && typeof manager.getRepository === 'function'
+          ? manager.getRepository(UnverifiedSignCandidate)
+          : !manager
+            ? this.candRepo
+            : null;
+
+      if (candRepo && typeof candRepo.create === 'function' && typeof candRepo.save === 'function') {
+        const replacement = candRepo.create({
+          submissionId: sourceCandidate.submissionId ?? (sourceCandidate as any).submission_id,
+          predictedSignTypeId: sourceCandidate.predictedSignTypeId ?? (sourceCandidate as any).predicted_sign_type_id,
+          confidenceScore: sourceCandidate.confidenceScore ?? (sourceCandidate as any).confidence_score ?? 0,
+          bestFrameUrl: sourceCandidate.bestFrameUrl ?? (sourceCandidate as any).best_frame_url ?? '',
+          signCropUrl: sourceCandidate.signCropUrl ?? (sourceCandidate as any).sign_crop_url ?? '',
+          spatialConfidence:
+            sourceCandidate.spatialConfidence ?? (sourceCandidate as any).spatial_confidence ?? SpatialConfidenceLevel.HIGH,
+          activeLearningPriority:
+            sourceCandidate.activeLearningPriority ?? (sourceCandidate as any).active_learning_priority ?? 0,
+          possibleSigns: sourceCandidate.possibleSigns ?? (sourceCandidate as any).possible_signs ?? null,
+          status: CandidateStatus.PENDING_REVIEW,
+          bountyCredits: boostedBounty,
+          isPromoted: true,
+          promotedAt: now,
+          votesCount: 0,
+          firstVotedAt: null,
+          reviewRound: 1,
+          isManualAnnotation: Boolean(
+            sourceCandidate.isManualAnnotation ?? (sourceCandidate as any).is_manual_annotation,
+          ),
+          manualAnnotationBy: sourceCandidate.manualAnnotationBy ?? (sourceCandidate as any).manual_annotation_by ?? null,
+          manualBoundingBox: sourceCandidate.manualBoundingBox ?? (sourceCandidate as any).manual_bounding_box ?? null,
+          manualAnnotationNotes:
+            sourceCandidate.manualAnnotationNotes ?? (sourceCandidate as any).manual_annotation_notes ?? null,
+        } as any);
+        const savedReplacement = await candRepo.save(replacement);
+        const newCandidateId = savedReplacement?.id ?? null;
+
+        if (newCandidateId) {
+          const queryFn =
+            manager && typeof manager.query === 'function'
+              ? manager.query.bind(manager)
+              : typeof this.dataSource?.query === 'function'
+                ? this.dataSource.query.bind(this.dataSource)
+                : null;
+          if (queryFn) {
+            await queryFn(
+              `INSERT INTO candidate_geo_estimations (
+                 candidate_id, vehicle_location, sign_location, estimated_distance,
+                 bearing_angle, traffic_direction, cardinal_direction, projection_method
+               )
+               SELECT
+                 $1, vehicle_location, sign_location, estimated_distance,
+                 bearing_angle, traffic_direction, cardinal_direction, projection_method
+               FROM candidate_geo_estimations
+               WHERE candidate_id = $2
+               ON CONFLICT (candidate_id) DO NOTHING`,
+              [newCandidateId, sourceCandidate.id],
+            );
+          } else {
+            const geoRepo =
+              manager && typeof manager.getRepository === 'function'
+                ? manager.getRepository(CandidateGeoEstimation)
+                : this.geoEstimationRepo;
+            if (geoRepo && typeof geoRepo.findOne === 'function' && typeof geoRepo.save === 'function') {
+              const sourceGeo = await geoRepo.findOne({ where: { candidateId: sourceCandidate.id } });
+              if (sourceGeo) {
+                await geoRepo.save(
+                  geoRepo.create({
+                    candidateId: newCandidateId,
+                    vehicleLocation: sourceGeo.vehicleLocation,
+                    signLocation: sourceGeo.signLocation,
+                    estimatedDistance: sourceGeo.estimatedDistance,
+                    bearingAngle: sourceGeo.bearingAngle,
+                    trafficDirection: sourceGeo.trafficDirection ?? null,
+                    cardinalDirection: sourceGeo.cardinalDirection ?? null,
+                    projectionMethod: sourceGeo.projectionMethod ?? 'spherical_trig',
+                  }),
+                );
+              }
+            }
+          }
+          this.logger.log(
+            `Created replacement bounty candidate ${newCandidateId} at location of rejected candidate ${sourceCandidate.id} (bounty ${boostedBounty})`,
+          );
+        }
+        return newCandidateId;
+      }
+
+      if (manager && typeof manager.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query fallback for replacement candidate creation
+        const insertedRows: any[] = await manager.query(
+          `INSERT INTO unverified_sign_candidates (
+             submission_id, predicted_sign_type_id, confidence_score, best_frame_url, sign_crop_url,
+             spatial_confidence, active_learning_priority, possible_signs, status, bounty_credits,
+             is_promoted, promoted_at, votes_count, first_voted_at, review_round,
+             is_manual_annotation, manual_annotation_by, manual_bounding_box, manual_annotation_notes
+           )
+           SELECT
+             submission_id, predicted_sign_type_id, confidence_score, best_frame_url, sign_crop_url,
+             spatial_confidence, active_learning_priority, possible_signs, $2, $3,
+             true, NOW(), 0, NULL, 1,
+             is_manual_annotation, manual_annotation_by, manual_bounding_box, manual_annotation_notes
+           FROM unverified_sign_candidates
+           WHERE id = $1
+           RETURNING id`,
+          [sourceCandidate.id, CandidateStatus.PENDING_REVIEW, boostedBounty],
+        );
+        const newCandidateId = insertedRows?.[0]?.id ?? null;
+        if (newCandidateId) {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS geometry clone for replacement bounty candidate
+          await manager.query(
+            `INSERT INTO candidate_geo_estimations (
+               candidate_id, vehicle_location, sign_location, estimated_distance,
+               bearing_angle, traffic_direction, cardinal_direction, projection_method
+             )
+             SELECT
+               $1, vehicle_location, sign_location, estimated_distance,
+               bearing_angle, traffic_direction, cardinal_direction, projection_method
+             FROM candidate_geo_estimations
+             WHERE candidate_id = $2
+             ON CONFLICT (candidate_id) DO NOTHING`,
+            [newCandidateId, sourceCandidate.id],
+          );
+          this.logger.log(
+            `Created replacement bounty candidate ${newCandidateId} at location of rejected candidate ${sourceCandidate.id} (bounty ${boostedBounty})`,
+          );
+        }
+        return newCandidateId;
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to create replacement bounty candidate for ${sourceCandidate.id}: ${e?.message}`);
+    }
+    return null;
+  }
+
+  /**
+   * Deducts penalty credits from the reporting reviewer's wallet and reduces their reliability score
+   * when staff or admin rejects a new-sign report.
+   */
+  private async applyRejectedNewSignReporterPenalty(
+    reportId: string,
+    reviewerId: string | null | undefined,
+    reason?: string | null,
+  ): Promise<void> {
+    if (!reviewerId) return;
+
+    const penaltyCredits = this.paramService
+      ? await this.paramService.getNumber('reviewer.new_sign_rejection_penalty_credits', 20)
+      : 20;
+    const penaltyScore = this.paramService
+      ? await this.paramService.getNumber('reviewer.new_sign_rejection_penalty_score', 5.0)
+      : 5.0;
+
+    if (this.walletService && penaltyCredits > 0) {
+      try {
+        const w = await this.walletService.getWallet(reviewerId);
+        const bal = w?.wallet ? Number(w.wallet.balance) : 0;
+        const actualDeduct = Math.min(penaltyCredits, bal);
+        if (actualDeduct > 0) {
+          await this.walletService.deductUser(
+            reviewerId,
+            actualDeduct,
+            TransactionType.MANUAL_ADJUSTMENT,
+            'missing_sign_type_report',
+            reportId,
+            `Penalty for rejected new-sign report${reason ? `: ${reason}` : ''}`,
+            {
+              idempotencyKey: `new_sign_report_rejected_penalty:${reportId}`,
+              metadata: { reason: reason ?? null, reportId, penaltyType: 'NEW_SIGN_REPORT_REJECTED' },
+            },
+          );
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed to deduct rejected new-sign penalty credits from ${reviewerId}: ${err?.message}`);
+      }
+    }
+
+    if (penaltyScore > 0) {
+      try {
+        let oldScore = 100.0;
+        let newScore = Math.max(0, Number((oldScore - penaltyScore).toFixed(2)));
+
+        if (this.reviewerProfileRepo && typeof this.reviewerProfileRepo.findOne === 'function') {
+          let profile = await this.reviewerProfileRepo.findOne({ where: { userId: reviewerId } });
+          if (!profile) {
+            if (typeof this.reviewerProfileRepo.createQueryBuilder === 'function') {
+              await this.reviewerProfileRepo
+                .createQueryBuilder()
+                .insert()
+                .into(ReviewerProfile)
+                .values({
+                  userId: reviewerId,
+                  reliabilityScore: 100.0,
+                  totalReviews: 0,
+                  correctReviews: 0,
+                  accuracyRate: 0,
+                  currentStreak: 0,
+                  totalCorrectVotes: 0,
+                  totalFalseVotes: 0,
+                  consecutiveErrors: 0,
+                  isProvisional: true,
+                  isReviewSuspended: false,
+                })
+                .orIgnore()
+                .execute();
+              profile = await this.reviewerProfileRepo.findOne({ where: { userId: reviewerId } });
+            } else if (
+              typeof this.reviewerProfileRepo.create === 'function' &&
+              typeof this.reviewerProfileRepo.save === 'function'
+            ) {
+              profile = await this.reviewerProfileRepo.save(
+                this.reviewerProfileRepo.create({
+                  userId: reviewerId,
+                  reliabilityScore: 100.0,
+                }),
+              );
+            }
+          }
+          oldScore = profile ? Number(profile.reliabilityScore ?? 100.0) : 100.0;
+          newScore = Math.max(0, Number((oldScore - penaltyScore).toFixed(2)));
+          if (typeof this.reviewerProfileRepo.update === 'function') {
+            await this.reviewerProfileRepo.update(reviewerId, {
+              reliabilityScore: newScore,
+              updatedAt: new Date(),
+            });
+          } else if (profile && typeof this.reviewerProfileRepo.save === 'function') {
+            profile.reliabilityScore = newScore;
+            await this.reviewerProfileRepo.save(profile);
+          }
+        } else if (typeof this.dataSource?.query === 'function') {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback when ReviewerProfile repository is not injected
+          await this.dataSource.query(
+            `INSERT INTO reviewer_profiles (
+               user_id, reliability_score, total_reviews, correct_reviews, accuracy_rate, current_streak,
+               total_correct_votes, total_false_votes, consecutive_errors, is_provisional, is_review_suspended
+             ) VALUES ($1, 100.00, 0, 0, 0, 0, 0, 0, 0, true, false)
+             ON CONFLICT (user_id) DO NOTHING`,
+            [reviewerId],
+          );
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback when ReviewerProfile repository is not injected
+          const rows: any[] = await this.dataSource.query(
+            `SELECT reliability_score FROM reviewer_profiles WHERE user_id = $1`,
+            [reviewerId],
+          );
+          oldScore = rows?.[0]?.reliability_score != null ? Number(rows[0].reliability_score) : 100.0;
+          newScore = Math.max(0, Number((oldScore - penaltyScore).toFixed(2)));
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback when ReviewerProfile repository is not injected
+          await this.dataSource.query(
+            `UPDATE reviewer_profiles
+             SET reliability_score = $1, updated_at = NOW()
+             WHERE user_id = $2`,
+            [newScore, reviewerId],
+          );
+        }
+
+        if (
+          this.reviewerReliabilityHistoryRepo &&
+          typeof this.reviewerReliabilityHistoryRepo.save === 'function' &&
+          typeof this.reviewerReliabilityHistoryRepo.create === 'function'
+        ) {
+          await this.reviewerReliabilityHistoryRepo.save(
+            this.reviewerReliabilityHistoryRepo.create({
+              reviewerId,
+              consensusLogId: null,
+              oldScore,
+              newScore,
+              alignmentValue: -1,
+            }),
+          );
+        } else if (typeof this.dataSource?.query === 'function') {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback when ReviewerReliabilityHistory repository is not injected
+          await this.dataSource.query(
+            `INSERT INTO reviewer_reliability_history (reviewer_id, consensus_log_id, old_score, new_score, alignment_value)
+             VALUES ($1, NULL, $2, $3, -1)`,
+            [reviewerId, oldScore, newScore],
+          );
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed to reduce reviewer ${reviewerId} reliability score: ${err?.message}`);
+      }
+    }
+  }
+
   /** MERGED/REJECTED/INCOMPLETE triage side-effects on the linked candidate. */
   private async applyCandidateSideEffect(report: NewSignTypeReport, previousStatus: MissingTypeStatus) {
+    if (report.status === MissingTypeStatus.REJECTED) {
+      if (previousStatus === MissingTypeStatus.REJECTED) return;
+      if (report.candidateId) {
+        const candidate = await this.candRepo.findOne({ where: { id: report.candidateId } });
+        if (candidate) {
+          await this.candRepo.update({ id: report.candidateId }, { status: CandidateStatus.REJECTED });
+          await this.abandonClaimedCandidateQuests(null, report.candidateId, 'Candidate rejected on moderation report');
+          await this.createReplacementBountyCandidate(null, candidate);
+        }
+      }
+      const penalizedReviewerId = report.originalReporterId ?? report.reporterId;
+      await this.applyRejectedNewSignReporterPenalty(report.id, penalizedReviewerId, report.staffNotes ?? null);
+      await this.notifyReporter(
+        { id: report.id, reporterId: penalizedReviewerId, proposedName: report.proposedName },
+        'REJECTED',
+        'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i bá»‹ tá»« chá»‘i',
+        'BÃ¡o cÃ¡o "' + (report.proposedName || 'biá»ƒn bÃ¡o má»›i') + '" cá»§a báº¡n Ä‘Ã£ bá»‹ nhÃ¢n viÃªn tá»« chá»‘i.',
+      );
+      return;
+    }
+
     if (!report.candidateId) return;
     const candidate = await this.candRepo.findOne({ where: { id: report.candidateId } });
     if (!candidate) return;
-    if (report.status === MissingTypeStatus.REJECTED) {
-      await this.candRepo.update({ id: report.candidateId }, { status: CandidateStatus.REJECTED });
-      await this.notifyReporter(report, 'REJECTED', 'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i bá»‹ tá»« chá»‘i', 'BÃ¡o cÃ¡o "' + (report.proposedName || 'biá»ƒn bÃ¡o má»›i') + '" cá»§a báº¡n Ä‘Ã£ bá»‹ nhÃ¢n viÃªn tá»« chá»‘i.');
-    } else if (report.status === MissingTypeStatus.MERGED && report.mergedIntoSignTypeId != null) {
+    if (report.status === MissingTypeStatus.MERGED && report.mergedIntoSignTypeId != null) {
       await this.releaseCandidate(report.candidateId, report.mergedIntoSignTypeId, report.reviewedBy ?? undefined, CandidateStatus.PENDING_REVIEW);
       await this.notifyReporter(report, 'MERGED', 'BÃ¡o cÃ¡o biá»ƒn bÃ¡o má»›i Ä‘Ã£ Ä‘Æ°á»£c gá»™p', 'BÃ¡o cÃ¡o "' + (report.proposedName || 'biá»ƒn bÃ¡o má»›i') + '" cá»§a báº¡n Ä‘Ã£ Ä‘Æ°á»£c gá»™p vÃ o loáº¡i biá»ƒn bÃ¡o hiá»‡n cÃ³ #' + report.mergedIntoSignTypeId + '.');
     } else if (report.status === MissingTypeStatus.APPROVED && previousStatus !== MissingTypeStatus.APPROVED && report.mergedIntoSignTypeId != null) {
