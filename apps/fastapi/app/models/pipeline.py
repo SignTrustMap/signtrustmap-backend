@@ -61,7 +61,7 @@ SUBMISSION_TYPE_ENUM = ENUM(
     "VIDEO_GPX", "SINGLE_IMAGE", "LIVE_TRIP", "FRAME_BATCH", name="submission_type", create_type=False
 )
 COORDINATE_SOURCE_ENUM = ENUM(
-    "IMAGE_EXIF", "DEVICE_GPS", "MANUAL", "GPX_FILE", "LIVE_STREAM", name="coordinate_source", create_type=False
+    "IMAGE_EXIF", "DEVICE_GPS", "MANUAL", "FILE_GPX", "GPX_FILE", "LIVE_STREAM", name="coordinate_source", create_type=False
 )
 TASK_PRIORITY_ENUM = ENUM("LOW", "MEDIUM", "HIGH", name="task_priority", create_type=False)
 TASK_STATUS_ENUM = ENUM(

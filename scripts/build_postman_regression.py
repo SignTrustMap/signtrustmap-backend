@@ -401,7 +401,7 @@ def build_phase5():
         tests=combine(eq(200), custom("cleared true", "pm.expect(j.cleared).to.eql(true);"))))
     # Submissions lifecycle
     it.append(make_req("SB1 Submissions: create draft (201, capture submissionId)", "POST", N, "submissions", auth="admin",
-        body={"submissionType": "VIDEO_GPX", "capturedAt": "2026-09-08T02:00:00.000Z", "coordinateSource": "GPX_FILE", "note": "Regression survey"},
+        body={"submissionType": "VIDEO_GPX", "capturedAt": "2026-09-08T02:00:00.000Z", "coordinateSource": "FILE_GPX", "note": "Regression survey"},
         tests=combine(eq(201), has_keys("id", "status", "requiredMediaTypes"),
             custom("status DRAFT", "pm.expect(j.status).to.eql('DRAFT');"),
             setvar("j.id", "submissionId"))))

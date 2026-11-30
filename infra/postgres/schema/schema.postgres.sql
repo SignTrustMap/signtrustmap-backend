@@ -22,6 +22,7 @@ CREATE TYPE "coordinate_source" AS ENUM (
   'IMAGE_EXIF',
   'DEVICE_GPS',
   'MANUAL',
+  'FILE_GPX',
   'GPX_FILE',
   'LIVE_STREAM'
 );

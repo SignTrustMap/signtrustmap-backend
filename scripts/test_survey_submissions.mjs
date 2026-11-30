@@ -184,7 +184,7 @@ async function runAllTests() {
     const payload = {
       submissionType: 'VIDEO_GPX',
       capturedAt: new Date().toISOString(),
-      coordinateSource: 'GPX_FILE',
+      coordinateSource: 'FILE_GPX',
       note: 'Draft for test video + gpx submission',
     };
     const res = await request('/submissions', {
@@ -611,7 +611,7 @@ async function runAllTests() {
       body: JSON.stringify({
         submissionType: 'VIDEO_GPX',
         capturedAt: new Date().toISOString(),
-        coordinateSource: 'GPX_FILE',
+        coordinateSource: 'FILE_GPX',
         note: 'Invalid GPS bounds test',
       }),
     });
@@ -637,7 +637,7 @@ async function runAllTests() {
       body: JSON.stringify({
         submissionType: 'VIDEO_GPX',
         capturedAt: new Date().toISOString(), // Today
-        coordinateSource: 'GPX_FILE',
+        coordinateSource: 'FILE_GPX',
         note: 'Timestamp mismatch test',
       }),
     });
@@ -669,7 +669,7 @@ async function runAllTests() {
       body: JSON.stringify({
         submissionType: 'VIDEO_GPX',
         capturedAt: now.toISOString(),
-        coordinateSource: 'GPX_FILE',
+        coordinateSource: 'FILE_GPX',
         note: 'Full video + GPX track success',
       }),
     });

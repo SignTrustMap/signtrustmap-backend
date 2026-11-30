@@ -97,7 +97,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"submissionType\": \"VIDEO_GPX\",\n  \"capturedAt\": \"2026-09-08T02:00:00.000Z\",\n  \"coordinateSource\": \"GPX_FILE\",\n  \"note\": \"Morning road survey\"\n}"
+              "raw": "{\n  \"submissionType\": \"VIDEO_GPX\",\n  \"capturedAt\": \"2026-09-08T02:00:00.000Z\",\n  \"coordinateSource\": \"FILE_GPX\",\n  \"note\": \"Morning road survey\"\n}"
             }
           },
           "event": [
