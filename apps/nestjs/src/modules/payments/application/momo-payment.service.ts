@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   BadGatewayException,
+  ServiceUnavailableException,
   Logger,
   Optional,
 } from '@nestjs/common';
@@ -62,6 +63,17 @@ export class MomoPaymentService {
     dto: CreateMomoPaymentDto,
     options?: { baseUrl?: string; redirectUrl?: string },
   ): Promise<any> {
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      (!process.env.MOMO_PARTNER_CODE ||
+        !process.env.MOMO_ACCESS_KEY ||
+        !process.env.MOMO_SECRET_KEY)
+    ) {
+      throw new ServiceUnavailableException(
+        'Chưa cấu hình biến môi trường MoMo (MOMO_PARTNER_CODE, MOMO_ACCESS_KEY, MOMO_SECRET_KEY).',
+      );
+    }
+
     const idempotencyKey = dto.idempotencyKey?.trim();
     if (idempotencyKey) {
       const existing = await this.orderRepo.findOne({ where: { userId, idempotencyKey } });
@@ -113,7 +125,7 @@ export class MomoPaymentService {
         if (existing && !isCustomTopupPackageName(existing.packageName)) {
           packageId = existing.id;
         }
-      } catch {}
+      } catch { }
     } else {
       throw new BadRequestException('Either packageId or customAmount must be provided');
     }
@@ -207,53 +219,20 @@ export class MomoPaymentService {
 
       data = await response.json();
     } catch (err: any) {
-      if (process.env.NODE_ENV === 'test' && process.env.MOMO_SANDBOX_FALLBACK !== 'true') {
-        if (controller.signal.aborted) {
-          throw new BadGatewayException('MoMo payment gateway request timed out');
-        }
-        this.logger.error(`Failed to connect to MoMo gateway: ${err.message}`, err.stack);
-        throw new BadGatewayException(`MoMo payment gateway is unavailable: ${err.message}`);
+      if (controller.signal.aborted) {
+        throw new BadGatewayException('MoMo payment gateway request timed out');
       }
-
-      this.logger.warn(
-        `Failed to reach MoMo gateway (${err?.message || 'timeout'}). Generating sandbox session.`,
-      );
-      const simPayUrl = `${effectiveSimBaseUrl}/payments/momo/simulate/${orderCode}${effectiveRedirectUrl ? `?redirectUrl=${encodeURIComponent(effectiveRedirectUrl)}` : ''}`;
-      data = {
-        resultCode: 0,
-        message: 'MoMo sandbox payment session created (fallback mode)',
-        payUrl: simPayUrl,
-        deeplink: `momo://app?action=payWithApp&orderId=${orderCode}&amount=${amountVnd}`,
-        qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(simPayUrl)}`,
-        orderId: orderCode,
-        requestId,
-        amount: amountVnd,
-      };
+      this.logger.error(`Failed to connect to MoMo gateway: ${err.message}`, err.stack);
+      throw new BadGatewayException(`MoMo payment gateway is unavailable: ${err.message}`);
     } finally {
       clearTimeout(timeout);
     }
 
     if (data.resultCode !== 0) {
-      if (process.env.NODE_ENV === 'test' && process.env.MOMO_SANDBOX_FALLBACK !== 'true') {
-        this.logger.warn(`MoMo create payment failed: ${data.message} (code ${data.resultCode})`);
-        throw new BadGatewayException(
-          `MoMo error: ${data.message || 'Payment initiation failed'} (code ${data.resultCode})`,
-        );
-      }
-      this.logger.warn(
-        `MoMo gateway non-zero code ${data.resultCode} (${data.message}). Generating sandbox session.`,
+      this.logger.warn(`MoMo create payment failed: ${data.message} (code ${data.resultCode})`);
+      throw new BadGatewayException(
+        `MoMo error: ${data.message || 'Payment initiation failed'} (code ${data.resultCode})`,
       );
-      const simPayUrl = `${effectiveSimBaseUrl}/payments/momo/simulate/${orderCode}${effectiveRedirectUrl ? `?redirectUrl=${encodeURIComponent(effectiveRedirectUrl)}` : ''}`;
-      data = {
-        resultCode: 0,
-        message: `MoMo sandbox payment session created (code ${data.resultCode} fallback)`,
-        payUrl: simPayUrl,
-        deeplink: `momo://app?action=payWithApp&orderId=${orderCode}&amount=${amountVnd}`,
-        qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(simPayUrl)}`,
-        orderId: orderCode,
-        requestId,
-        amount: amountVnd,
-      };
     }
 
     return {
@@ -588,15 +567,14 @@ export class MomoPaymentService {
       <p>Hệ thống bản đồ số SignTrustMap</p>
     </div>
     <div class="content">
-      ${
-        isPaid
-          ? `<div style="text-align:center;padding:20px 0;">
+      ${isPaid
+        ? `<div style="text-align:center;padding:20px 0;">
                <div style="font-size:48px;margin-bottom:8px">🎉</div>
                <h2 style="color:#065f46;font-size:18px;margin-bottom:6px">Giao dịch đã thanh toán thành công!</h2>
                <p style="font-size:13px;color:#64748b;margin-bottom:20px">+${credits} Credits đã được cộng vào ví của bạn.</p>
                <a href="${this.config.redirectUrl}" class="btn btn-pay">Quay về ví SignTrustMap</a>
              </div>`
-          : isFailed
+        : isFailed
           ? `<div style="text-align:center;padding:20px 0;">
                <div style="font-size:48px;margin-bottom:8px">❌</div>
                <h2 style="color:#991b1b;font-size:18px;margin-bottom:6px">Giao dịch đã bị hủy hoặc thất bại</h2>

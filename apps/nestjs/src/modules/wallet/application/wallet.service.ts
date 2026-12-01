@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, Optional, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ServiceUnavailableException, Optional, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { CreditTransaction, TransactionType } from '../infrastructure/persistence/credit-transaction.entity';
@@ -33,7 +33,7 @@ export class WalletService {
     @Optional() @InjectRepository(AuditLog) private readonly auditLogRepo?: Repository<AuditLog>,
     @Optional() @InjectRepository(RewardRule) private readonly rewardRuleRepo?: Repository<RewardRule>,
     @Optional() @InjectRepository(CreditRule) private readonly creditRuleRepo?: Repository<CreditRule>,
-  ) {}
+  ) { }
 
   private async ensureWallet(userId: string): Promise<Wallet> {
     let wallet = await this.walletRepo.findOne({ where: { userId } });
@@ -143,21 +143,17 @@ export class WalletService {
     if (!pkg.isActive) throw new NotFoundException(`Top-up package #${dto.packageId} is inactive`);
 
     const gateway = (dto.gateway || dto.paymentMethod || 'MOCK').toUpperCase();
-    if (gateway === 'MOMO' && this.momoService) {
-      try {
-        const payload = {
-          packageId: dto.packageId,
-          ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
-        };
-        return options
-          ? await this.momoService.createPayment(userId, payload, options)
-          : await this.momoService.createPayment(userId, payload);
-      } catch (err: any) {
-        if (err instanceof BadRequestException || err instanceof NotFoundException) {
-          throw err;
-        }
-        this.logger.warn(`MoMo createPayment failed (${err?.message}). Falling back to sandbox payment order.`);
+    if (gateway === 'MOMO') {
+      if (!this.momoService) {
+        throw new ServiceUnavailableException('Dịch vụ thanh toán MoMo hiện chưa khả dụng.');
       }
+      const payload = {
+        packageId: dto.packageId,
+        ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
+      };
+      return options
+        ? await this.momoService.createPayment(userId, payload, options)
+        : await this.momoService.createPayment(userId, payload);
     }
 
     await this.ensureWallet(userId);
@@ -287,21 +283,17 @@ export class WalletService {
     }
 
     const gateway = (dto.gateway || dto.paymentMethod || 'MOCK').toUpperCase();
-    if (gateway === 'MOMO' && this.momoService) {
-      try {
-        const payload = {
-          customAmount: amount,
-          ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
-        };
-        return options
-          ? await this.momoService.createPayment(userId, payload, options)
-          : await this.momoService.createPayment(userId, payload);
-      } catch (err: any) {
-        if (err instanceof BadRequestException || err instanceof NotFoundException) {
-          throw err;
-        }
-        this.logger.warn(`MoMo createPayment failed for custom amount (${err?.message}). Falling back to sandbox order.`);
+    if (gateway === 'MOMO') {
+      if (!this.momoService) {
+        throw new ServiceUnavailableException('Dịch vụ thanh toán MoMo hiện chưa khả dụng.');
       }
+      const payload = {
+        customAmount: amount,
+        ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
+      };
+      return options
+        ? await this.momoService.createPayment(userId, payload, options)
+        : await this.momoService.createPayment(userId, payload);
     }
 
     await this.ensureWallet(userId);
@@ -330,7 +322,7 @@ export class WalletService {
           if (firstPkg?.id) packageId = firstPkg.id;
         }
       }
-    } catch {}
+    } catch { }
     const prefix = gateway === 'VIETQR' ? 'STM-CUSTOM-VQR' : gateway === 'MOMO' ? 'STM-CUSTOM-MOMO' : 'STM-CUSTOM';
     const orderCode = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const order = this.orderRepo.create({
@@ -793,7 +785,7 @@ export class WalletService {
             ipAddress: ip ?? null,
           });
         }
-      } catch {}
+      } catch { }
 
       return {
         walletId: wallet.id,
@@ -851,7 +843,7 @@ export class WalletService {
             ipAddress: ip ?? null,
           });
         }
-      } catch {}
+      } catch { }
 
       return {
         walletId: wallet.id,
@@ -873,7 +865,7 @@ export class WalletService {
         const evalRes = await this.rewardEngine.calculateReward(userId, type, context);
         if (evalRes.eligible) return evalRes.amount;
         return 0; // daily limit reached
-      } catch {}
+      } catch { }
     }
     try {
       const rRepo =

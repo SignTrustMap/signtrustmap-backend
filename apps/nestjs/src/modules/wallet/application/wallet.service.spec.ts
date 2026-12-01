@@ -609,7 +609,7 @@ describe('WalletService (Phase 1 Ledger & Double-Entry Tests)', () => {
       expect(res.bankInfo.transferContent).toBe('STM-VQR-TEST');
     });
 
-    it('falls back to sandbox order when MoMo gateway fails with BadGatewayException', async () => {
+    it('propagates error when MoMo gateway fails instead of falling back to sandbox', async () => {
       packageRepo.findOne.mockResolvedValue({ id: 1, packageName: 'Starter', priceVnd: '50000', creditAmount: 50, isActive: true });
       walletRepo.findOne.mockResolvedValue({ id: 'w-1', userId: 'user-1', balance: '0' });
       const mockMomoService = {
@@ -644,11 +644,9 @@ describe('WalletService (Phase 1 Ledger & Double-Entry Tests)', () => {
         mockMomoService as any,
       );
 
-      const res: any = await serviceWithFailingMomo.topUp('user-1', { packageId: 1, gateway: 'MOMO' });
-      expect(res.paymentOrder.gateway).toBe('MOMO');
-      expect(res.qrCodeUrl).toBeDefined();
-      expect(res.payUrl).toContain('/payments/momo/simulate/');
-      expect(res.message).toContain('MoMo sandbox payment session created');
+      await expect(
+        serviceWithFailingMomo.topUp('user-1', { packageId: 1, gateway: 'MOMO' }),
+      ).rejects.toThrow('MoMo gateway timeout');
     });
 
     it('topUpCustom does not insert rows into topup_packages and listPackages excludes custom rows', async () => {
