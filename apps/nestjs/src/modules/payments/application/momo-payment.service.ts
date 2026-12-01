@@ -85,9 +85,6 @@ export class MomoPaymentService {
     let packageName = 'Custom credits';
     let packageId = 1;
 
-    const effectiveSimBaseUrl = (options?.baseUrl || this.config.simulateBaseUrl).replace(/\/$/, '');
-    const effectiveRedirectUrl = dto.redirectUrl || options?.redirectUrl || this.config.redirectUrl;
-
     if (dto.packageId) {
       pkg = await this.packageRepo.findOne({ where: { id: dto.packageId } });
       if (!pkg) {
@@ -178,7 +175,7 @@ export class MomoPaymentService {
     const requestId = `${orderCode}-${Date.now()}`;
     const orderId = orderCode;
     const orderInfo = `SignTrustMap: Nạp ${creditAmount} credits (${orderCode})`;
-    const redirectUrl = dto.redirectUrl || this.config.redirectUrl;
+    const redirectUrl = dto.redirectUrl || options?.redirectUrl || this.config.redirectUrl;
     const ipnUrl = this.config.ipnUrl;
     const extraData =
       dto.extraData ??
