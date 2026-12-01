@@ -540,6 +540,109 @@ describe('CatalogService', () => {
     it('triggerPrototypeRebuild throws if catalogSyncService is missing', async () => {
       await expect(service.triggerPrototypeRebuild()).rejects.toThrow();
     });
+
+    it('listAllInternalSupportShots returns catalog metadata and active CLIP prompts', async () => {
+      const uploadedAt = new Date('2026-12-01T10:00:00.000Z');
+      const qb = {
+        innerJoin: jest.fn(),
+        select: jest.fn(),
+        where: jest.fn(),
+        andWhere: jest.fn(),
+        orderBy: jest.fn(),
+        addOrderBy: jest.fn(),
+        getRawMany: jest.fn().mockResolvedValue([
+          {
+            id: 'shot-1',
+            signTypeId: '407',
+            signCode: 'I.407b',
+            nameEn: 'One way street',
+            nameVi: 'Đường một chiều',
+            slug: 'I.407B',
+            imageUrl: 'catalog/support-shots/I.407b-1.jpg',
+            imageType: 'REAL_PHOTO',
+            role: 'ANCHOR',
+            isPrimary: true,
+            isPinned: true,
+            sharpness: 88.5,
+            uploadedAt,
+          },
+          {
+            id: 'shot-2',
+            signTypeId: '408',
+            signCode: 'I.408a',
+            nameEn: 'Parking lot',
+            nameVi: 'Nơi đỗ xe',
+            slug: 'I.408A',
+            imageUrl: 'catalog/support-shots/I.408a-1.jpg',
+            imageType: 'REAL_PHOTO',
+            role: 'MEDOID',
+            isPrimary: false,
+            isPinned: false,
+            sharpness: null,
+            uploadedAt: null,
+          },
+        ]),
+      };
+      for (const m of ['innerJoin', 'select', 'where', 'andWhere', 'orderBy', 'addOrderBy'] as const) {
+        (qb as any)[m].mockReturnValue(qb);
+      }
+      images.createQueryBuilder.mockReturnValue(qb as any);
+      aiPrompts.find.mockResolvedValueOnce([
+        entity<SignTypeAiPrompt>({
+          id: '10',
+          signTypeId: 407,
+          promptText: 'a photo of a blue one way street traffic sign.',
+          targetModel: 'CLIP',
+          version: 2,
+          isActive: true,
+        }),
+        entity<SignTypeAiPrompt>({
+          id: '9',
+          signTypeId: 407,
+          promptText: 'older prompt',
+          targetModel: 'CLIP',
+          version: 1,
+          isActive: true,
+        }),
+      ]);
+
+      const res = await service.listAllInternalSupportShots();
+      expect(res.total).toBe(2);
+      expect(res.items).toEqual([
+        {
+          id: 'shot-1',
+          signTypeId: 407,
+          signCode: 'I.407b',
+          nameEn: 'One way street',
+          nameVi: 'Đường một chiều',
+          slug: 'I.407B',
+          prompt: 'a photo of a blue one way street traffic sign.',
+          imageUrl: 'catalog/support-shots/I.407b-1.jpg',
+          imageType: 'REAL_PHOTO',
+          role: 'ANCHOR',
+          isPrimary: true,
+          isPinned: true,
+          sharpness: 88.5,
+          uploadedAt: '2026-12-01T10:00:00.000Z',
+        },
+        {
+          id: 'shot-2',
+          signTypeId: 408,
+          signCode: 'I.408a',
+          nameEn: 'Parking lot',
+          nameVi: 'Nơi đỗ xe',
+          slug: 'I.408A',
+          prompt: null,
+          imageUrl: 'catalog/support-shots/I.408a-1.jpg',
+          imageType: 'REAL_PHOTO',
+          role: 'MEDOID',
+          isPrimary: false,
+          isPinned: false,
+          sharpness: null,
+          uploadedAt: null,
+        },
+      ]);
+    });
   });
 
   describe('Representative image upload', () => {
