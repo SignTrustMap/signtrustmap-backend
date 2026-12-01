@@ -682,6 +682,9 @@ export class CatalogService {
         'sti.id AS "id"',
         'sti.sign_type_id AS "signTypeId"',
         'tst.sign_code AS "signCode"',
+        'tst.name_en AS "nameEn"',
+        'tst.name_vi AS "nameVi"',
+        'tst.slug AS "slug"',
         'sti.image_url AS "imageUrl"',
         'sti.image_type AS "imageType"',
         "COALESCE(sti.role, 'MEDOID') AS \"role\"",
@@ -698,20 +701,48 @@ export class CatalogService {
       .addOrderBy('sti.uploaded_at', 'DESC')
       .getRawMany();
 
+    const signTypeIds = Array.from(
+      new Set(
+        rows
+          .map((s: any) => Number(s.signTypeId))
+          .filter((id) => Number.isFinite(id)),
+      ),
+    );
+    const promptBySignType = new Map<number, string>();
+    if (signTypeIds.length > 0) {
+      const prompts =
+        (await this.aiPrompts.find({
+          where: { signTypeId: In(signTypeIds), isActive: true, targetModel: 'CLIP' },
+          order: { version: 'DESC', createdAt: 'DESC' },
+        })) ?? [];
+      for (const prompt of prompts) {
+        if (!promptBySignType.has(prompt.signTypeId)) {
+          promptBySignType.set(prompt.signTypeId, prompt.promptText);
+        }
+      }
+    }
+
     return {
       total: rows.length,
-      items: rows.map((s: any) => ({
-        id: s.id,
-        signTypeId: Number(s.signTypeId),
-        signCode: s.signCode,
-        imageUrl: s.imageUrl,
-        imageType: s.imageType,
-        role: s.role,
-        isPrimary: Boolean(s.isPrimary),
-        isPinned: Boolean(s.isPinned),
-        sharpness: s.sharpness,
-        uploadedAt: s.uploadedAt ? new Date(s.uploadedAt).toISOString() : null,
-      })),
+      items: rows.map((s: any) => {
+        const signTypeId = Number(s.signTypeId);
+        return {
+          id: s.id,
+          signTypeId,
+          signCode: s.signCode,
+          nameEn: s.nameEn ?? null,
+          nameVi: s.nameVi ?? null,
+          slug: s.slug ?? null,
+          prompt: promptBySignType.get(signTypeId) ?? null,
+          imageUrl: s.imageUrl,
+          imageType: s.imageType,
+          role: s.role,
+          isPrimary: Boolean(s.isPrimary),
+          isPinned: Boolean(s.isPinned),
+          sharpness: s.sharpness,
+          uploadedAt: s.uploadedAt ? new Date(s.uploadedAt).toISOString() : null,
+        };
+      }),
     };
   }
 
