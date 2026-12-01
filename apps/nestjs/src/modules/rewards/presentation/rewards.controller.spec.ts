@@ -1,6 +1,6 @@
 import { RewardsController } from './rewards.controller';
 import { RewardEngineService } from '../application/reward-engine.service';
-import { CreateRewardRuleDto, UpdateRewardRuleDto } from './dto/reward-rule.dto';
+import { UpdateRewardRuleDto } from './dto/reward-rule.dto';
 
 describe('RewardsController (Phase 2 Admin Reward Rules)', () => {
   let controller: RewardsController;
@@ -10,7 +10,6 @@ describe('RewardsController (Phase 2 Admin Reward Rules)', () => {
     service = {
       listRules: jest.fn(),
       getRule: jest.fn(),
-      createRule: jest.fn(),
       updateRule: jest.fn(),
       toggleRule: jest.fn(),
     } as unknown as jest.Mocked<RewardEngineService>;
@@ -38,20 +37,6 @@ describe('RewardsController (Phase 2 Admin Reward Rules)', () => {
 
     const result = await controller.getRule(1);
     expect(service.getRule).toHaveBeenCalledWith(1);
-    expect(result).toBe(expected);
-  });
-
-  it('createRule delegates to rewardEngine.createRule', async () => {
-    const dto: CreateRewardRuleDto = {
-      activityType: 'HAZARD_REPORT_REWARD',
-      baseAmount: 15,
-      dailyLimit: 10,
-    };
-    const expected = { id: 2, ...dto };
-    service.createRule.mockResolvedValue(expected as any);
-
-    const result = await controller.createRule(dto);
-    expect(service.createRule).toHaveBeenCalledWith(dto);
     expect(result).toBe(expected);
   });
 

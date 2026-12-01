@@ -1,8 +1,8 @@
-import { Controller, Get, Post, Put, Patch, Body, Param, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Put, Patch, Body, Param, ParseIntPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { RewardEngineService } from '../application/reward-engine.service';
-import { CreateRewardRuleDto, UpdateRewardRuleDto } from './dto/reward-rule.dto';
+import { UpdateRewardRuleDto } from './dto/reward-rule.dto';
 
 @ApiTags('Admin Rewards')
 @ApiBearerAuth()
@@ -21,12 +21,6 @@ export class RewardsController {
   @Get('rules/:id')
   async getRule(@Param('id', ParseIntPipe) id: number) {
     return this.rewardEngine.getRule(id);
-  }
-
-  @ApiOperation({ summary: 'Create reward rule', description: 'Configure a new dynamic reward rule for a gamification activity' })
-  @Post('rules')
-  async createRule(@Body() dto: CreateRewardRuleDto) {
-    return this.rewardEngine.createRule(dto);
   }
 
   @ApiOperation({ summary: 'Update reward rule', description: 'Modify payout amount, daily caps, or multipliers for an existing rule' })

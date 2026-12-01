@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { RewardEngineService } from './reward-engine.service';
 import { RewardRule } from '../infrastructure/persistence/reward-rule.entity';
 import { TransactionType } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
@@ -225,29 +225,6 @@ describe('RewardEngineService (Phase 2 Dynamic Rewards)', () => {
 
       ruleRepo.findOne.mockResolvedValue(null);
       await expect(service.getRule(99)).rejects.toThrow(NotFoundException);
-    });
-
-    it('createRule throws ConflictException when rule already exists', async () => {
-      ruleRepo.findOne.mockResolvedValue({ id: 1, activityType: 'SURVEY_REWARD' });
-      await expect(
-        service.createRule({
-          activityType: 'SURVEY_REWARD',
-          baseAmount: 10,
-          dailyLimit: 10,
-        }),
-      ).rejects.toThrow(ConflictException);
-    });
-
-    it('createRule persists new rule successfully', async () => {
-      ruleRepo.findOne.mockResolvedValue(null);
-      const created = await service.createRule({
-        activityType: 'HAZARD_REPORT_REWARD',
-        baseAmount: 15,
-        dailyLimit: 5,
-      });
-      expect(created.id).toBe(1);
-      expect(ruleRepo.create).toHaveBeenCalled();
-      expect(ruleRepo.save).toHaveBeenCalled();
     });
 
     it('updateRule updates specified properties', async () => {
