@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource } from 'typeorm';
+import { Repository, DataSource, SelectQueryBuilder, ObjectLiteral } from 'typeorm';
 import {
   ReviewerQuestClaim,
   QuestTargetType,
@@ -24,11 +24,15 @@ import { TrafficSignType } from '../../catalog/traffic-sign-type.entity';
 import { SignCategory } from '../../catalog/sign-category.entity';
 import { ReviewerProfile } from '../infrastructure/persistence/reviewer-profile.entity';
 import { CandidateReview } from '../infrastructure/persistence/candidate-review.entity';
+import { CandidateRecaptureRequest } from '../infrastructure/persistence/candidate-recapture-request.entity';
+import { RevalidationEvidence } from '../../revalidation/infrastructure/persistence/revalidation-evidence.entity';
+import { RevalidationDecision } from '../../revalidation/infrastructure/persistence/revalidation-decision.entity';
+import { User } from '../../auth/infrastructure/persistence/user.entity';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { SpatialAdminService } from '../../spatial-admin/application/spatial-admin.service';
 import { GeocodingService } from '../../geocoding/application/geocoding.service';
 import { GeocodingResultResponse } from '../../geocoding/domain/geocoding.types';
-import { ClaimQuestDto, QueryAvailableQuestsDto, QueryMyClaimsDto } from '../presentation/dto/bounty-board.dto';
+import { ClaimQuestDto, QueryAvailableQuestsDto, QueryBountyBoardOverviewDto, QueryMyClaimsDto } from '../presentation/dto/bounty-board.dto';
 import {
   bearingToCardinalDirection,
   normalizeCardinalDirection,
@@ -39,6 +43,21 @@ import {
   GPS_VERIFICATION_REQUIRED_COUNT_PARAM,
   resolvePositiveIntegerParam,
 } from './review-parameter.helper';
+
+interface OverviewQuestRow {
+  targetId: string;
+  status: CandidateStatus | TaskStatus;
+  signCode: string | null;
+  signName: string | null;
+  address: string | null;
+  reviewCount: string;
+}
+
+export interface EvidenceSubmitterRow {
+  targetId: string;
+  userId: string;
+  fullName: string | null;
+}
 
 @Injectable()
 export class BountyBoardService {
@@ -59,6 +78,97 @@ export class BountyBoardService {
     @Optional() private readonly geocodingService?: GeocodingService,
     @Optional() @InjectRepository(CandidateReview) private readonly reviewRepo?: Repository<CandidateReview>,
   ) {}
+
+  async getOverview({ targetType = QuestTargetType.CANDIDATE_VALIDATION, page = 1 }: QueryBountyBoardOverviewDto) {
+    const pageSize = 20;
+    const isCandidate = targetType === QuestTargetType.CANDIDATE_VALIDATION;
+    const board = isCandidate
+      ? this.candidateRepo.createQueryBuilder('quest')
+        .leftJoin(TrafficSignType, 'signType', 'signType.id = COALESCE(quest.selectedSignTypeId, quest.predictedSignTypeId)')
+        .where('quest.status IN (:...statuses)', {
+          statuses: [CandidateStatus.PENDING_REVIEW, CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS],
+        })
+      : this.taskRepo.createQueryBuilder('quest')
+        .innerJoin(VerifiedSignOrmEntity, 'sign', 'sign.id = quest.verifiedSignId')
+        .leftJoin(TrafficSignType, 'signType', 'signType.id = sign.signTypeId')
+        .where('quest.status IN (:...statuses)', { statuses: [TaskStatus.OPEN, TaskStatus.EVALUATING] })
+        .andWhere((qb) => `EXISTS ${qb.subQuery().select('1').from(RevalidationEvidence, 'evidence')
+          .where('evidence.taskId = quest.id').getQuery()}`);
+
+    board.andWhere((qb) => `NOT EXISTS ${qb.subQuery().select('1').from(ReviewerQuestClaim, 'claim')
+      .where('claim.targetId = quest.id')
+      .andWhere('claim.targetType = :targetType')
+      .andWhere('claim.status = :claimed')
+      .andWhere('claim.expiresAt > NOW()').getQuery()}`, { targetType, claimed: QuestClaimStatus.CLAIMED });
+
+    const total = await board.getCount();
+    const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
+    const quests = await board.select('quest.id', 'targetId')
+      .addSelect('quest.status', 'status')
+      .addSelect('signType.signCode', 'signCode')
+      .addSelect('signType.nameVi', 'signName')
+      .addSelect(isCandidate ? 'NULL' : 'COALESCE(sign.displayAddress, sign.roadName)', 'address')
+      .addSelect((qb) => isCandidate
+        ? qb.select('COUNT(DISTINCT review.reviewerId)').from(CandidateReview, 'review')
+          .where('review.candidateId = quest.id').andWhere('review.reviewRound = quest.reviewRound')
+        : qb.select('COUNT(DISTINCT review.reviewerId)').from(RevalidationDecision, 'review')
+          .innerJoin(RevalidationEvidence, 'evidence', 'evidence.id = review.evidenceId')
+          .where('evidence.taskId = quest.id'), 'reviewCount')
+      .orderBy(isCandidate ? 'quest.isPromoted' : 'quest.urgency', 'DESC')
+      .addOrderBy('quest.createdAt', 'DESC')
+      .addOrderBy('quest.id', 'DESC')
+      .offset((currentPage - 1) * pageSize)
+      .limit(pageSize)
+      .getRawMany<OverviewQuestRow>();
+
+    const targetIds = quests.map(({ targetId }) => targetId);
+    const submittersByQuest = await this.getOverviewEvidenceSubmitters(targetType, targetIds);
+    return {
+      items: quests.map((quest) => ({
+        ...quest,
+        targetType,
+        reviewCount: Number(quest.reviewCount),
+        evidenceSubmitters: [...(submittersByQuest.get(quest.targetId)?.values() ?? [])],
+      })),
+      page: currentPage,
+      pageSize,
+      total,
+    };
+  }
+
+  private async getOverviewEvidenceSubmitters(targetType: QuestTargetType, targetIds: string[]) {
+    const submittersByQuest = new Map<string, Map<string, Omit<EvidenceSubmitterRow, 'targetId'>>>();
+    if (!targetIds.length) return submittersByQuest;
+
+    const sources: SelectQueryBuilder<ObjectLiteral>[] = targetType === QuestTargetType.CANDIDATE_VALIDATION
+      ? [
+        this.candidateRepo.createQueryBuilder('candidate')
+          .innerJoin(SurveySubmission, 'submission', 'submission.id = candidate.submissionId')
+          .leftJoin(User, 'submitter', 'submitter.id = submission.surveyorId')
+          .select('candidate.id', 'targetId').addSelect('submission.surveyorId', 'userId')
+          .where('candidate.id IN (:...targetIds)', { targetIds })
+          .andWhere('submission.surveyorId IS NOT NULL'),
+        this.dataSource.createQueryBuilder(CandidateRecaptureRequest, 'recapture')
+          .leftJoin(User, 'submitter', 'submitter.id = recapture.surveyorId')
+          .select('recapture.candidateId', 'targetId').addSelect('recapture.surveyorId', 'userId')
+          .where('recapture.candidateId IN (:...targetIds)', { targetIds })
+          .andWhere('recapture.completedAt IS NOT NULL AND recapture.surveyorId IS NOT NULL'),
+      ]
+      : [this.dataSource.createQueryBuilder(RevalidationEvidence, 'evidence')
+        .leftJoin(User, 'submitter', 'submitter.id = evidence.userId')
+        .select('evidence.taskId', 'targetId').addSelect('evidence.userId', 'userId')
+        .where('evidence.taskId IN (:...targetIds)', { targetIds })
+        .andWhere('evidence.userId IS NOT NULL')];
+
+    const rows = await Promise.all(sources.map((source) => source
+      .addSelect('submitter.fullName', 'fullName').distinct(true).getRawMany<EvidenceSubmitterRow>()));
+    for (const { targetId, userId, fullName } of rows.flat()) {
+      const submitters = submittersByQuest.get(targetId) ?? new Map();
+      submitters.set(userId, { userId, fullName });
+      submittersByQuest.set(targetId, submitters);
+    }
+    return submittersByQuest;
+  }
 
   /**
    * List available bounty quests (candidates and revalidation tasks) within proximity

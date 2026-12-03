@@ -76,6 +76,21 @@ export class QueryAvailableQuestsDto {
   targetType?: QuestTargetType;
 }
 
+export class QueryBountyBoardOverviewDto {
+  @ApiPropertyOptional({ enum: QuestTargetType, default: QuestTargetType.CANDIDATE_VALIDATION })
+  @IsOptional()
+  @IsEnum(QuestTargetType)
+  targetType?: QuestTargetType;
+
+  @ApiPropertyOptional({ default: 1, minimum: 1, maximum: 2147483647 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  page?: number;
+}
+
 export class QueryMyClaimsDto {
   @ApiPropertyOptional({
     description: 'Filter claims by status (e.g., CLAIMED, COMPLETED, EXPIRED, ABANDONED)',

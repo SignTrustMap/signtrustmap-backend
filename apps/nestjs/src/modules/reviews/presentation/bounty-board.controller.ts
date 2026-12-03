@@ -15,6 +15,7 @@ import { BountyBoardService } from '../application/bounty-board.service';
 import {
   ClaimQuestDto,
   QueryAvailableQuestsDto,
+  QueryBountyBoardOverviewDto,
   QueryMyClaimsDto,
   AbandonQuestDto,
 } from './dto/bounty-board.dto';
@@ -24,6 +25,13 @@ import {
 @Controller('reviews/bounty-board')
 export class BountyBoardController {
   constructor(private readonly bountyService: BountyBoardService) {}
+
+  @ApiOperation({ summary: 'List bounty board quests with review counts and evidence submitters' })
+  @Roles('ADMIN', 'STAFF')
+  @Get('overview')
+  getOverview(@Query() query: QueryBountyBoardOverviewDto) {
+    return this.bountyService.getOverview(query);
+  }
 
   @ApiOperation({
     summary: 'List available on-site verification bounty quests',

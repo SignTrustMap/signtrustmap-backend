@@ -1,5 +1,6 @@
 import { BountyBoardController } from './bounty-board.controller';
 import { BountyBoardService } from '../application/bounty-board.service';
+import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
 import {
   QuestClaimStatus,
   QuestTargetType,
@@ -26,6 +27,10 @@ describe('BountyBoardController', () => {
       expireStaleClaims: jest.fn(),
     };
     controller = new BountyBoardController(service as unknown as BountyBoardService);
+  });
+
+  it('limits the overview with evidence submitter identities to admins and staff', () => {
+    expect(Reflect.getMetadata(ROLES_KEY, controller.getOverview)).toEqual(['ADMIN', 'STAFF']);
   });
 
   it('getMyClaims forwards user ID and optional query parameters to service', async () => {
