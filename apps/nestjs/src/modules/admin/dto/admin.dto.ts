@@ -3,6 +3,8 @@ import { Type } from 'class-transformer';
 import { IsString, IsOptional, IsEnum, MaxLength, IsBoolean, IsNumber, IsInt, Min, Max, IsObject, IsArray, IsUUID } from 'class-validator';
 import { RulePriority } from '../../revalidation/infrastructure/persistence/freshness-rule.entity';
 
+export const USER_LIST_SORT_FIELDS = ['createdAt', 'updatedAt', 'fullName', 'email', 'status'] as const;
+
 export class UpdateUserStatusDto {
   @ApiProperty({ enum: ['ACTIVE', 'SUSPENDED', 'BANNED'], description: 'Target user status' })
   @IsEnum(['ACTIVE', 'SUSPENDED', 'BANNED'] as any)

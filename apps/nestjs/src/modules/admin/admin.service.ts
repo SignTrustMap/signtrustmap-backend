@@ -36,6 +36,7 @@ import {
   TaskSurveyorRequestItemDto,
   TaskReviewItemDto,
   TaskTimelineEventDto,
+  USER_LIST_SORT_FIELDS,
 } from './dto/admin.dto';
 
 @Injectable()
@@ -65,11 +66,19 @@ export class AdminService {
     maxReliability?: number;
     minReliability?: number;
     lowReliabilityOnly?: boolean;
+    sortBy?: string;
+    sortOrder?: string;
   }) {
     const page = Math.max(1, q.page ?? 1);
     const pageSize = Math.min(Math.max(1, q.pageSize ?? 20), 100);
     const skip = (page - 1) * pageSize;
     const includeStats = q.includeStats ?? true;
+    const sortBy = USER_LIST_SORT_FIELDS.find((field) => field === (q.sortBy ?? 'createdAt'));
+    const sortOrder = typeof q.sortOrder === 'string' ? q.sortOrder.toUpperCase() : q.sortOrder ?? 'DESC';
+    if (!sortBy) throw new BadRequestException(`sortBy must be one of: ${USER_LIST_SORT_FIELDS.join(', ')}`);
+    if (sortOrder !== 'ASC' && sortOrder !== 'DESC') {
+      throw new BadRequestException('sortOrder must be asc or desc');
+    }
 
     let effectiveMaxReliability = q.maxReliability;
     if (q.lowReliabilityOnly && effectiveMaxReliability === undefined) {
@@ -125,7 +134,8 @@ export class AdminService {
     }
 
     const [users, total] = await qb
-      .orderBy('u.createdAt', 'DESC')
+      .orderBy(`u.${sortBy}`, sortOrder)
+      .addOrderBy('u.id', 'ASC')
       .skip(skip)
       .take(pageSize)
       .getManyAndCount();

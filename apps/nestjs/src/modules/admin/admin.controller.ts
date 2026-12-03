@@ -34,6 +34,7 @@ import {
   UpdateSystemFeatureFlagDto,
   DemoModeToggleDto,
   AdminTaskHistoryQueryDto,
+  USER_LIST_SORT_FIELDS,
 } from './dto/admin.dto';
 import { WalletService } from '../wallet/application/wallet.service';
 import { SystemSwitchService } from './system-switch.service';
@@ -51,7 +52,7 @@ export class AdminController {
 
   @ApiOperation({
     summary: 'List platform users',
-    description: 'Admin operation to search and paginate all users with role, status filtering, and attached activity statistics',
+    description: 'Admin operation to search, filter, sort, and paginate users with optional activity statistics',
   })
   @ApiQuery({ name: 'role', required: false, type: String })
   @ApiQuery({ name: 'status', required: false, type: String })
@@ -62,6 +63,8 @@ export class AdminController {
   @ApiQuery({ name: 'maxReliability', required: false, type: Number, description: 'Filter users with reliability score strictly below this threshold (%)' })
   @ApiQuery({ name: 'minReliability', required: false, type: Number, description: 'Filter users with reliability score >= this threshold (%)' })
   @ApiQuery({ name: 'lowReliabilityOnly', required: false, type: Boolean, description: 'Filter only users below the active consensus minReliabilityThreshold' })
+  @ApiQuery({ name: 'sortBy', required: false, enum: [...USER_LIST_SORT_FIELDS], description: 'Sort field (default: createdAt)' })
+  @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'], description: 'Sort direction, case-insensitive (default: desc)' })
   @Get('users')
   listUsers(
     @Query('role') role?: string,
@@ -73,6 +76,8 @@ export class AdminController {
     @Query('maxReliability') maxReliability?: string,
     @Query('minReliability') minReliability?: string,
     @Query('lowReliabilityOnly') lowReliabilityOnly?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortOrder') sortOrder?: string,
   ) {
     const p = page ? parseInt(page, 10) : 1;
     const ps = pageSize ? parseInt(pageSize, 10) : 20;
@@ -90,6 +95,8 @@ export class AdminController {
       ...(maxRel !== undefined && !Number.isNaN(maxRel) ? { maxReliability: maxRel } : {}),
       ...(minRel !== undefined && !Number.isNaN(minRel) ? { minReliability: minRel } : {}),
       ...(lowOnly ? { lowReliabilityOnly: true } : {}),
+      ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(sortOrder !== undefined ? { sortOrder } : {}),
     });
   }
 

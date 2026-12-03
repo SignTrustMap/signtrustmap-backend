@@ -16,6 +16,7 @@ describe('AdminService', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
       skip: jest.fn().mockReturnThis(),
       take: jest.fn().mockReturnThis(),
       getManyAndCount: jest.fn(),
@@ -62,6 +63,7 @@ describe('AdminService', () => {
       ]);
 
       const result = await service.listUsers({});
+      expect(mockUserQueryBuilder.orderBy).toHaveBeenCalledWith('u.createdAt', 'DESC');
       expect(result.total).toBe(2);
       expect(result.items.length).toBe(2);
       expect(result.page).toBe(1);
@@ -74,6 +76,22 @@ describe('AdminService', () => {
       expect(result.items[0].statistics.surveys.rejected).toBe(0);
       expect(result.items[0].statistics.surveys.failed).toBe(0);
       expect(result.items[0].statistics.surveys.noSignsDetected).toBe(0);
+    });
+
+    it('sorts the query with a stable tie-breaker before applying pagination', async () => {
+      mockUserQueryBuilder.getManyAndCount.mockResolvedValueOnce([[], 0]);
+
+      await service.listUsers({ sortBy: 'fullName', sortOrder: 'asc', page: 2, pageSize: 10 });
+
+      expect(mockUserQueryBuilder.orderBy).toHaveBeenCalledWith('u.fullName', 'ASC');
+      expect(mockUserQueryBuilder.addOrderBy).toHaveBeenCalledWith('u.id', 'ASC');
+      expect(mockUserQueryBuilder.skip).toHaveBeenCalledWith(10);
+      expect(mockUserQueryBuilder.take).toHaveBeenCalledWith(10);
+    });
+
+    it.each([{ sortBy: 'unsupported' }, { sortOrder: 'sideways' }])('rejects invalid sorting options %o', async (query) => {
+      await expect(service.listUsers(query)).rejects.toThrow(BadRequestException);
+      expect(mockUserQueryBuilder.getManyAndCount).not.toHaveBeenCalled();
     });
 
     it('omits statistics when includeStats is false', async () => {
