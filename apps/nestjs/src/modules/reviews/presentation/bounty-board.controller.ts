@@ -26,7 +26,10 @@ import {
 export class BountyBoardController {
   constructor(private readonly bountyService: BountyBoardService) {}
 
-  @ApiOperation({ summary: 'List bounty board quests with review counts and evidence submitters' })
+  @ApiOperation({
+    summary: 'List bounty board quests with review counts and evidence submitters',
+    description: 'Returns a paginated list of available quests by type for admins and staff, including unique reviewer counts and the identities of users who submitted evidence.',
+  })
   @Roles('ADMIN', 'STAFF')
   @Get('overview')
   getOverview(@Query() query: QueryBountyBoardOverviewDto) {
