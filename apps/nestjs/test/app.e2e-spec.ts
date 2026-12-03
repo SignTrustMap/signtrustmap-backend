@@ -23,6 +23,8 @@ import { SystemParametersController } from '../src/modules/system-parameters/sys
 import { SystemParametersService } from '../src/modules/system-parameters/system-parameters.service';
 import { BountyBoardController } from '../src/modules/reviews/presentation/bounty-board.controller';
 import { BountyBoardService } from '../src/modules/reviews/application/bounty-board.service';
+import { SystemMetricsController } from '../src/modules/admin/system-metrics.controller';
+import { SystemMetricsService } from '../src/modules/admin/system-metrics.service';
 
 class HeaderMockAuthGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
@@ -77,12 +79,14 @@ describe('NestJS HTTP Pipeline (E2E)', () => {
         ModerationController,
         SystemParametersController,
         BountyBoardController,
+        SystemMetricsController,
       ],
       providers: [
         { provide: HealthService, useValue: healthService },
         { provide: ModerationService, useValue: moderationService },
         { provide: SystemParametersService, useValue: paramService },
         { provide: BountyBoardService, useValue: bountyService },
+        SystemMetricsService,
         {
           provide: APP_GUARD,
           inject: [Reflector],
@@ -140,6 +144,52 @@ describe('NestJS HTTP Pipeline (E2E)', () => {
       .set('x-test-roles', 'STAFF')
       .send({ actionType: 'REJECT', reason: 'Invalid' })
       .expect(403);
+  });
+
+  it('protects the telemetry stream and delivers successive JSON events to admins', async () => {
+    const base = '/api/v1/admin/system';
+    await request(app.getHttpServer()).get(`${base}/stream`).expect(401);
+    await request(app.getHttpServer()).get(`${base}/stream`)
+      .set('x-test-user-id', 'staff')
+      .set('x-test-roles', 'STAFF')
+      .expect(403);
+
+    await request(app.getHttpServer()).get(`${base}/metrics`)
+      .set('x-test-user-id', 'admin')
+      .set('x-test-roles', 'ADMIN')
+      .expect(200)
+      .expect(({ body }) => expect(body.memory.total_mb).toBeGreaterThan(0));
+
+    await app.listen(0, '127.0.0.1');
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(`${await app.getUrl()}${base}/stream`, {
+        headers: { 'x-test-user-id': 'admin', 'x-test-roles': 'ADMIN' },
+        signal: controller.signal,
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      expect(response.headers.get('x-accel-buffering')).toBe('no');
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let eventData: string[] = [];
+      while (eventData.length < 2) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        eventData = buffer.split('\n\n').slice(0, -1)
+          .flatMap((event) => event.split('\n').filter((line) => line.startsWith('data: ')));
+      }
+      expect(eventData).toHaveLength(2);
+      const [first, second] = eventData.map((event) => JSON.parse(event.slice(6)));
+      expect(first.cpu.core_count).toBeGreaterThan(0);
+      expect(second.timestamp > first.timestamp).toBe(true);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
   });
 
   it('rejects invalid UUID params and non-whitelisted DTO payloads with 400 (never 500)', async () => {

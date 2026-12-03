@@ -4,6 +4,7 @@ import { ROLES_KEY } from '../common/decorators/roles.decorator';
 import { AdminController } from '../modules/admin/admin.controller';
 import { AdminAiopsProxyController } from '../modules/admin/aiops-proxy.controller';
 import { MlopsController } from '../modules/admin/mlops.controller';
+import { SystemMetricsController } from '../modules/admin/system-metrics.controller';
 import { AuthController } from '../modules/auth/presentation/auth.controller';
 import { CatalogController } from '../modules/catalog/catalog.controller';
 import { DailyTasksController } from '../modules/daily-tasks/daily-tasks.controller';
@@ -56,6 +57,7 @@ const CONTROLLER_GROUPS = [
   { controller: NotificationsController, tag: 'Notifications' },
   { controller: PaymentsController, tag: 'Payments' },
   { controller: AdminController, tag: 'Admin' },
+  { controller: SystemMetricsController, tag: 'Admin' },
   { controller: AdminPaymentsController, tag: 'Admin' },
   { controller: HealthController, tag: 'Health' },
 ];

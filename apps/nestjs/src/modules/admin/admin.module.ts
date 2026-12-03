@@ -18,6 +18,8 @@ import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshn
 import { RewardRule } from '../rewards/infrastructure/persistence/reward-rule.entity';
 import { SystemFeatureFlag } from './system-feature-flag.entity';
 import { SystemSwitchModule } from './system-switch.module';
+import { SystemMetricsController } from './system-metrics.controller';
+import { SystemMetricsService } from './system-metrics.service';
 
 @Module({
   imports: [
@@ -38,8 +40,8 @@ import { SystemSwitchModule } from './system-switch.module';
       SystemFeatureFlag,
     ]),
   ],
-  controllers: [AdminController, MlopsController, AdminAiopsProxyController],
-  providers: [AdminService],
+  controllers: [AdminController, MlopsController, AdminAiopsProxyController, SystemMetricsController],
+  providers: [AdminService, SystemMetricsService],
   exports: [AdminService, SystemSwitchModule],
 })
 export class AdminModule {}
