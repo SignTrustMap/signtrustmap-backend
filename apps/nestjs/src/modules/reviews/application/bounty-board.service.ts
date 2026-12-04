@@ -179,6 +179,7 @@ export class BountyBoardService {
     const radiusMeters = radiusKm * 1000;
     const escalationEnabled = await this.paramService.getBoolean('reviewer.bounty_escalation_enabled', true);
     const escalationMultiplier = await this.paramService.getNumber('reviewer.bounty_escalation_multiplier', 0.5);
+    const timeLimitMinutes = await this.getQuestTimeLimitMinutes();
 
     const hasCoords = query.latitude != null && query.longitude != null;
 
@@ -270,6 +271,7 @@ export class BountyBoardService {
         quests.push({
           targetType: QuestTargetType.CANDIDATE_VALIDATION,
           targetId: row.id,
+          timeLimitMinutes,
           targetStatus,
           verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
           requiresClassVote: !isGpsOnly,
@@ -354,6 +356,7 @@ export class BountyBoardService {
         quests.push({
           targetType: QuestTargetType.REVALIDATION_TASK,
           targetId: row.id,
+          timeLimitMinutes,
           title: `Revalidate Sign: ${row.sign_name || row.sign_code || 'Traffic Sign'}`,
           signCode: row.sign_code,
           signName: row.sign_name,
@@ -376,6 +379,10 @@ export class BountyBoardService {
     await this.populateMissingAddresses(quests, false);
 
     return quests;
+  }
+
+  private getQuestTimeLimitMinutes(): Promise<number> {
+    return this.paramService.getNumber('reviewer.quest_time_limit_minutes', 120);
   }
 
   /**
@@ -971,7 +978,7 @@ export class BountyBoardService {
       baseReward = task.rewardCredits || 10;
     }
 
-    const timeLimitMinutes = await this.paramService.getNumber('reviewer.quest_time_limit_minutes', 120);
+    const timeLimitMinutes = await this.getQuestTimeLimitMinutes();
     const expiresAt = new Date(Date.now() + timeLimitMinutes * 60 * 1000);
 
     const claim = this.questRepo.create({
