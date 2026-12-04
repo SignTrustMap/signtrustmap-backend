@@ -26,6 +26,18 @@ import {
   settlePaymentOrderInTransaction,
 } from './payment-settlement.helper';
 
+export interface MomoGatewayResponse {
+  resultCode: number;
+  message?: string;
+  payUrl?: string;
+  deeplink?: string;
+  qrCodeUrl?: string;
+  deeplinkMiniApp?: string;
+  orderId?: string;
+  requestId?: string;
+  amount?: number;
+}
+
 @Injectable()
 export class MomoPaymentService {
   private readonly logger = new Logger(MomoPaymentService.name);
@@ -53,6 +65,36 @@ export class MomoPaymentService {
       .createHmac('sha256', this.config.secretKey)
       .update(rawSignature)
       .digest('hex');
+  }
+
+  private async readGatewayResponse(
+    response: Response,
+    operation: 'create' | 'query',
+  ): Promise<MomoGatewayResponse> {
+    const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    let body: unknown;
+    if (!contentType || contentType === 'application/json' || contentType.endsWith('+json')) {
+      const text = await response.text();
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = null;
+      }
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
+
+    if (
+      body && typeof body === 'object' && 'resultCode' in body &&
+      typeof body.resultCode === 'number' && Number.isInteger(body.resultCode) &&
+      (response.ok || body.resultCode !== 0)
+    ) {
+      return body as MomoGatewayResponse;
+    }
+
+    const message = `MoMo ${operation} gateway returned HTTP ${response.status} without a valid API response`;
+    this.logger.warn(message);
+    throw new BadGatewayException(message);
   }
 
   /**
@@ -205,7 +247,7 @@ export class MomoPaymentService {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
 
-    let data: any;
+    let data: MomoGatewayResponse;
     try {
       const response = await fetch(this.config.endpoint, {
         method: 'POST',
@@ -214,11 +256,12 @@ export class MomoPaymentService {
         signal: controller.signal,
       });
 
-      data = await response.json();
+      data = await this.readGatewayResponse(response, 'create');
     } catch (err: any) {
       if (controller.signal.aborted) {
         throw new BadGatewayException('MoMo payment gateway request timed out');
       }
+      if (err instanceof BadGatewayException) throw err;
       this.logger.error(`Failed to connect to MoMo gateway: ${err.message}`, err.stack);
       throw new BadGatewayException(`MoMo payment gateway is unavailable: ${err.message}`);
     } finally {
@@ -375,12 +418,13 @@ export class MomoPaymentService {
         signal: controller.signal,
       });
 
-      return await response.json();
+      return await this.readGatewayResponse(response, 'query');
     } catch (err: any) {
       if (process.env.NODE_ENV === 'test' && process.env.MOMO_SANDBOX_FALLBACK !== 'true') {
         if (controller.signal.aborted) {
           throw new BadGatewayException('MoMo query request timed out');
         }
+        if (err instanceof BadGatewayException) throw err;
         throw new BadGatewayException(`MoMo query service is unavailable: ${err.message}`);
       }
       const existing = await this.orderRepo.findOne({ where: { orderCode } });
