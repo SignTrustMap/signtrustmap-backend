@@ -154,7 +154,10 @@ describe('BountyBoardService', () => {
   });
 
   describe('getAvailableQuests', () => {
-    it('populates displayAddress on candidate quests and filters revalidation tasks by eligible evidences', async () => {
+    it('returns the configured duration for candidate and revalidation quests', async () => {
+      paramService.getNumber.mockImplementation(async (key: string, defaultValue: number) =>
+        key === 'reviewer.quest_time_limit_minutes' ? 180 : defaultValue,
+      );
       dataSource.query
         .mockResolvedValueOnce([
           {
@@ -198,6 +201,7 @@ describe('BountyBoardService', () => {
       expect(quests[0]).toMatchObject({
         targetType: QuestTargetType.CANDIDATE_VALIDATION,
         targetId: 'cand-avail-1',
+        timeLimitMinutes: 180,
         roadName: 'Đường Lê Lợi',
         displayAddress: 'Đường Lê Lợi, Phường Bến Thành, TP. Hồ Chí Minh',
         nearestLocation: 'Đường Lê Lợi, Phường Bến Thành, TP. Hồ Chí Minh',
@@ -205,6 +209,7 @@ describe('BountyBoardService', () => {
       expect(quests[1]).toMatchObject({
         targetType: QuestTargetType.REVALIDATION_TASK,
         targetId: 'task-eval-avail-1',
+        timeLimitMinutes: 180,
         displayAddress: 'Đồng Khởi, Phường Sài Gòn, TP. Hồ Chí Minh',
         nearestLocation: 'Đồng Khởi, Phường Sài Gòn, TP. Hồ Chí Minh',
       });

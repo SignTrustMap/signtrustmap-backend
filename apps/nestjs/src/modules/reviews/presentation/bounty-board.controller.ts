@@ -40,7 +40,7 @@ export class BountyBoardController {
     summary: 'List available on-site verification bounty quests',
     description: 'Returns pending traffic sign candidates and open revalidation tasks within spatial proximity eligible for claiming.',
   })
-  @ApiResponse({ status: 200, description: 'Available quests list' })
+  @ApiResponse({ status: 200, description: 'Available quests, each with the configured timeLimitMinutes for a new claim' })
   @Get('available')
   async getAvailableQuests(
     @CurrentUser() user: any,
