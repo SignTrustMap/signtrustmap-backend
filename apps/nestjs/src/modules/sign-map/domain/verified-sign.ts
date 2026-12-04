@@ -24,6 +24,7 @@ export interface SignTypeSummary {
   id: number;
   categoryId: number;
   signCode: string;
+  representativeImageKey?: string | null;
   nameVi: string;
   nameEn: string;
   description: string | null;

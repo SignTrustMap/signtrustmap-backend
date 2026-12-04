@@ -38,6 +38,7 @@ interface VerifiedSignRow {
   updated_at: Date | string;
   category_id: number | string;
   sign_code: string;
+  representative_image_key: string | null;
   name_vi: string;
   name_en: string;
   description: string | null;
@@ -74,6 +75,15 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
          sign.updated_at,
          sign_type.category_id,
          sign_type.sign_code,
+         (
+           SELECT image.image_url
+           FROM sign_type_images image
+           WHERE image.sign_type_id = sign_type.id
+             AND image.image_type = 'REPRESENTATIVE'
+             AND image.is_primary = TRUE
+           ORDER BY image.uploaded_at DESC, image.id DESC
+           LIMIT 1
+         ) AS representative_image_key,
          sign_type.name_vi,
          sign_type.name_en,
          sign_type.description,
@@ -343,6 +353,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
         id: Number(row.sign_type_id),
         categoryId: Number(row.category_id),
         signCode: row.sign_code,
+        representativeImageKey: row.representative_image_key ?? null,
         nameVi: row.name_vi,
         nameEn: row.name_en,
         description: row.description,

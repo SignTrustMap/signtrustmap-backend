@@ -27,6 +27,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
       signType: {
         id: 12,
         signCode: 'P.102',
+        representativeImageKey: 'https://images.test/representative/no-entry.png',
         value: 50,
         category: { id: 2, code: 'PROHIBITORY' },
       },
@@ -160,6 +161,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
       updated_at: new Date('2026-08-25T00:00:00Z'),
       category_id: 2,
       sign_code: 'P.102',
+      representative_image_key: 'https://images.test/representative/no-entry.png',
       name_vi: 'Cam di nguoc chieu',
       name_en: 'No entry',
       description: null,
