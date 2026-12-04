@@ -1,0 +1,6 @@
+FROM postgres:16-alpine
+
+WORKDIR /migrations
+COPY migrations/ ./
+COPY migrate.sh /usr/local/bin/migrate
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/migrate"]

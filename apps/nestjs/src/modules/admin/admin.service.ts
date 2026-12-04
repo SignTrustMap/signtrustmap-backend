@@ -13,6 +13,7 @@ import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshn
 import { RewardRule } from '../rewards/infrastructure/persistence/reward-rule.entity';
 import { SystemParametersService } from '../system-parameters/system-parameters.service';
 import { ModerationService } from '../moderation/application/moderation.service';
+import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
 import {
   bearingToCardinalDirection,
   normalizeCardinalDirection,
@@ -794,7 +795,7 @@ export class AdminService {
       }
 
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-      const verSigns = await this.dataSource.query(`SELECT COUNT(*)::int AS cnt FROM verified_traffic_signs`);
+      const verSigns = await this.dataSource.query(`SELECT COUNT(*)::int AS cnt FROM verified_traffic_signs WHERE is_deleted = FALSE`);
       if (verSigns.length > 0) {
         surveysSummary.totalVerifiedSignsGenerated = Number(verSigns[0].cnt);
       }
@@ -1289,8 +1290,33 @@ export class AdminService {
 
     return { items, total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
   }
+  async deleteSign(id: string, adminUserId: string, ip?: string): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const signs = manager.getRepository(VerifiedSignOrmEntity);
+      const result = await signs.update(
+        { id, isDeleted: false },
+        { isDeleted: true, updatedAt: new Date() },
+      );
+      if (!result.affected) {
+        const exists = await signs.existsBy({ id, isDeleted: true });
+        if (!exists) throw new NotFoundException(`Verified sign ${id} was not found`);
+        return;
+      }
+
+      await manager.save(AuditLog, {
+        userId: adminUserId,
+        action: 'SOFT_DELETE_VERIFIED_SIGN',
+        resourceName: 'verified_traffic_signs',
+        resourceId: id,
+        oldValues: { is_deleted: false },
+        newValues: { is_deleted: true },
+        ipAddress: ip ?? null,
+      });
+    });
+  }
+
   async exportSigns(format: string, status?: string) {
-    const where = status ? 'WHERE v.status = $1' : '';
+    const statusFilter = status ? 'AND v.status = $1' : '';
     const params: any[] = status ? [status] : [];
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     const rows: any[] = await this.dataSource.query(
@@ -1316,7 +1342,8 @@ export class AdminService {
        FROM verified_traffic_signs v
        JOIN traffic_sign_types t ON t.id = v.sign_type_id
        JOIN sign_categories c ON c.id = t.category_id
-       ${where}
+       WHERE v.is_deleted = FALSE
+       ${statusFilter}
        ORDER BY v.created_at DESC`,
       params,
     );
@@ -2081,7 +2108,7 @@ export class AdminService {
   async triggerModelRetraining(dto: TriggerRetrainDto, adminUserId: string) {
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     const countRows = await this.dataSource.query(
-      `SELECT COUNT(*)::int AS cnt FROM verified_traffic_signs WHERE status = 'ACTIVE'`,
+      `SELECT COUNT(*)::int AS cnt FROM verified_traffic_signs WHERE status = 'ACTIVE' AND is_deleted = FALSE`,
     );
     const count = countRows[0]?.cnt ?? 0;
     const threshold = dto.minSampleThreshold ?? 50;

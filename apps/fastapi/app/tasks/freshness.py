@@ -145,6 +145,7 @@ _ACTIVE_SIGNS_SQL = (
     .select_from(VerifiedTrafficSign)
     .join(TrafficSignType, TrafficSignType.id == VerifiedTrafficSign.sign_type_id)
     .outerjoin(SignCategory, SignCategory.id == TrafficSignType.category_id)
+    .where(VerifiedTrafficSign.is_deleted.is_(False))
     .where(
         VerifiedTrafficSign.status.in_(["ACTIVE", "STALE", "REVALIDATION_REQUIRED"])
         | (
@@ -182,7 +183,7 @@ _INSERT_TASK_SQL = (
 
 _UPDATE_SIGN_STALE_SQL = (
     update(VerifiedTrafficSign)
-    .where(VerifiedTrafficSign.id == bindparam("sign_id"))
+    .where(VerifiedTrafficSign.id == bindparam("sign_id"), VerifiedTrafficSign.is_deleted.is_(False))
     .values(
         status="STALE",
         freshness_score=bindparam("freshness_score"),
@@ -192,7 +193,7 @@ _UPDATE_SIGN_STALE_SQL = (
 
 _UPDATE_SIGN_INACTIVE_SQL = (
     update(VerifiedTrafficSign)
-    .where(VerifiedTrafficSign.id == bindparam("sign_id"))
+    .where(VerifiedTrafficSign.id == bindparam("sign_id"), VerifiedTrafficSign.is_deleted.is_(False))
     .values(
         status="INACTIVE",
         freshness_score=0.0,
@@ -202,7 +203,7 @@ _UPDATE_SIGN_INACTIVE_SQL = (
 
 _UPDATE_SIGN_SCORE_SQL = (
     update(VerifiedTrafficSign)
-    .where(VerifiedTrafficSign.id == bindparam("sign_id"))
+    .where(VerifiedTrafficSign.id == bindparam("sign_id"), VerifiedTrafficSign.is_deleted.is_(False))
     .values(
         freshness_score=bindparam("freshness_score"),
         updated_at=func.now(),

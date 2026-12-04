@@ -371,7 +371,7 @@ class RevalidationTestDatabase {
       const s = this.signs.get(String(params[0]));
       return s ? [{ id: s.id, sign_type_id: s.sign_type_id }] : [];
     }
-    if (norm.includes('WHERE vts.id <> $3 AND vts.sign_type_id = $4')) {
+    if (norm.includes('WHERE vts.id <> $3 AND vts.is_deleted = FALSE AND vts.sign_type_id = $4')) {
       return [];
     }
 
@@ -516,7 +516,7 @@ class RevalidationTestDatabase {
       }
       return closed;
     }
-    if (norm === 'SELECT id FROM verified_traffic_signs WHERE id = $1') {
+    if (norm === 'SELECT id FROM verified_traffic_signs WHERE id = $1 AND is_deleted = FALSE') {
       const s = this.signs.get(String(params[0]));
       return s ? [{ id: s.id }] : [];
     }

@@ -227,6 +227,54 @@ describe('AdminService', () => {
     });
   });
 
+  describe('deleteSign', () => {
+    const signId = '5d69460d-56b3-46e4-b911-8d0671ddf729';
+    const adminId = '7ac8ae58-8411-4d10-8dd4-5a8151a544b2';
+    const signs = { update: jest.fn(), existsBy: jest.fn() };
+    const manager = { getRepository: jest.fn().mockReturnValue(signs), save: jest.fn() };
+
+    beforeEach(() => {
+      signs.update.mockReset();
+      signs.existsBy.mockReset();
+      manager.save.mockReset();
+      dataSource.transaction = jest.fn((run) => run(manager));
+    });
+
+    it('sets the deletion flag and records who deleted the sign in the same transaction', async () => {
+      signs.update.mockResolvedValue({ affected: 1 });
+
+      await service.deleteSign(signId, adminId, '127.0.0.1');
+
+      expect(signs.update).toHaveBeenCalledWith(
+        { id: signId, isDeleted: false },
+        { isDeleted: true, updatedAt: expect.any(Date) },
+      );
+      expect(manager.save).toHaveBeenCalledWith(AuditLog, expect.objectContaining({
+        action: 'SOFT_DELETE_VERIFIED_SIGN',
+        resourceId: signId,
+        userId: adminId,
+        ipAddress: '127.0.0.1',
+      }));
+    });
+
+    it('accepts a repeated deletion without adding an audit entry', async () => {
+      signs.update.mockResolvedValue({ affected: 0 });
+      signs.existsBy.mockResolvedValue(true);
+
+      await expect(service.deleteSign(signId, adminId)).resolves.toBeUndefined();
+      expect(signs.existsBy).toHaveBeenCalledWith({ id: signId, isDeleted: true });
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+
+    it('returns not found for an unknown sign', async () => {
+      signs.update.mockResolvedValue({ affected: 0 });
+      signs.existsBy.mockResolvedValue(false);
+
+      await expect(service.deleteSign(signId, adminId)).rejects.toThrow(NotFoundException);
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+  });
+
   describe('exportSigns', () => {
     it('returns raw rows when format is json', async () => {
       const mockRows = [{ id: 's1', sign_code: 'W.201', location: 'POINT(106 10)' }];
@@ -446,7 +494,7 @@ describe('AdminService', () => {
       expect(res.features[0].properties.signCode).toBe('P.102');
       expect(res.features[0].geometry.coordinates).toEqual([106.70, 10.77]);
       expect(dataSource.query).toHaveBeenCalledWith(
-        expect.stringContaining('WHERE v.status = $1'),
+        expect.stringMatching(/WHERE v\.is_deleted = FALSE\s+AND v\.status = \$1/),
         ['ACTIVE'],
       );
     });

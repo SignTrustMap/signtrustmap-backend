@@ -606,6 +606,7 @@ export class ConsensusService {
               `SELECT id FROM verified_traffic_signs
                WHERE id != $1
                  AND status = 'ACTIVE'
+                 AND is_deleted = FALSE
                  AND ST_DWithin(
                    location::geography,
                    ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography,

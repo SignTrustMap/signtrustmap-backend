@@ -101,7 +101,7 @@ export class RevalidationService {
 
     if (spatial && spatial.lat != null && spatial.lon != null) {
       const radius = spatial.radiusMeters ?? 5000;
-      const conditions: string[] = ['vts.location IS NOT NULL'];
+      const conditions = ['vts.location IS NOT NULL', 'vts.is_deleted = FALSE'];
       const params: any[] = [spatial.lon, spatial.lat, radius];
       conditions.push(
         `ST_DWithin(vts.location::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $3)`,
@@ -173,7 +173,7 @@ export class RevalidationService {
       return { items, total, page: p, pageSize: ps, totalPages: Math.ceil(total / ps) };
     }
 
-    const conditions: string[] = ['vts.location IS NOT NULL'];
+    const conditions = ['vts.location IS NOT NULL', 'vts.is_deleted = FALSE'];
     const params: any[] = [];
     let idx = 1;
     if (status && status.toUpperCase() !== 'ALL') {
@@ -228,7 +228,7 @@ export class RevalidationService {
   }) {
     const p = Math.max(1, q.page ?? 1),
       ps = Math.min(Math.max(1, q.pageSize ?? 20), 100);
-    const conditions: string[] = ['vts.location IS NOT NULL'];
+    const conditions = ['vts.location IS NOT NULL', 'vts.is_deleted = FALSE'];
     const params: any[] = [];
     let idx = 1;
     // bbox via ST_Within on verified_traffic_signs.location if coordinates provided
@@ -639,6 +639,7 @@ export class RevalidationService {
            FROM verified_traffic_signs vts
            LEFT JOIN traffic_sign_types tst ON tst.id = vts.sign_type_id
            WHERE vts.id <> $3
+             AND vts.is_deleted = FALSE
              AND vts.sign_type_id = $4
              AND vts.status = 'ACTIVE'
              AND ST_DWithin(vts.location::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 50.0)
@@ -1487,7 +1488,7 @@ export class RevalidationService {
     if (typeof this.dataSource?.query === 'function') {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS verified sign existence check
       const signRows: any[] = await this.dataSource.query(
-        'SELECT id FROM verified_traffic_signs WHERE id = $1',
+        'SELECT id FROM verified_traffic_signs WHERE id = $1 AND is_deleted = FALSE',
         [dto.verifiedSignId],
       );
       if (signRows.length === 0) {

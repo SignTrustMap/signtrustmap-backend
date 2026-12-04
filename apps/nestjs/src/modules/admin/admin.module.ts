@@ -20,6 +20,7 @@ import { SystemFeatureFlag } from './system-feature-flag.entity';
 import { SystemSwitchModule } from './system-switch.module';
 import { SystemMetricsController } from './system-metrics.controller';
 import { SystemMetricsService } from './system-metrics.service';
+import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { SystemMetricsService } from './system-metrics.service';
       FreshnessRule,
       RewardRule,
       SystemFeatureFlag,
+      VerifiedSignOrmEntity,
     ]),
   ],
   controllers: [AdminController, MlopsController, AdminAiopsProxyController, SystemMetricsController],
