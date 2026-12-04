@@ -32,6 +32,9 @@ export class VerifiedSignOrmEntity {
   @Column({ type: 'varchar', length: 30, default: 'ACTIVE' })
   status: string;
 
+  @Column({ name: 'is_deleted', type: 'boolean', default: false })
+  isDeleted: boolean;
+
   @Column({ name: 'freshness_score', type: 'double precision', default: 1 })
   freshnessScore: number;
 

@@ -121,7 +121,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
   async findById(id: string): Promise<VerifiedSign | null> {
     const rows = (await this.queryWithHealing(
       `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
-       WHERE sign.id = $1`,
+       WHERE sign.id = $1 AND sign.is_deleted = FALSE`,
       [id],
     )) as VerifiedSignRow[];
     return rows[0] ? this.toDomain(rows[0]) : null;
@@ -226,7 +226,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
     const rows = (await this.repository.query(
       `UPDATE verified_traffic_signs
        SET ${assignments.join(', ')}
-       WHERE id = ${idParameter}
+       WHERE id = ${idParameter} AND is_deleted = FALSE
        RETURNING id`,
       parameters,
     )) as Array<{ id: string }>;
@@ -243,6 +243,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
       const rows = (await this.queryWithHealing(
         `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
          WHERE sign.status = 'ACTIVE'
+           AND sign.is_deleted = FALSE
            AND ST_DWithin(
              sign.location::geography,
              ST_GeomFromText($1, 4326)::geography,
@@ -281,6 +282,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
     const rows = (await this.queryWithHealing(
       `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
        WHERE sign.status = 'ACTIVE'
+         AND sign.is_deleted = FALSE
          AND sign.location && ST_MakeEnvelope($1, $2, $3, $4, 4326)
        ORDER BY sign.updated_at DESC
        LIMIT $5`,
@@ -305,6 +307,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
          ) AS distance_meters
        ${TypeOrmVerifiedSignRepository.FROM_JOIN_SIGN}
        WHERE sign.status = 'ACTIVE'
+         AND sign.is_deleted = FALSE
          AND ST_DWithin(
            sign.location::geography,
            ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,

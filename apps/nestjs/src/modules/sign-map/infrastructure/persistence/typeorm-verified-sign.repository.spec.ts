@@ -15,6 +15,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
     const [query, parameters] = (ormRepository.query as jest.Mock).mock.calls[0];
     expect(query).toContain('ST_DWithin');
     expect(query).toContain("sign.status = 'ACTIVE'");
+    expect(query).toContain('sign.is_deleted = FALSE');
     expect(query).toContain("lower(mapping.osm_key) = 'maxspeed'");
     expect(parameters).toEqual(['LINESTRING (106 10, 107 11)', 30]);
     expect(signs[0]).toMatchObject({
@@ -85,6 +86,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
     const [query, parameters] = (ormRepository.query as jest.Mock).mock.calls[0];
     expect(query).toContain('ST_MakeEnvelope($1, $2, $3, $4, 4326)');
     expect(query).toContain("sign.status = 'ACTIVE'");
+    expect(query).toContain('sign.is_deleted = FALSE');
     expect(query).toContain('LIMIT $5');
     expect(parameters).toEqual([106, 10, 107, 11, 200]);
     expect(signs).toHaveLength(1);
@@ -110,7 +112,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
     expect(update).toContain('location = ST_SetSRID(ST_MakePoint($1, $2), 4326)');
     expect(update).toContain('traffic_direction = $3');
     expect(update).toContain('status = $4::sign_lifecycle_status');
-    expect(update).toContain('WHERE id = $5');
+    expect(update).toContain('WHERE id = $5 AND is_deleted = FALSE');
     expect(parameters).toEqual([106.7, 10.78, null, 'STALE', databaseRow().id]);
     expect(updated?.status).toBe('STALE');
   });
@@ -132,6 +134,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
     const [query, parameters] = (ormRepository.query as jest.Mock).mock.calls[0];
     expect(query).toContain('ST_DWithin');
     expect(query).toContain('ST_Distance');
+    expect(query).toContain('sign.is_deleted = FALSE');
     expect(parameters).toEqual([106.698, 10.7725, 20]);
 
     // Query with heading = 95 degrees (matches rowEast with heading 90, within 45 deg; rejects rowWest with 270)

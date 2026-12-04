@@ -657,6 +657,7 @@ CREATE TABLE "verified_traffic_signs" (
   "cardinal_direction" varchar(4),
   "sign_crop_url" varchar(500) NOT NULL,
   "status" sign_lifecycle_status NOT NULL DEFAULT 'ACTIVE',
+  "is_deleted" boolean NOT NULL DEFAULT false,
   "freshness_score" float NOT NULL DEFAULT 1,
   "confirmation_count" int NOT NULL DEFAULT 0,
   "last_verified_at" timestamptz NOT NULL DEFAULT (now()),

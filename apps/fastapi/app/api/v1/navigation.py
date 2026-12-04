@@ -62,6 +62,7 @@ def _nearby_signs_stmt(lon: float, lat: float, heading: float, radius_m: int, he
                 radius_m,
             ),
             VerifiedTrafficSign.status == "ACTIVE",
+            VerifiedTrafficSign.is_deleted.is_(False),
             or_(
                 VerifiedTrafficSign.traffic_direction.is_(None),
                 heading_diff <= heading_threshold,

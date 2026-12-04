@@ -12,8 +12,9 @@ import {
   ParseIntPipe,
   Req,
   Res,
+  HttpCode,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags, ApiQuery } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags, ApiQuery, ApiNoContentResponse, ApiNotFoundResponse } from '@nestjs/swagger';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AdminService } from './admin.service';
@@ -192,7 +193,19 @@ export class AdminController {
     return this.svc.listAuditLogs({ action, resourceName, userId, page: Number.isNaN(p) ? 1 : p, pageSize: Number.isNaN(ps) ? 20 : ps });
   }
 
-  @ApiOperation({ summary: 'Export verified sign dataset', description: 'Admin operation to export all verified signs in JSON, GeoJSON, CSV, or OSM XML formats' })
+  @ApiOperation({
+    summary: 'Soft-delete a verified sign',
+    description: 'Mark a verified sign as deleted and retain its database record. Repeating the request returns 204.',
+  })
+  @ApiNoContentResponse({ description: 'The sign is marked as deleted' })
+  @ApiNotFoundResponse({ description: 'Verified sign ID does not exist' })
+  @Delete('signs/:id')
+  @HttpCode(204)
+  deleteSign(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any, @Req() req: any) {
+    return this.svc.deleteSign(id, user.id, req.ip);
+  }
+
+  @ApiOperation({ summary: 'Export verified sign dataset', description: 'Export non-deleted verified signs in JSON, GeoJSON, CSV, or OSM XML formats' })
   @Get('signs/export')
   async exportSigns(
     @Query('format') format?: string,

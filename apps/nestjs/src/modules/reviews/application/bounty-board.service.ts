@@ -89,7 +89,7 @@ export class BountyBoardService {
           statuses: [CandidateStatus.PENDING_REVIEW, CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS],
         })
       : this.taskRepo.createQueryBuilder('quest')
-        .innerJoin(VerifiedSignOrmEntity, 'sign', 'sign.id = quest.verifiedSignId')
+        .innerJoin(VerifiedSignOrmEntity, 'sign', 'sign.id = quest.verifiedSignId AND sign.isDeleted = FALSE')
         .leftJoin(TrafficSignType, 'signType', 'signType.id = sign.signTypeId')
         .where('quest.status IN (:...statuses)', { statuses: [TaskStatus.OPEN, TaskStatus.EVALUATING] })
         .andWhere((qb) => `EXISTS ${qb.subQuery().select('1').from(RevalidationEvidence, 'evidence')
@@ -317,7 +317,7 @@ export class BountyBoardService {
           ST_X(v.location) AS longitude
           ${hasCoords ? `, ST_DistanceSphere(ST_SetSRID(ST_MakePoint($1, $2), 4326), v.location) AS distance_meters` : ''}
         FROM revalidation_tasks rt
-        JOIN verified_traffic_signs v ON rt.verified_sign_id = v.id
+        JOIN verified_traffic_signs v ON rt.verified_sign_id = v.id AND v.is_deleted = FALSE
         LEFT JOIN traffic_sign_types t ON v.sign_type_id = t.id
         WHERE rt.status IN ('OPEN', 'EVALUATING')
           AND EXISTS (

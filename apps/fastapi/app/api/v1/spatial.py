@@ -135,6 +135,7 @@ def _signs_in_bbox_query(
                 func.ST_MakeEnvelope(min_lon, min_lat, max_lon, max_lat, 4326),
             ),
             VerifiedTrafficSign.status == "ACTIVE",
+            VerifiedTrafficSign.is_deleted.is_(False),
         )
         .order_by(VerifiedTrafficSign.last_verified_at.desc())
     )
@@ -169,7 +170,7 @@ def _sign_by_id_query(sign_id: UUID):
         .select_from(VerifiedTrafficSign)
         .join(TrafficSignType, TrafficSignType.id == VerifiedTrafficSign.sign_type_id)
         .outerjoin(UnverifiedSignCandidate, UnverifiedSignCandidate.id == VerifiedTrafficSign.origin_candidate_id)
-        .where(VerifiedTrafficSign.id == sign_id)
+        .where(VerifiedTrafficSign.id == sign_id, VerifiedTrafficSign.is_deleted.is_(False))
     )
 
 

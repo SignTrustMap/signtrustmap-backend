@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime
 
 from geoalchemy2 import Geometry
-from sqlalchemy import BigInteger, String, Text, func
+from sqlalchemy import BigInteger, String, Text, false, func
 from sqlalchemy.dialects.postgresql import ENUM as PG_ENUM, UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -77,6 +77,7 @@ class VerifiedTrafficSign(Base):
     cardinal_direction: Mapped[str | None] = mapped_column(String(4), nullable=True)
     sign_crop_url: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(SIGN_LIFECYCLE_STATUS_ENUM, default="ACTIVE")
+    is_deleted: Mapped[bool] = mapped_column(server_default=false())
     freshness_score: Mapped[float] = mapped_column(default=1.0)
     route_classification_id: Mapped[int | None] = mapped_column(nullable=True)
     road_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
