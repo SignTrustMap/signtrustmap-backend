@@ -1457,7 +1457,7 @@ describe('ReviewsService', () => {
         status: CandidateStatus.IN_CONSENSUS,
         createdAt: new Date('2026-11-01T10:00:00Z'),
         predictedSignType: { id: 102, signCode: 'P.102', nameVi: 'Cấm đi ngược chiều', nameEn: 'No entry' },
-        submission: { id: 'sub-1', surveyorId: 'surv-1' },
+        submission: { id: 'sub-1', surveyorId: 'surv-1', note: 'GPS: 11.5, 105.5' },
       };
 
       const mockReview = {
@@ -1506,8 +1506,11 @@ describe('ReviewsService', () => {
         }),
       } as unknown as Repository<CandidateReview>;
 
+      const query = jest.fn()
+        .mockResolvedValueOnce([{ candidate_id: 'cand-100', latitude: 10.25, longitude: 106.5 }])
+        .mockResolvedValueOnce([]);
       const service = new ReviewsService(
-        {} as any,
+        { manager: { query } } as any,
         reviewRepo,
         {} as any,
         {} as any,
@@ -1515,6 +1518,7 @@ describe('ReviewsService', () => {
 
       const res = await service.getReviewedCandidates('reviewer-1', 1, 20, 'IN_CONSENSUS');
 
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM candidate_geo_estimations'), [['cand-100']]);
       expect(res.total).toBe(1);
       expect(res.items).toHaveLength(1);
       expect(res.items[0].id).toBe('cand-100');
@@ -1524,6 +1528,10 @@ describe('ReviewsService', () => {
       expect(res.items[0].statusTagVi).toBe('Đang xem xét');
       expect(res.items[0].review.vote).toBe(1);
       expect(res.items[0].myVote).toBe(1);
+      expect(res.items[0].locationContext).toEqual({
+        coordinates: { latitude: 10.25, longitude: 106.5 },
+        displayLocation: '10.2500, 106.5000',
+      });
 
       // Verify counts with lifecycle status keys
       expect(res.counts.ALL).toBe(1);
@@ -1548,6 +1556,7 @@ describe('ReviewsService', () => {
         confidenceScore: 0.90,
         status: CandidateStatus.VERIFIED,
         createdAt: new Date('2026-11-01T10:00:00Z'),
+        submission: { note: 'GPS: 0, 106.5' },
       };
 
       const mockReview: any = {
@@ -1593,11 +1602,20 @@ describe('ReviewsService', () => {
         }),
       } as unknown as Repository<CandidateReview>;
 
-      const service = new ReviewsService({} as any, reviewRepo, {} as any, {} as any);
+      const service = new ReviewsService(
+        { manager: { query: jest.fn().mockResolvedValue([]) } } as any,
+        reviewRepo,
+        {} as any,
+        {} as any,
+      );
       const res = await service.getReviewedCandidates(undefined, 1, 20, 'ALL');
 
       expect(res.total).toBe(1);
       expect(res.items[0].id).toBe('cand-all-1');
+      expect(res.items[0].locationContext).toEqual({
+        coordinates: { latitude: 0, longitude: 106.5 },
+        displayLocation: '0.0000, 106.5000',
+      });
       expect(res.items[0].reviewerId).toBe('reviewer-99');
       expect(res.items[0].reviewer).toEqual({ id: 'reviewer-99', email: 'rev99@stm.dev', fullName: 'Reviewer #reviewer' });
       expect(countQb.where).not.toHaveBeenCalled();

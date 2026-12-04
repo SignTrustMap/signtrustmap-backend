@@ -1169,6 +1169,15 @@ export class ReviewsService {
     return fallback5;
   }
 
+  private getSubmissionNoteCoordinates(note?: string | null) {
+    const match = note?.match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/);
+    if (!match) return null;
+
+    const latitude = Number.parseFloat(match[1]);
+    const longitude = Number.parseFloat(match[2]);
+    return Number.isFinite(latitude) && Number.isFinite(longitude) ? { latitude, longitude } : null;
+  }
+
   async getCandidateDetail(candidateId: string) {
     const candidate = await this.candidateRepo.findOne({ where: { id: candidateId }, relations: ['predictedSignType', 'submission'] });
     if (!candidate) throw new NotFoundException('Candidate ' + candidateId + ' not found');
@@ -1277,12 +1286,10 @@ export class ReviewsService {
         cardinalDirection =
           normalizeCardinalDirection(geoRows[0].cardinal_direction) ??
           bearingToCardinalDirection(direction);
-      } else if (submissionExtra?.note) {
-        const m = String(submissionExtra.note).match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/);
-        if (m) {
-          lat = parseFloat(m[1]);
-          lon = parseFloat(m[2]);
-        }
+      } else {
+        const coordinates = this.getSubmissionNoteCoordinates(submissionExtra?.note);
+        lat = coordinates?.latitude ?? null;
+        lon = coordinates?.longitude ?? null;
       }
 
       if (lat != null && lon != null) {
@@ -1654,6 +1661,29 @@ export class ReviewsService {
     }
 
     // 3. Map to candidate-centric items enriched with review data
+    const candidateIds = [...new Set(reviews.map((review) => review.candidateId))];
+    const coordinatesByCandidate = new Map<string, { latitude: number; longitude: number }>();
+    if (candidateIds.length > 0) {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS coordinate extraction
+        const rows: { candidate_id: string; latitude: number; longitude: number }[] =
+          await this.candidateRepo.manager.query(
+            `SELECT candidate_id,
+                    ST_Y(COALESCE(sign_location, vehicle_location)::geometry) AS latitude,
+                    ST_X(COALESCE(sign_location, vehicle_location)::geometry) AS longitude
+             FROM candidate_geo_estimations
+             WHERE candidate_id = ANY($1::uuid[])
+               AND COALESCE(sign_location, vehicle_location) IS NOT NULL`,
+            [candidateIds],
+          );
+        for (const { candidate_id, latitude, longitude } of rows) {
+          coordinatesByCandidate.set(candidate_id, { latitude, longitude });
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed loading reviewed candidate coordinates: ${err?.message}`);
+      }
+    }
+
     const surveyorIds = Array.from(new Set(
       reviews.map((r) => r.candidate?.submission?.surveyorId).filter(Boolean),
     ));
@@ -1676,6 +1706,14 @@ export class ReviewsService {
         const candidate = review.candidate || ({} as any);
         const statusTag = this.getCandidateStatusTag(candidate.status);
         const statusTagVi = this.getCandidateStatusTagVi(statusTag);
+        const coordinates = coordinatesByCandidate.get(review.candidateId)
+          ?? this.getSubmissionNoteCoordinates(candidate.submission?.note);
+        const locationContext = coordinates
+          ? {
+              coordinates,
+              displayLocation: `${coordinates.latitude.toFixed(4)}, ${coordinates.longitude.toFixed(4)}`,
+            }
+          : null;
 
         const survId = candidate.submission?.surveyorId;
         const survUser = survId ? userMap.get(survId) : null;
@@ -1728,6 +1766,7 @@ export class ReviewsService {
           createdAt: candidate.createdAt,
           predictedSignType: candidate.predictedSignType,
           submission: candidate.submission,
+          locationContext,
           surveyorId: survId || null,
           surveyor_id: survId || null,
           surveyorName: survName,
