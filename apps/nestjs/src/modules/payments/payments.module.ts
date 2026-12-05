@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdminPaymentsService } from './application/admin-payments.service';
 import { PaymentsService } from './application/payments.service';
 import { MomoPaymentService } from './application/momo-payment.service';
+import { VnpayPaymentService } from './application/vnpay-payment.service';
 import { PaymentCallback } from './infrastructure/persistence/payment-callback.entity';
 import { PaymentOrder } from './infrastructure/persistence/payment-order.entity';
 import { TopupPackage } from './infrastructure/persistence/topup-package.entity';
@@ -28,7 +29,7 @@ import { CreditRule } from '../rewards/infrastructure/persistence/credit-rule.en
     ]),
   ],
   controllers: [PaymentsController, AdminPaymentsController],
-  providers: [PaymentsService, MomoPaymentService, AdminPaymentsService],
-  exports: [PaymentsService, MomoPaymentService, AdminPaymentsService],
+  providers: [PaymentsService, MomoPaymentService, VnpayPaymentService, AdminPaymentsService],
+  exports: [PaymentsService, MomoPaymentService, VnpayPaymentService, AdminPaymentsService],
 })
 export class PaymentsModule {}

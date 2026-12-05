@@ -15,8 +15,18 @@ export const OPENAPI_TAGS = [
       'Credit balances, transaction history, top-ups, and saved payment methods.',
   },
   {
+    name: 'Payments',
+    description:
+      'Credit top-up packages, user payment orders, MoMo & VNPay gateways, and payment webhooks.',
+  },
+  {
     name: 'Places',
     description: 'Saved destinations and recent place-search history.',
+  },
+  {
+    name: 'Geocoding',
+    description:
+      'Forward and reverse geocoding powered by Nominatim with caching and rate limiting.',
   },
   {
     name: 'Spatial Admin',
@@ -34,6 +44,11 @@ export const OPENAPI_TAGS = [
       'Driver route previews combining directions with verified signs along the route.',
   },
   {
+    name: 'Saved Routes',
+    description:
+      'User-bookmarked routes with vehicle preferences and corridor traffic-sign lookup.',
+  },
+  {
     name: 'Sign Map',
     description:
       'Verified traffic-sign lookup, route proximity search, and staff maintenance.',
@@ -46,12 +61,22 @@ export const OPENAPI_TAGS = [
   {
     name: 'Survey Submissions',
     description:
-      'Dashcam survey upload sessions, video chunks, and AI processing status.',
+      'Dashcam survey upload sessions, video chunks, camera profiles, and AI processing status.',
   },
   {
     name: 'Reviews',
     description:
       'Community review queues, candidate votes, reviewer history, and reports.',
+  },
+  {
+    name: 'Reviewer Bounty Board',
+    description:
+      'On-site verification quests, active claims, abandonment, and admin overview.',
+  },
+  {
+    name: 'Candidates',
+    description:
+      'Unverified traffic-sign candidate listings and reviewer status tracking.',
   },
   {
     name: 'Revalidation',
@@ -61,7 +86,7 @@ export const OPENAPI_TAGS = [
   {
     name: 'Catalog',
     description:
-      'Official traffic-sign categories, sign types, and system parameters.',
+      'Official traffic-sign categories, sign types, and public catalog metadata.',
   },
   {
     name: 'Moderation',
@@ -82,19 +107,50 @@ export const OPENAPI_TAGS = [
     description: 'User notification feeds, unread counts, and read status.',
   },
   {
-    name: 'Payments',
-    description: 'Payment-provider callbacks used to settle wallet top-ups.',
-  },
-  {
     name: 'Admin',
     description:
-      'User administration, roles, account status, audit logs, and data exports.',
+      'User administration, roles, account status, payment orders, metrics, and audit logs.',
+  },
+  {
+    name: 'Admin Rewards',
+    description:
+      'Configuration and administration of contributor reward and credit rules.',
+  },
+  {
+    name: 'Admin System Parameters',
+    description:
+      'Runtime system parameter governance, domain constraints, and audit logs.',
+  },
+  {
+    name: 'Admin AIOps Governance',
+    description:
+      'Edge AI node configuration management and model governance proxies.',
+  },
+  {
+    name: 'MLOps Operations',
+    description:
+      'ML pipeline health, retraining runs, and active learning configuration.',
   },
   {
     name: 'Health',
     description: 'API liveness and database readiness checks.',
   },
 ] as const;
+
+/**
+ * Legacy route alias prefixes/patterns hidden from OpenAPI documentation while
+ * remaining active at runtime for backwards compatibility.
+ */
+const HIDDEN_LEGACY_PATH_PATTERNS: RegExp[] = [
+  /^(\/api\/v1)?\/economy(\/|$)/,
+  /^(\/api\/v1)?\/wallet\/wallet(\/|$)/,
+  /^(\/api\/v1)?\/wallet\/(balance|packages|topup|topup\/custom|topup-packages|daily-claim)$/,
+  /^(\/api\/v1)?\/addresses(\/|$)/,
+];
+
+function isHiddenLegacyAliasPath(pathKey: string): boolean {
+  return HIDDEN_LEGACY_PATH_PATTERNS.some((pattern) => pattern.test(pathKey));
+}
 
 export function buildOpenApiConfig(): Omit<OpenAPIObject, 'paths'> {
   const builder = new DocumentBuilder()
@@ -140,6 +196,9 @@ function cleanArrayEnums(schema: any): void {
  *    and every operation MUST provide at least one response definition.
  * 3. Removes conflicting top-level enum constraints from array schemas (where enum belongs on items),
  *    preventing Schemathesis "Nothing satisfies type: array and enum" schema generation errors.
+ * 4. Hides redundant legacy compatibility route aliases (e.g. /economy/*, /wallet/wallet/*, /addresses/*)
+ *    from OpenAPI documentation while keeping runtime routes intact.
+ * 5. Deduplicates operation tags, removes 'default' tags, and prunes unused tag declarations.
  */
 export function sanitizeOpenApiDocument(doc: OpenAPIObject): OpenAPIObject {
   if (doc.components?.schemas) {
@@ -160,10 +219,19 @@ export function sanitizeOpenApiDocument(doc: OpenAPIObject): OpenAPIObject {
       }
     }
   }
+
+  const usedTags = new Set<string>();
+  const httpMethods = ['get', 'post', 'put', 'patch', 'delete', 'options', 'head'] as const;
+
   if (doc.paths) {
+    for (const pathKey of Object.keys(doc.paths)) {
+      if (isHiddenLegacyAliasPath(pathKey)) {
+        delete doc.paths[pathKey];
+      }
+    }
+
     for (const [, pathItem] of Object.entries(doc.paths)) {
       if (!pathItem || typeof pathItem !== 'object') continue;
-      const httpMethods = ['get', 'post', 'put', 'patch', 'delete', 'options', 'head'] as const;
       for (const method of httpMethods) {
         const operation = (pathItem as any)[method];
         if (operation && typeof operation === 'object') {
@@ -189,6 +257,19 @@ export function sanitizeOpenApiDocument(doc: OpenAPIObject): OpenAPIObject {
               }
             }
           }
+          if (Array.isArray(operation.tags)) {
+            const cleaned: string[] = Array.from(
+              new Set<string>(
+                (operation.tags as unknown[]).filter(
+                  (t): t is string => typeof t === 'string' && t.trim() !== '' && t !== 'default',
+                ),
+              ),
+            );
+            operation.tags = cleaned;
+            for (const tag of cleaned) {
+              usedTags.add(tag);
+            }
+          }
         }
       }
       // Also check top-level parameters for the path item
@@ -199,6 +280,11 @@ export function sanitizeOpenApiDocument(doc: OpenAPIObject): OpenAPIObject {
           }
         }
       }
+    }
+
+    // Prune unused declared tags when paths are populated so no empty groups appear in Scalar
+    if (Array.isArray(doc.tags) && Object.keys(doc.paths).length > 0 && usedTags.size > 0) {
+      doc.tags = doc.tags.filter((tag) => usedTags.has(tag.name));
     }
 
     // Add deterministic links for collection -> detail operations to eliminate 404s in Schemathesis stateful fuzzing

@@ -7,7 +7,7 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AdminService } from './admin.service';
@@ -33,6 +33,8 @@ export class MlopsController {
     summary: 'List model retraining runs',
     description: 'Returns historical retraining runs matching frontend ModelRetrainingRun schema',
   })
+  @ApiQuery({ name: 'page', required: false, description: 'Page number (1-based)', example: '1' })
+  @ApiQuery({ name: 'pageSize', required: false, description: 'Items per page', example: '20' })
   @Roles('ADMIN', 'STAFF')
   @Get('retraining-runs')
   async listRetrainingRuns(

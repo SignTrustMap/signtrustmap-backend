@@ -9,7 +9,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { SavedRoutesService } from '../application/saved-routes.service';
 import {
@@ -27,6 +27,7 @@ export class SavedRoutesController {
     summary: 'List user saved routes',
     description: 'Retrieve bookmarked routes (wishlist) for the authenticated user, optionally filtered by vehicle mode',
   })
+  @ApiQuery({ name: 'vehicleMode', required: false, description: 'Filter saved routes by vehicle mode' })
   @Get()
   list(
     @CurrentUser() user: any,

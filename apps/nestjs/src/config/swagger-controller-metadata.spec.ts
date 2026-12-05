@@ -37,46 +37,41 @@ const API_TAGS_METADATA = 'swagger/apiUseTags';
 const API_OPERATION_METADATA = 'swagger/apiOperation';
 const ROUTE_METHOD_METADATA = 'method';
 
-const CONTROLLER_GROUPS = [
+const ALL_CONTROLLERS = [
   { controller: AuthController, tag: 'Auth' },
   { controller: WalletController, tag: 'Wallet' },
+  { controller: PaymentsController, tag: 'Payments' },
   { controller: PlacesController, tag: 'Places' },
+  { controller: GeocodingController, tag: 'Geocoding' },
   { controller: SpatialAdminController, tag: 'Spatial Admin' },
   { controller: RoutingController, tag: 'Routing' },
   { controller: NavigationController, tag: 'Navigation' },
+  { controller: SavedRoutesController, tag: 'Saved Routes' },
   { controller: VerifiedSignController, tag: 'Sign Map' },
   { controller: SignGeolocationController, tag: 'Geolocation' },
   { controller: SurveyController, tag: 'Survey Submissions' },
   { controller: CameraProfileController, tag: 'Survey Submissions' },
   { controller: ReviewsController, tag: 'Reviews' },
+  { controller: BountyBoardController, tag: 'Reviewer Bounty Board' },
+  { controller: CandidatesController, tag: 'Candidates' },
   { controller: RevalidationController, tag: 'Revalidation' },
   { controller: CatalogController, tag: 'Catalog' },
   { controller: ModerationController, tag: 'Moderation' },
   { controller: DailyTasksController, tag: 'Daily Tasks' },
   { controller: LeaderboardController, tag: 'Leaderboard' },
   { controller: NotificationsController, tag: 'Notifications' },
-  { controller: PaymentsController, tag: 'Payments' },
   { controller: AdminController, tag: 'Admin' },
   { controller: SystemMetricsController, tag: 'Admin' },
   { controller: AdminPaymentsController, tag: 'Admin' },
+  { controller: RewardsController, tag: 'Admin Rewards' },
+  { controller: SystemParametersController, tag: 'Admin System Parameters' },
+  { controller: AdminAiopsProxyController, tag: 'Admin AIOps Governance' },
+  { controller: MlopsController, tag: 'MLOps Operations' },
   { controller: HealthController, tag: 'Health' },
 ];
 
-const ADDITIONAL_CONTROLLERS = [
-  { controller: AdminAiopsProxyController, tag: 'Admin AIOps Governance' },
-  { controller: MlopsController, tag: 'MLOps Operations' },
-  { controller: GeocodingController, tag: 'Geocoding' },
-  { controller: SavedRoutesController, tag: 'Saved Routes' },
-  { controller: BountyBoardController, tag: 'Reviewer Bounty Board' },
-  { controller: CandidatesController, tag: 'Candidates' },
-  { controller: RewardsController, tag: 'Admin Rewards' },
-  { controller: SystemParametersController, tag: 'Admin System Parameters' },
-];
-
-const ALL_CONTROLLERS = [...CONTROLLER_GROUPS, ...ADDITIONAL_CONTROLLERS];
-
 describe('OpenAPI controller metadata', () => {
-  it.each(CONTROLLER_GROUPS)('$controller.name uses the $tag group', ({
+  it.each(ALL_CONTROLLERS)('$controller.name uses registered tag $tag', ({
     controller,
     tag,
   }) => {
@@ -86,12 +81,14 @@ describe('OpenAPI controller metadata', () => {
     expect(configuredTags).toContain(tag);
   });
 
-  it.each(ADDITIONAL_CONTROLLERS)(
-    '$controller.name defines @ApiTags([$tag])',
-    ({ controller, tag }) => {
-      expect(Reflect.getMetadata(API_TAGS_METADATA, controller)).toEqual([tag]);
-    },
-  );
+  it('has no orphaned tags in OPENAPI_TAGS without a matching active controller', () => {
+    const controllerTags = new Set(ALL_CONTROLLERS.map((c) => c.tag));
+    const configuredTags = OPENAPI_TAGS.map((t) => t.name);
+
+    for (const tag of configuredTags) {
+      expect(controllerTags.has(tag)).toBe(true);
+    }
+  });
 
   it.each(ALL_CONTROLLERS)(
     '$controller.name explains each endpoint',

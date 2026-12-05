@@ -133,5 +133,45 @@ describe('Swagger Contract and Schema Validation', () => {
       expect(Object.keys(responses).length).toBeGreaterThan(0);
       expect(responses['200']).toBeDefined();
     });
+
+    it('hides redundant legacy compatibility alias paths while keeping canonical paths', () => {
+      const doc: OpenAPIObject = {
+        openapi: '3.0.0',
+        info: { title: 'Test API', version: '1.0' },
+        tags: [
+          { name: 'Wallet', description: 'Wallet endpoints' },
+          { name: 'Spatial Admin', description: 'Spatial endpoints' },
+          { name: 'Unused Tag', description: 'Should be pruned' },
+        ],
+        paths: {
+          '/api/v1/wallet': {
+            get: { tags: ['Wallet', 'Wallet', 'default'], responses: { '200': { description: 'OK' } } },
+          },
+          '/api/v1/wallet/wallet/balance': {
+            get: { tags: ['Wallet'], responses: { '200': { description: 'OK' } } },
+          },
+          '/api/v1/economy/wallet/top-up': {
+            post: { tags: ['Wallet'], responses: { '201': { description: 'Created' } } },
+          },
+          '/api/v1/wallet/topup': {
+            post: { tags: ['Wallet'], responses: { '201': { description: 'Created' } } },
+          },
+          '/api/v1/spatial/resolve': {
+            get: { tags: ['Spatial Admin'], responses: { '200': { description: 'OK' } } },
+          },
+          '/api/v1/addresses/resolve': {
+            get: { tags: ['Spatial Admin'], responses: { '200': { description: 'OK' } } },
+          },
+        },
+      };
+
+      const sanitized = sanitizeOpenApiDocument(doc);
+      expect(Object.keys(sanitized.paths)).toEqual([
+        '/api/v1/wallet',
+        '/api/v1/spatial/resolve',
+      ]);
+      expect(sanitized.paths['/api/v1/wallet'].get?.tags).toEqual(['Wallet']);
+      expect(sanitized.tags?.map((t) => t.name)).toEqual(['Wallet', 'Spatial Admin']);
+    });
   });
 });
