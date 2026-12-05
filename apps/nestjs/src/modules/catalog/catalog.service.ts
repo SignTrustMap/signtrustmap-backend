@@ -53,6 +53,27 @@ interface SignTypeExtraInput {
   representativeImageKey?: string | null;
 }
 
+interface ForeignKeyConstraintRow {
+  constraint_name: string;
+  child_table: string;
+  child_column: string;
+  child_not_null: boolean;
+  parent_table: string;
+  parent_column: string;
+}
+
+interface ForeignKeyEdge {
+  constraintName: string;
+  childTable: string;
+  parentTable: string;
+  childColumns: string[];
+  parentColumns: string[];
+  isNullable: boolean;
+}
+
+const RECURSIVE_DELETE_CHUNK_SIZE = 500;
+const PG_NULLABLE_UPDATE_FALLBACK_CODES = new Set(['23502', '23505', '23514']);
+
 @Injectable()
 export class CatalogService {
   constructor(
@@ -451,63 +472,33 @@ export class CatalogService {
         throw new NotFoundException(`TrafficSignType #${id} not found`);
       }
 
-      // Guard non-nullable foreign key references
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: cross-module FK reference guard
-      const verifiedRows: Array<{ cnt: number }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt FROM "verified_traffic_signs" WHERE "sign_type_id" = $1`,
-        [id],
-      );
-      const verifiedCount = Number(verifiedRows[0]?.cnt ?? 0);
+      const incomingFksByParent = await this.loadForeignKeyGraph(manager);
+      const rootFks = incomingFksByParent.get('traffic_sign_types') ?? [];
+      const visited = new Set<string>([`traffic_sign_types|id|${JSON.stringify([id])}`]);
+      const savepointCounter = { value: 0 };
 
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: cross-module FK reference guard
-      const candidateRows: Array<{ cnt: number }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt FROM "unverified_sign_candidates" WHERE "predicted_sign_type_id" = $1`,
-        [id],
-      );
-      const candidateCount = Number(candidateRows[0]?.cnt ?? 0);
-
-      if (verifiedCount > 0 || candidateCount > 0) {
-        throw new ConflictException(
-          `Cannot hard-delete TrafficSignType #${id}: referenced by ${verifiedCount} verified sign(s) and ${candidateCount} candidate(s).`,
-        );
+      if (rootFks.length > 0) {
+        const neededCols = Array.from(new Set(rootFks.flatMap((fk) => fk.parentColumns)));
+        let rootRows: Array<Record<string, unknown>> = [{ id }];
+        if (neededCols.some((col) => col !== 'id')) {
+          const selectCols = neededCols.map((col) => this.quoteIdent(col)).join(', ');
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fetch referenced columns for recursive FK cleanup
+          rootRows = await manager.query(
+            `SELECT DISTINCT ${selectCols} FROM "traffic_sign_types" WHERE "id" = $1`,
+            [id],
+          );
+        }
+        if (rootRows.length > 0) {
+          await this.cleanDependentRows(
+            manager,
+            incomingFksByParent,
+            'traffic_sign_types',
+            rootRows,
+            visited,
+            savepointCounter,
+          );
+        }
       }
-
-      // Null out nullable historical/audit foreign keys
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
-      await manager.query(
-        `UPDATE "new_sign_type_reports" SET "merged_into_sign_type_id" = NULL WHERE "merged_into_sign_type_id" = $1`,
-        [id],
-      );
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
-      await manager.query(
-        `UPDATE "candidate_reviews" SET "suggested_sign_type_id" = NULL WHERE "suggested_sign_type_id" = $1`,
-        [id],
-      );
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
-      await manager.query(
-        `UPDATE "consensus_logs" SET "verified_sign_type_id" = NULL WHERE "verified_sign_type_id" = $1`,
-        [id],
-      );
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
-      await manager.query(
-        `UPDATE "verified_sign_history" SET "previous_sign_type_id" = NULL WHERE "previous_sign_type_id" = $1`,
-        [id],
-      );
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
-      await manager.query(
-        `UPDATE "revalidation_decisions" SET "suggested_sign_type_id" = NULL WHERE "suggested_sign_type_id" = $1`,
-        [id],
-      );
-
-      // Delete owned catalog child records
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
-      await manager.query(`DELETE FROM "sign_type_images" WHERE "sign_type_id" = $1`, [id]);
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
-      await manager.query(`DELETE FROM "sign_type_ai_prompts" WHERE "sign_type_id" = $1`, [id]);
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
-      await manager.query(`DELETE FROM "sign_type_osm_mappings" WHERE "sign_type_id" = $1`, [id]);
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
-      await manager.query(`DELETE FROM "catalog_version_sign_types" WHERE "sign_type_id" = $1`, [id]);
 
       await signTypesRepo.delete(id);
       return signType.signCode;
@@ -515,6 +506,280 @@ export class CatalogService {
 
     void this.catalogSyncService?.syncLabels();
     return { deleted: true, hardDeleted: true, id, signCode };
+  }
+
+  private quoteIdent(identifier: string): string {
+    return `"${identifier.replace(/"/g, '""')}"`;
+  }
+
+  private buildTupleInClause(
+    columns: string[],
+    tuples: unknown[][],
+  ): { clause: string; params: unknown[] } {
+    const params: unknown[] = [];
+    if (columns.length === 1) {
+      const placeholders = tuples.map((tuple) => {
+        params.push(tuple[0]);
+        return `$${params.length}`;
+      });
+      return {
+        clause: `${this.quoteIdent(columns[0])} IN (${placeholders.join(', ')})`,
+        params,
+      };
+    }
+
+    const colList = columns.map((col) => this.quoteIdent(col)).join(', ');
+    const tuplePlaceholders = tuples.map((tuple) => {
+      const items = tuple.map((val) => {
+        params.push(val);
+        return `$${params.length}`;
+      });
+      return `(${items.join(', ')})`;
+    });
+    return {
+      clause: `(${colList}) IN (${tuplePlaceholders.join(', ')})`,
+      params,
+    };
+  }
+
+  private extractDistinctTuples(
+    rows: Array<Record<string, unknown>>,
+    columns: string[],
+  ): unknown[][] {
+    const seen = new Set<string>();
+    const tuples: unknown[][] = [];
+    for (const row of rows) {
+      const tuple = columns.map((col) => row[col]);
+      if (tuple.some((val) => val === null || val === undefined)) {
+        continue;
+      }
+      const key = JSON.stringify(tuple);
+      if (!seen.has(key)) {
+        seen.add(key);
+        tuples.push(tuple);
+      }
+    }
+    return tuples;
+  }
+
+  private chunkArray<T>(items: T[], size = RECURSIVE_DELETE_CHUNK_SIZE): T[][] {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      chunks.push(items.slice(i, i + size));
+    }
+    return chunks;
+  }
+
+  private async loadForeignKeyGraph(
+    manager: EntityManager,
+  ): Promise<Map<string, ForeignKeyEdge[]>> {
+    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: introspect PostgreSQL FK catalog for recursive hard delete
+    const rows: ForeignKeyConstraintRow[] = await manager.query(
+      `SELECT
+         c.conname AS constraint_name,
+         child_tbl.relname AS child_table,
+         child_col.attname AS child_column,
+         child_col.attnotnull AS child_not_null,
+         parent_tbl.relname AS parent_table,
+         parent_col.attname AS parent_column
+       FROM pg_constraint c
+       JOIN pg_class child_tbl ON child_tbl.oid = c.conrelid
+       JOIN pg_namespace child_ns ON child_ns.oid = child_tbl.relnamespace
+       JOIN pg_class parent_tbl ON parent_tbl.oid = c.confrelid
+       JOIN pg_namespace parent_ns ON parent_ns.oid = parent_tbl.relnamespace
+       JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS cols(child_attnum, parent_attnum, ord) ON true
+       JOIN pg_attribute child_col ON child_col.attrelid = c.conrelid AND child_col.attnum = cols.child_attnum
+       JOIN pg_attribute parent_col ON parent_col.attrelid = c.confrelid AND parent_col.attnum = cols.parent_attnum
+       WHERE c.contype = 'f'
+         AND child_ns.nspname = current_schema()
+         AND parent_ns.nspname = current_schema()
+       ORDER BY child_tbl.relname, c.conname, cols.ord`,
+    );
+
+    const byConstraint = new Map<string, ForeignKeyEdge>();
+    for (const row of rows) {
+      const key = `${row.child_table}:${row.constraint_name}`;
+      let edge = byConstraint.get(key);
+      if (!edge) {
+        edge = {
+          constraintName: row.constraint_name,
+          childTable: row.child_table,
+          parentTable: row.parent_table,
+          childColumns: [],
+          parentColumns: [],
+          isNullable: true,
+        };
+        byConstraint.set(key, edge);
+      }
+      edge.childColumns.push(row.child_column);
+      edge.parentColumns.push(row.parent_column);
+      if (row.child_not_null) {
+        edge.isNullable = false;
+      }
+    }
+
+    const incomingFksByParent = new Map<string, ForeignKeyEdge[]>();
+    for (const edge of byConstraint.values()) {
+      const list = incomingFksByParent.get(edge.parentTable);
+      if (list) {
+        list.push(edge);
+      } else {
+        incomingFksByParent.set(edge.parentTable, [edge]);
+      }
+    }
+    return incomingFksByParent;
+  }
+
+  private async cleanDependentRows(
+    manager: EntityManager,
+    incomingFksByParent: Map<string, ForeignKeyEdge[]>,
+    parentTable: string,
+    parentRows: Array<Record<string, unknown>>,
+    visited: Set<string>,
+    savepointCounter: { value: number },
+  ): Promise<void> {
+    const incomingFks = incomingFksByParent.get(parentTable) ?? [];
+    if (incomingFks.length === 0 || parentRows.length === 0) {
+      return;
+    }
+
+    const nullableFks = incomingFks.filter((fk) => fk.isNullable);
+    const nonNullableFks = incomingFks.filter((fk) => !fk.isNullable);
+
+    // Null out nullable FKs first to break cycles and preserve unrelated rows;
+    // fall back to recursive deletion if a CHECK/UNIQUE/NOT NULL constraint rejects NULL.
+    for (const fk of nullableFks) {
+      const refTuples = this.extractDistinctTuples(parentRows, fk.parentColumns);
+      if (refTuples.length === 0) continue;
+
+      const setClause = fk.childColumns.map((col) => `${this.quoteIdent(col)} = NULL`).join(', ');
+      const childIdent = this.quoteIdent(fk.childTable);
+      const savepointName = `sp_hard_del_${savepointCounter.value++}`;
+      let fallbackToDelete = false;
+
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: savepoint for nullable FK cleanup fallback
+      await manager.query(`SAVEPOINT ${savepointName}`);
+      try {
+        for (const chunk of this.chunkArray(refTuples)) {
+          const { clause, params } = this.buildTupleInClause(fk.childColumns, chunk);
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: nullable FK cleanup before hard delete
+          await manager.query(`UPDATE ${childIdent} SET ${setClause} WHERE ${clause}`, params);
+        }
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: release savepoint after nullable FK cleanup
+        await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+      } catch (err: unknown) {
+        const pgErr = err as { code?: string; driverError?: { code?: string } };
+        const code = pgErr?.code ?? pgErr?.driverError?.code;
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: rollback savepoint on constraint error
+        await manager.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: release savepoint after rollback
+        await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+        if (code && PG_NULLABLE_UPDATE_FALLBACK_CODES.has(code)) {
+          fallbackToDelete = true;
+        } else {
+          throw err;
+        }
+      }
+
+      if (fallbackToDelete) {
+        await this.deleteRowsRecursively(
+          manager,
+          incomingFksByParent,
+          fk.childTable,
+          fk.childColumns,
+          refTuples,
+          visited,
+          savepointCounter,
+        );
+      }
+    }
+
+    // Recursively delete rows referencing this parent via non-nullable FKs
+    for (const fk of nonNullableFks) {
+      const refTuples = this.extractDistinctTuples(parentRows, fk.parentColumns);
+      if (refTuples.length === 0) continue;
+
+      await this.deleteRowsRecursively(
+        manager,
+        incomingFksByParent,
+        fk.childTable,
+        fk.childColumns,
+        refTuples,
+        visited,
+        savepointCounter,
+      );
+    }
+  }
+
+  private async deleteRowsRecursively(
+    manager: EntityManager,
+    incomingFksByParent: Map<string, ForeignKeyEdge[]>,
+    table: string,
+    matchColumns: string[],
+    tuples: unknown[][],
+    visited: Set<string>,
+    savepointCounter: { value: number },
+  ): Promise<void> {
+    const colKey = matchColumns.join(',');
+    const uniqueTuples: unknown[][] = [];
+    for (const tuple of tuples) {
+      if (tuple.some((val) => val === null || val === undefined)) continue;
+      const visitKey = `${table}|${colKey}|${JSON.stringify(tuple)}`;
+      if (visited.has(visitKey)) continue;
+      visited.add(visitKey);
+      uniqueTuples.push(tuple);
+    }
+    if (uniqueTuples.length === 0) return;
+
+    const tableIdent = this.quoteIdent(table);
+    const incomingFks = incomingFksByParent.get(table) ?? [];
+
+    if (incomingFks.length > 0) {
+      const neededCols = Array.from(new Set(incomingFks.flatMap((fk) => fk.parentColumns)));
+      const selectCols = neededCols.map((col) => this.quoteIdent(col)).join(', ');
+      const fetchedRows: Array<Record<string, unknown>> = [];
+
+      for (const chunk of this.chunkArray(uniqueTuples)) {
+        const { clause, params } = this.buildTupleInClause(matchColumns, chunk);
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: find child rows for recursive FK cleanup
+        const rows: Array<Record<string, unknown>> = await manager.query(
+          `SELECT DISTINCT ${selectCols} FROM ${tableIdent} WHERE ${clause}`,
+          params,
+        );
+        fetchedRows.push(...rows);
+      }
+
+      if (fetchedRows.length === 0) {
+        return;
+      }
+
+      const rowKeyCols = neededCols.join(',');
+      const unvisitedRows: Array<Record<string, unknown>> = [];
+      for (const row of fetchedRows) {
+        const keyVals = neededCols.map((col) => row[col]);
+        const rowVisitKey = `${table}|${rowKeyCols}|${JSON.stringify(keyVals)}`;
+        if (visited.has(rowVisitKey)) continue;
+        visited.add(rowVisitKey);
+        unvisitedRows.push(row);
+      }
+
+      if (unvisitedRows.length > 0) {
+        await this.cleanDependentRows(
+          manager,
+          incomingFksByParent,
+          table,
+          unvisitedRows,
+          visited,
+          savepointCounter,
+        );
+      }
+    }
+
+    for (const chunk of this.chunkArray(uniqueTuples)) {
+      const { clause, params } = this.buildTupleInClause(matchColumns, chunk);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: recursive dependent row deletion before hard delete
+      await manager.query(`DELETE FROM ${tableIdent} WHERE ${clause}`, params);
+    }
   }
 
   listParameters() {
