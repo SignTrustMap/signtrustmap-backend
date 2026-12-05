@@ -155,7 +155,8 @@ export class CatalogController {
   @Roles('ADMIN')
   @ApiOperation({
     summary: 'Hard-delete a catalog sign type',
-    description: 'Permanently remove a sign type and its catalog child records (images, AI prompts, OSM mappings, catalog version entries). Fails with 409 Conflict if still referenced by verified signs or unverified candidates.',
+    description:
+      'Permanently remove a sign type and recursively clean up or delete all foreign-key dependent rows across the database.',
   })
   @Delete('catalog/sign-types/:id/hard')
   hardDeleteSignType(@Param('id', ParseIntPipe) id: number) {

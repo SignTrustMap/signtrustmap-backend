@@ -147,14 +147,68 @@ describe('CatalogService', () => {
     expect(signTypes.existsBy).toHaveBeenCalledWith({ id: 42, isDeleted: true });
   });
 
-  it('hard-deletes a sign type, cleans up references and child records, and returns hardDeleted=true', async () => {
+  it('hard-deletes a sign type by recursively cleaning nullable and non-nullable FK dependents', async () => {
     const typeRepository = repository<TrafficSignType>();
     typeRepository.findOne.mockResolvedValue(
       entity<TrafficSignType>({ id: 42, signCode: 'P.102', isDeleted: true }),
     );
     typeRepository.delete.mockResolvedValue({ affected: 1, raw: [] });
-    const managerQuery = jest.fn(async (sql: string) => {
-      if (sql.includes('COUNT(*)::int')) return [{ cnt: 0 }];
+
+    const executedSql: string[] = [];
+    const managerQuery = jest.fn(async (sql: string, params?: unknown[]) => {
+      executedSql.push(sql);
+      if (sql.includes('FROM pg_constraint')) {
+        return [
+          {
+            constraint_name: 'fk_reviews_suggested',
+            child_table: 'candidate_reviews',
+            child_column: 'suggested_sign_type_id',
+            child_not_null: false,
+            parent_table: 'traffic_sign_types',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_images_sign_type',
+            child_table: 'sign_type_images',
+            child_column: 'sign_type_id',
+            child_not_null: true,
+            parent_table: 'traffic_sign_types',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_candidates_predicted',
+            child_table: 'unverified_sign_candidates',
+            child_column: 'predicted_sign_type_id',
+            child_not_null: true,
+            parent_table: 'traffic_sign_types',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_reviews_candidate',
+            child_table: 'candidate_reviews',
+            child_column: 'candidate_id',
+            child_not_null: true,
+            parent_table: 'unverified_sign_candidates',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_flags_review',
+            child_table: 'review_flags',
+            child_column: 'review_id',
+            child_not_null: true,
+            parent_table: 'candidate_reviews',
+            parent_column: 'id',
+          },
+        ];
+      }
+      if (sql.startsWith('SELECT DISTINCT "id" FROM "unverified_sign_candidates"')) {
+        expect(params).toEqual([42]);
+        return [{ id: 'cand-1' }];
+      }
+      if (sql.startsWith('SELECT DISTINCT "id" FROM "candidate_reviews"')) {
+        expect(params).toEqual(['cand-1']);
+        return [{ id: 'rev-1' }];
+      }
       return [];
     });
     const manager = {
@@ -170,32 +224,64 @@ describe('CatalogService', () => {
     expect(res).toEqual({ deleted: true, hardDeleted: true, id: 42, signCode: 'P.102' });
     expect(typeRepository.findOne).toHaveBeenCalledWith({ where: { id: 42 } });
     expect(managerQuery).toHaveBeenCalledWith(
-      expect.stringContaining('DELETE FROM "sign_type_images"'),
+      'UPDATE "candidate_reviews" SET "suggested_sign_type_id" = NULL WHERE "suggested_sign_type_id" IN ($1)',
       [42],
     );
     expect(managerQuery).toHaveBeenCalledWith(
-      expect.stringContaining('DELETE FROM "sign_type_ai_prompts"'),
+      'DELETE FROM "sign_type_images" WHERE "sign_type_id" IN ($1)',
       [42],
     );
     expect(managerQuery).toHaveBeenCalledWith(
-      expect.stringContaining('DELETE FROM "sign_type_osm_mappings"'),
-      [42],
+      'DELETE FROM "review_flags" WHERE "review_id" IN ($1)',
+      ['rev-1'],
     );
     expect(managerQuery).toHaveBeenCalledWith(
-      expect.stringContaining('DELETE FROM "catalog_version_sign_types"'),
+      'DELETE FROM "candidate_reviews" WHERE "candidate_id" IN ($1)',
+      ['cand-1'],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "unverified_sign_candidates" WHERE "predicted_sign_type_id" IN ($1)',
       [42],
     );
+    // Grandchildren must be deleted before children, and children before parent
+    const deleteFlagsIdx = executedSql.findIndex((s) => s.startsWith('DELETE FROM "review_flags"'));
+    const deleteReviewsIdx = executedSql.findIndex((s) =>
+      s.startsWith('DELETE FROM "candidate_reviews"'),
+    );
+    const deleteCandidatesIdx = executedSql.findIndex((s) =>
+      s.startsWith('DELETE FROM "unverified_sign_candidates"'),
+    );
+    expect(deleteFlagsIdx).toBeGreaterThan(-1);
+    expect(deleteFlagsIdx).toBeLessThan(deleteReviewsIdx);
+    expect(deleteReviewsIdx).toBeLessThan(deleteCandidatesIdx);
     expect(typeRepository.delete).toHaveBeenCalledWith(42);
   });
 
-  it('rejects hard-deleting a sign type still referenced by verified signs or candidates', async () => {
+  it('falls back to recursive delete when nulling a nullable FK hits a check constraint', async () => {
     const typeRepository = repository<TrafficSignType>();
     typeRepository.findOne.mockResolvedValue(
-      entity<TrafficSignType>({ id: 42, signCode: 'P.102' }),
+      entity<TrafficSignType>({ id: 42, signCode: 'P.102', isDeleted: true }),
     );
+    typeRepository.delete.mockResolvedValue({ affected: 1, raw: [] });
+
     const managerQuery = jest.fn(async (sql: string) => {
-      if (sql.includes('verified_traffic_signs')) return [{ cnt: 3 }];
-      if (sql.includes('unverified_sign_candidates')) return [{ cnt: 1 }];
+      if (sql.includes('FROM pg_constraint')) {
+        return [
+          {
+            constraint_name: 'fk_reports_sign_type',
+            child_table: 'new_sign_type_reports',
+            child_column: 'merged_into_sign_type_id',
+            child_not_null: false,
+            parent_table: 'traffic_sign_types',
+            parent_column: 'id',
+          },
+        ];
+      }
+      if (sql.startsWith('UPDATE "new_sign_type_reports"')) {
+        const err = new Error('new row violates check constraint') as Error & { code?: string };
+        err.code = '23514';
+        throw err;
+      }
       return [];
     });
     const manager = {
@@ -206,10 +292,15 @@ describe('CatalogService', () => {
       (callback: (transactionManager: EntityManager) => unknown) => callback(manager),
     );
 
-    await expect(service.hardDeleteSignType(42)).rejects.toThrow(
-      'Cannot hard-delete TrafficSignType #42: referenced by 3 verified sign(s) and 1 candidate(s).',
+    const res = await service.hardDeleteSignType(42);
+
+    expect(res).toEqual({ deleted: true, hardDeleted: true, id: 42, signCode: 'P.102' });
+    expect(managerQuery).toHaveBeenCalledWith('ROLLBACK TO SAVEPOINT sp_hard_del_0');
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "new_sign_type_reports" WHERE "merged_into_sign_type_id" IN ($1)',
+      [42],
     );
-    expect(typeRepository.delete).not.toHaveBeenCalled();
+    expect(typeRepository.delete).toHaveBeenCalledWith(42);
   });
 
   it('rejects hard-deleting an unknown or invalid sign type ID', async () => {
