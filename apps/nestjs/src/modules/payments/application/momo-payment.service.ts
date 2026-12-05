@@ -17,10 +17,12 @@ import { TopupPackage } from '../infrastructure/persistence/topup-package.entity
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
 import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { CreateMomoPaymentDto } from '../presentation/dto/create-momo-payment.dto';
 import { MomoIpnDto } from '../presentation/dto/momo-ipn.dto';
 import {
   isCustomTopupPackageName,
+  notifyPaymentSucceeded,
   resolveOrderCreditAmount,
   resolveTopUpPricePerCredit,
   settlePaymentOrderInTransaction,
@@ -53,6 +55,8 @@ export class MomoPaymentService {
     @Optional()
     @InjectRepository(CreditRule)
     private readonly creditRuleRepo?: Repository<CreditRule>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {
     this.config = getMomoConfig();
   }
@@ -369,26 +373,43 @@ export class MomoPaymentService {
     const creditToAdd = resolveOrderCreditAmount(order, pkg, pricePerCredit);
 
     // Transactional settlement
-    return this.dataSource.transaction(async (manager) => {
-      const settled = await settlePaymentOrderInTransaction(manager, {
+    const settled = await this.dataSource.transaction(async (manager) =>
+      settlePaymentOrderInTransaction(manager, {
         orderId: order.id,
         creditAmount: creditToAdd,
         description: `Top-up via MoMo (${order.orderCode}, transId: ${dto.transId})`,
-      });
-      if (settled.alreadySettled) {
-        return {
-          resultCode: 0,
-          message: 'Already settled inside transaction (idempotency guard)',
-        };
-      }
+      }),
+    );
+
+    if (settled.alreadySettled) {
       return {
         resultCode: 0,
-        message: 'Payment settled and wallet credited successfully',
-        orderId: settled.order.orderCode,
-        credited: true,
-        creditAmount: settled.creditAmount,
+        message: 'Already settled inside transaction (idempotency guard)',
       };
-    });
+    }
+
+    if (settled.credited) {
+      await notifyPaymentSucceeded(
+        this.notificationsService,
+        {
+          userId: settled.order.userId,
+          orderId: settled.order.id,
+          orderCode: settled.order.orderCode,
+          gateway: settled.order.gateway || 'MOMO',
+          creditAmount: settled.creditAmount,
+          amountVnd: settled.order.amountVnd,
+        },
+        this.logger,
+      );
+    }
+
+    return {
+      resultCode: 0,
+      message: 'Payment settled and wallet credited successfully',
+      orderId: settled.order.orderCode,
+      credited: true,
+      creditAmount: settled.creditAmount,
+    };
   }
 
   /**

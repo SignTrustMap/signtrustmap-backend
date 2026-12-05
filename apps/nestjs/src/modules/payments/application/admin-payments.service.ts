@@ -19,6 +19,7 @@ import { CreditTransaction } from '../../wallet/infrastructure/persistence/credi
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
 import { User } from '../../auth/infrastructure/persistence/user.entity';
 import { AuditLog } from '../../admin/audit-log.entity';
+import { NotificationsService } from '../../notifications/notifications.service';
 import {
   CreateTopupPackageDto,
   QueryAdminPaymentOrdersDto,
@@ -28,6 +29,7 @@ import {
   UpdateTopupPackageDto,
 } from '../presentation/dto/admin-payments.dto';
 import {
+  notifyPaymentSucceeded,
   resolveOrderCreditAmount,
   resolveTopUpPricePerCredit,
   settlePaymentOrderInTransaction,
@@ -56,6 +58,8 @@ export class AdminPaymentsService implements OnModuleInit {
     @Optional()
     @InjectRepository(CreditRule)
     private readonly creditRuleRepo?: Repository<CreditRule>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -552,6 +556,21 @@ export class AdminPaymentsService implements OnModuleInit {
           description: `Admin settled top-up (${existing.orderCode}): ${reason}`,
         }),
       );
+
+      if (settled.credited) {
+        await notifyPaymentSucceeded(
+          this.notificationsService,
+          {
+            userId: settled.order.userId,
+            orderId: settled.order.id,
+            orderCode: settled.order.orderCode,
+            gateway: settled.order.gateway,
+            creditAmount: settled.creditAmount,
+            amountVnd: settled.order.amountVnd,
+          },
+          this.logger,
+        );
+      }
 
       await this.recordAudit(
         adminId,

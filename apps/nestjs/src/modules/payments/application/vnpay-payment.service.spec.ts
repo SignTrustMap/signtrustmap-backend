@@ -15,6 +15,7 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
   let walletRepo: any;
   let txRepo: any;
   let dataSource: any;
+  let notificationsService: any;
 
   const originalFetch = global.fetch;
 
@@ -93,6 +94,19 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
       }),
     };
 
+    notificationsService = {
+      create: jest.fn(async (userId: string, type: string, title: string, message: string, relatedEntityType: string, relatedEntityId: string) => ({
+        id: 'notif-uuid-1',
+        userId,
+        type,
+        title,
+        message,
+        relatedEntityType,
+        relatedEntityId,
+        isRead: false,
+      })),
+    };
+
     service = new VnpayPaymentService(
       orderRepo,
       callbackRepo,
@@ -100,6 +114,8 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
       walletRepo,
       txRepo,
       dataSource,
+      undefined,
+      notificationsService,
     );
   });
 
@@ -309,6 +325,7 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
       const res = await service.handleIpn(dto);
       expect(res).toEqual({ RspCode: '02', Message: 'Order already confirmed' });
       expect(dataSource.transaction).not.toHaveBeenCalled();
+      expect(notificationsService.create).not.toHaveBeenCalled();
     });
 
     it('marks order FAILED on non-00 response code and returns RspCode 00', async () => {
@@ -330,14 +347,17 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
       expect(res).toEqual({ RspCode: '00', Message: 'Confirm Success' });
       expect(order.status).toBe(PaymentStatus.FAILED);
       expect(orderRepo.save).toHaveBeenCalledWith(order);
+      expect(notificationsService.create).not.toHaveBeenCalled();
     });
 
-    it('settles order and credits wallet on valid 00 IPN', async () => {
+    it('settles order, credits wallet, and creates PAYMENT_SUCCESS notification on valid 00 IPN', async () => {
       orderRepo.findOne.mockResolvedValue({
         id: 'order-uuid-1',
         orderCode: 'STM-VNPAY-100',
+        userId: 'user-1',
         packageId: 1,
         amountVnd: '50000',
+        gateway: 'VNPAY',
         status: PaymentStatus.PENDING,
       });
       packageRepo.findOne.mockResolvedValue({
@@ -357,6 +377,14 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
       const res = await service.handleIpn(dto);
       expect(res).toEqual({ RspCode: '00', Message: 'Confirm Success' });
       expect(dataSource.transaction).toHaveBeenCalled();
+      expect(notificationsService.create).toHaveBeenCalledWith(
+        'user-1',
+        'PAYMENT_SUCCESS',
+        'Nạp credits thành công',
+        expect.stringContaining('+50 credits'),
+        'payment_order',
+        'order-uuid-1',
+      );
     });
   });
 
@@ -406,10 +434,73 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
         creditAmount: 50,
         transactionNo: '14422674',
         bankCode: 'NCB',
+        notification: expect.objectContaining({
+          id: 'notif-uuid-1',
+          userId: 'user-1',
+          type: 'PAYMENT_SUCCESS',
+          relatedEntityType: 'payment_order',
+          relatedEntityId: 'order-uuid-1',
+        }),
       });
+      expect(notificationsService.create).toHaveBeenCalledTimes(1);
     });
 
-    it('marks order FAILED on cancelled return callback', async () => {
+    it('still succeeds on handleReturn if notification creation throws', async () => {
+      notificationsService.create.mockRejectedValueOnce(new Error('DB error'));
+      orderRepo.findOne.mockResolvedValue({
+        id: 'order-uuid-1',
+        orderCode: 'STM-VNPAY-100',
+        userId: 'user-1',
+        packageId: 1,
+        amountVnd: '50000',
+        gateway: 'VNPAY',
+        status: PaymentStatus.PENDING,
+      });
+      packageRepo.findOne.mockResolvedValue({
+        id: 1,
+        packageName: 'Starter Pack',
+        creditAmount: 50,
+      });
+
+      const dto = signCallback({
+        vnp_TxnRef: 'STM-VNPAY-100',
+        vnp_Amount: '5000000',
+        vnp_ResponseCode: '00',
+        vnp_TransactionStatus: '00',
+      });
+
+      const res = await service.handleReturn(dto);
+      expect(res.success).toBe(true);
+      expect(res.credited).toBe(true);
+      expect(res.notification).toBeNull();
+    });
+
+    it('does not create duplicate notification when handleReturn is called for already settled order', async () => {
+      orderRepo.findOne.mockResolvedValue({
+        id: 'order-uuid-1',
+        orderCode: 'STM-VNPAY-100',
+        userId: 'user-1',
+        packageId: 1,
+        amountVnd: '50000',
+        gateway: 'VNPAY',
+        status: PaymentStatus.SUCCESS,
+      });
+
+      const dto = signCallback({
+        vnp_TxnRef: 'STM-VNPAY-100',
+        vnp_Amount: '5000000',
+        vnp_ResponseCode: '00',
+        vnp_TransactionStatus: '00',
+      });
+
+      const res = await service.handleReturn(dto);
+      expect(res.success).toBe(true);
+      expect(res.credited).toBe(false);
+      expect(res.notification).toBeNull();
+      expect(notificationsService.create).not.toHaveBeenCalled();
+    });
+
+    it('marks order FAILED on cancelled return callback without creating notification', async () => {
       const order = {
         id: 'order-uuid-1',
         orderCode: 'STM-VNPAY-100',
@@ -429,7 +520,9 @@ describe('VnpayPaymentService (VNPay 2.1.0 Gateway Integration)', () => {
       const res = await service.handleReturn(dto);
       expect(res.success).toBe(false);
       expect(res.status).toBe(PaymentStatus.FAILED);
+      expect(res.notification).toBeNull();
       expect(orderRepo.save).toHaveBeenCalledWith(order);
+      expect(notificationsService.create).not.toHaveBeenCalled();
     });
   });
 

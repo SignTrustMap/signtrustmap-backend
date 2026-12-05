@@ -14,9 +14,11 @@ import { User } from '../auth/infrastructure/persistence/user.entity';
 import { CreditTransaction } from '../wallet/infrastructure/persistence/credit-transaction.entity';
 import { Wallet } from '../wallet/infrastructure/persistence/wallet.entity';
 import { CreditRule } from '../rewards/infrastructure/persistence/credit-rule.entity';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [
+    NotificationsModule,
     TypeOrmModule.forFeature([
       PaymentOrder,
       PaymentCallback,

@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import {
   PaymentOrder,
@@ -11,6 +11,8 @@ import {
   TransactionType,
 } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
+import { Notification } from '../../notifications/notification.entity';
+import { NotificationsService } from '../../notifications/notifications.service';
 
 export const CUSTOM_PACKAGE_NAME_REGEX = /^Custom\s+\d+\s+credits$/i;
 export const DEFAULT_TOPUP_PRICE_PER_CREDIT = 1000;
@@ -163,4 +165,51 @@ export async function settlePaymentOrderInTransaction(
     creditAmount: input.creditAmount,
     transaction: savedTx,
   };
+}
+
+export const PAYMENT_SUCCESS_NOTIFICATION_TYPE = 'PAYMENT_SUCCESS';
+
+export interface PaymentSuccessNotificationInput {
+  userId: string;
+  orderId: string;
+  orderCode: string;
+  gateway: string;
+  creditAmount: number;
+  amountVnd: number | string;
+}
+
+/**
+ * Dispatches an in-app notification after a payment order is newly settled.
+ * Never throws so notification errors cannot fail or roll back a settled payment.
+ */
+export async function notifyPaymentSucceeded(
+  notificationsService: Pick<NotificationsService, 'create'> | undefined | null,
+  input: PaymentSuccessNotificationInput,
+  logger?: Logger,
+): Promise<Notification | null> {
+  if (!notificationsService || typeof notificationsService.create !== 'function') {
+    return null;
+  }
+
+  const amountNum = Number(input.amountVnd);
+  const amountText = Number.isFinite(amountNum)
+    ? `${amountNum.toLocaleString('vi-VN')} VND`
+    : `${input.amountVnd} VND`;
+  const gatewayLabel = (input.gateway || 'PAYMENT').toUpperCase();
+
+  try {
+    return await notificationsService.create(
+      input.userId,
+      PAYMENT_SUCCESS_NOTIFICATION_TYPE,
+      'Nạp credits thành công',
+      `Đơn hàng ${input.orderCode} (${gatewayLabel}) đã thanh toán thành công ${amountText}. Bạn đã nhận được +${input.creditAmount} credits vào ví.`,
+      'payment_order',
+      input.orderId,
+    );
+  } catch (err: any) {
+    logger?.warn(
+      `Failed to create payment success notification for order ${input.orderCode}: ${err?.message ?? err}`,
+    );
+    return null;
+  }
 }

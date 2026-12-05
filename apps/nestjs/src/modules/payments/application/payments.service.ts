@@ -15,11 +15,13 @@ import { TopupPackage } from '../infrastructure/persistence/topup-package.entity
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
 import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PaymentWebhookDto } from '../presentation/dto/payment-webhook.dto';
 import { QueryMyPaymentOrdersDto } from '../presentation/dto/admin-payments.dto';
 import {
   isCustomOrderCode,
   isCustomTopupPackageName,
+  notifyPaymentSucceeded,
   resolveOrderCreditAmount,
   resolveTopUpPricePerCredit,
   settlePaymentOrderInTransaction,
@@ -39,6 +41,8 @@ export class PaymentsService {
     @Optional()
     @InjectRepository(CreditRule)
     private readonly creditRuleRepo?: Repository<CreditRule>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {}
 
   /**
@@ -239,38 +243,55 @@ export class PaymentsService {
     }
 
     // Atomic: set order SUCCESS, credit wallet, insert credit transaction
-    return this.dataSource.transaction(async (manager) => {
-      const settled = await settlePaymentOrderInTransaction(manager, {
+    const settled = await this.dataSource.transaction(async (manager) =>
+      settlePaymentOrderInTransaction(manager, {
         orderId: order.id,
         creditAmount: creditToAdd,
         description: `Top-up ${descriptionLabel} via ${order.gateway} (${order.orderCode})`,
-      });
-      if (settled.alreadySettled) {
-        return {
-          callbackId: savedCb.id,
-          orderId: settled.order.id,
-          orderCode: settled.order.orderCode,
-          status: PaymentStatus.SUCCESS,
-          credited: false,
-          message: 'Already settled inside transaction — no double credit',
-        };
-      }
+      }),
+    );
+
+    if (settled.alreadySettled) {
       return {
         callbackId: savedCb.id,
         orderId: settled.order.id,
         orderCode: settled.order.orderCode,
         status: PaymentStatus.SUCCESS,
-        credited: true,
-        creditAmount: settled.creditAmount,
-        walletBalance: settled.walletBalance,
-        transaction: settled.transaction
-          ? {
-              id: settled.transaction.id,
-              amount: settled.transaction.amount,
-              type: settled.transaction.transactionType,
-            }
-          : null,
+        credited: false,
+        message: 'Already settled inside transaction — no double credit',
       };
-    });
+    }
+
+    if (settled.credited) {
+      await notifyPaymentSucceeded(
+        this.notificationsService,
+        {
+          userId: settled.order.userId,
+          orderId: settled.order.id,
+          orderCode: settled.order.orderCode,
+          gateway: settled.order.gateway,
+          creditAmount: settled.creditAmount,
+          amountVnd: settled.order.amountVnd,
+        },
+        this.logger,
+      );
+    }
+
+    return {
+      callbackId: savedCb.id,
+      orderId: settled.order.id,
+      orderCode: settled.order.orderCode,
+      status: PaymentStatus.SUCCESS,
+      credited: true,
+      creditAmount: settled.creditAmount,
+      walletBalance: settled.walletBalance,
+      transaction: settled.transaction
+        ? {
+            id: settled.transaction.id,
+            amount: settled.transaction.amount,
+            type: settled.transaction.transactionType,
+          }
+        : null,
+    };
   }
 }

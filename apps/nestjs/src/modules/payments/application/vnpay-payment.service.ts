@@ -20,10 +20,13 @@ import { TopupPackage } from '../infrastructure/persistence/topup-package.entity
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
 import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { Notification } from '../../notifications/notification.entity';
 import { CreateVnpayPaymentDto } from '../presentation/dto/create-vnpay-payment.dto';
 import { VnpayCallbackQueryDto } from '../presentation/dto/vnpay-callback.dto';
 import {
   isCustomTopupPackageName,
+  notifyPaymentSucceeded,
   resolveOrderCreditAmount,
   resolveTopUpPricePerCredit,
   settlePaymentOrderInTransaction,
@@ -66,6 +69,8 @@ export class VnpayPaymentService {
     @Optional()
     @InjectRepository(CreditRule)
     private readonly creditRuleRepo?: Repository<CreditRule>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {
     this.config = getVnpayConfig();
   }
@@ -390,17 +395,34 @@ export class VnpayPaymentService {
     );
     const creditToAdd = resolveOrderCreditAmount(order, pkg, pricePerCredit);
 
-    return this.dataSource.transaction(async (manager) => {
-      const settled = await settlePaymentOrderInTransaction(manager, {
+    const settled = await this.dataSource.transaction(async (manager) =>
+      settlePaymentOrderInTransaction(manager, {
         orderId: order.id,
         creditAmount: creditToAdd,
         description: `Top-up via VNPay (${order.orderCode}, transNo: ${params.vnp_TransactionNo ?? 'N/A'})`,
-      });
-      if (settled.alreadySettled) {
-        return { RspCode: '02', Message: 'Order already confirmed' };
-      }
-      return { RspCode: '00', Message: 'Confirm Success' };
-    });
+      }),
+    );
+
+    if (settled.alreadySettled) {
+      return { RspCode: '02', Message: 'Order already confirmed' };
+    }
+
+    if (settled.credited) {
+      await notifyPaymentSucceeded(
+        this.notificationsService,
+        {
+          userId: settled.order.userId,
+          orderId: settled.order.id,
+          orderCode: settled.order.orderCode,
+          gateway: settled.order.gateway || 'VNPAY',
+          creditAmount: settled.creditAmount,
+          amountVnd: settled.order.amountVnd,
+        },
+        this.logger,
+      );
+    }
+
+    return { RspCode: '00', Message: 'Confirm Success' };
   }
 
   /**
@@ -433,6 +455,7 @@ export class VnpayPaymentService {
 
     let credited = false;
     let creditAmount = 0;
+    let notification: Notification | null = null;
 
     if (isSuccess) {
       if (order.status !== PaymentStatus.SUCCESS) {
@@ -454,6 +477,21 @@ export class VnpayPaymentService {
         credited = result.credited;
         creditAmount = result.creditAmount;
         order.status = PaymentStatus.SUCCESS;
+
+        if (result.credited) {
+          notification = await notifyPaymentSucceeded(
+            this.notificationsService,
+            {
+              userId: result.order.userId,
+              orderId: result.order.id,
+              orderCode: result.order.orderCode,
+              gateway: result.order.gateway || 'VNPAY',
+              creditAmount: result.creditAmount,
+              amountVnd: result.order.amountVnd,
+            },
+            this.logger,
+          );
+        }
       }
     } else if (order.status === PaymentStatus.PENDING) {
       order.status = PaymentStatus.FAILED;
@@ -470,6 +508,7 @@ export class VnpayPaymentService {
       creditAmount,
       transactionNo: params.vnp_TransactionNo ?? null,
       bankCode: params.vnp_BankCode ?? null,
+      notification,
       message: isSuccess
         ? 'VNPay payment verified successfully'
         : `VNPay payment failed or cancelled (code ${params.vnp_ResponseCode})`,
