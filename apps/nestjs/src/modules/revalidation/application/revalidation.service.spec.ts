@@ -288,6 +288,43 @@ describe('RevalidationService', () => {
       );
     });
 
+    it('accepts STILL_ACTIVE (no change) evidence without mediaUrl or uploaded file', async () => {
+      const { service, query } = proximityHarness(15);
+      const result = await service.submitEvidence('task-id', 'surveyor-id', {
+        latitude: 21.02851,
+        longitude: 105.83419,
+        evidenceType: 'STILL_ACTIVE',
+      });
+      expect(result.evidenceType).toBe('STILL_ACTIVE');
+      expect(result.mediaUrl).toBeNull();
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO revalidation_evidences'),
+        expect.arrayContaining(['task-id', 'surveyor-id', null, 'STILL_ACTIVE']),
+      );
+    });
+
+    it('rejects REMOVED evidence without mediaUrl or uploaded file', async () => {
+      const { service } = proximityHarness(15);
+      await expect(
+        service.submitEvidence('task-id', 'surveyor-id', {
+          latitude: 21.02851,
+          longitude: 105.83419,
+          evidenceType: 'REMOVED',
+        }),
+      ).rejects.toThrow('Provide mediaUrl or upload a file');
+    });
+
+    it('rejects CHANGED evidence without mediaUrl or uploaded file', async () => {
+      const { service } = proximityHarness(15);
+      await expect(
+        service.submitEvidence('task-id', 'surveyor-id', {
+          latitude: 21.02851,
+          longitude: 105.83419,
+          evidenceType: 'CHANGED',
+        }),
+      ).rejects.toThrow('Provide mediaUrl or upload a file');
+    });
+
     it('rejects evidence farther than the max proximity', async () => {
       const { service } = proximityHarness(142);
       await expect(service.submitEvidence('task-id', 'surveyor-id', { latitude: 21.02851, longitude: 105.83419 }))
