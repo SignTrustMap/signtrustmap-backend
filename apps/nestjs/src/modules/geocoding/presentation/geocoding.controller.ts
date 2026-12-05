@@ -1,7 +1,7 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../../common/decorators/public.decorator';
-import { GeocodingSearchQueryDto } from './dto/geocoding.dto';
+import { GeocodingReverseQueryDto, GeocodingSearchQueryDto } from './dto/geocoding.dto';
 import { GeocodingService } from '../application/geocoding.service';
 
 @ApiTags('Geocoding')
@@ -10,7 +10,10 @@ import { GeocodingService } from '../application/geocoding.service';
 export class GeocodingController {
   constructor(private readonly geocoding: GeocodingService) {}
 
-  @ApiOperation({ summary: 'Search places and addresses', description: 'Geocode search queries with viewport bounding-box and country filtering via OpenStreetMap Nominatim' })
+  @ApiOperation({
+    summary: 'Search places and addresses',
+    description: 'Geocode search queries with viewport bounding-box and country filtering',
+  })
   @Get('search')
   search(@Query() query: GeocodingSearchQueryDto) {
     return this.geocoding.search({
@@ -22,5 +25,15 @@ export class GeocodingController {
       maxLatitude: query.maxLat,
       maxLongitude: query.maxLon,
     });
+  }
+
+  @ApiOperation({
+    summary: 'Reverse geocode coordinates',
+    description: 'Resolve latitude and longitude to the nearest place and address',
+  })
+  @Public()
+  @Get('reverse')
+  reverse(@Query() query: GeocodingReverseQueryDto) {
+    return this.geocoding.reverse(query.lat, query.lon);
   }
 }

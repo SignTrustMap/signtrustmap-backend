@@ -77,7 +77,7 @@ export class OsrmRoutingClient {
       OsrmRoutingClient.MOTORCYCLE_DURATION_FACTOR;
     this.valhallaEnabled = config.get<boolean>('routing.valhalla.enabled') === true;
     this.valhallaBaseUrl = (
-      config.get<string>('routing.valhalla.baseUrl') ?? 'https://valhalla1.openstreetmap.de'
+      config.get<string>('routing.valhalla.baseUrl') ?? 'http://valhalla:8002'
     ).trim();
     this.valhallaTimeoutMs = config.get<number>('routing.valhalla.timeoutMs') ?? 6_000;
   }

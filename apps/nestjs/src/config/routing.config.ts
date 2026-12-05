@@ -20,7 +20,7 @@ export default registerAs('routing', () => ({
   },
   valhalla: {
     enabled: process.env.ROUTING_VALHALLA_ENABLED !== 'false',
-    baseUrl: process.env.ROUTING_VALHALLA_BASE_URL || 'https://valhalla1.openstreetmap.de',
+    baseUrl: process.env.ROUTING_VALHALLA_BASE_URL || 'http://valhalla:8002',
     timeoutMs: durationMilliseconds(process.env.ROUTING_VALHALLA_TIMEOUT, 6_000),
   },
   routeSigns: {
