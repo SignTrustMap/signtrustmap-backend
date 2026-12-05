@@ -38,6 +38,8 @@ import {
   TaskReviewItemDto,
   TaskTimelineEventDto,
   USER_LIST_SORT_FIELDS,
+  NEEDS_REVALIDATION_SORT_FIELDS,
+  ADMIN_BOUNTY_BOARD_SORT_FIELDS,
 } from './dto/admin.dto';
 
 @Injectable()
@@ -3354,6 +3356,917 @@ export class AdminService {
       page,
       pageSize,
       totalPages: Math.ceil(total / pageSize),
+    };
+  }
+
+  async listSignsNeedingRevalidation(q: {
+    status?: string;
+    taskStatus?: string;
+    categoryId?: number;
+    signTypeId?: number;
+    maxFreshness?: number;
+    hasActiveTask?: boolean;
+    search?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    page?: number;
+    pageSize?: number;
+  } = {}) {
+    const page = Math.max(1, q.page ?? 1);
+    const pageSize = Math.min(Math.max(1, q.pageSize ?? 20), 100);
+    const offset = (page - 1) * pageSize;
+
+    const sortBy = NEEDS_REVALIDATION_SORT_FIELDS.find((f) => f === (q.sortBy ?? 'freshnessScore'));
+    if (!sortBy) {
+      throw new BadRequestException(`sortBy must be one of: ${NEEDS_REVALIDATION_SORT_FIELDS.join(', ')}`);
+    }
+    const defaultOrder = sortBy === 'freshnessScore' || sortBy === 'lastVerifiedAt' ? 'ASC' : 'DESC';
+    const sortOrder = typeof q.sortOrder === 'string' ? q.sortOrder.toUpperCase() : defaultOrder;
+    if (sortOrder !== 'ASC' && sortOrder !== 'DESC') {
+      throw new BadRequestException('sortOrder must be asc or desc');
+    }
+
+    const whereParts: string[] = [
+      `v.is_deleted = FALSE`,
+      `v.status NOT IN ('DECOMMISSIONED', 'RETIRED')`,
+    ];
+    const params: any[] = [];
+    const addParam = (val: any) => {
+      params.push(val);
+      return `$${params.length}`;
+    };
+
+    if (q.maxFreshness !== undefined) {
+      const p = addParam(q.maxFreshness);
+      whereParts.push(
+        `(v.status IN ('STALE', 'REVALIDATION_REQUIRED', 'INACTIVE') OR v.freshness_score <= ${p} OR rt.status IN ('OPEN', 'EVALUATING'))`,
+      );
+    } else {
+      whereParts.push(
+        `(v.status IN ('STALE', 'REVALIDATION_REQUIRED', 'INACTIVE') OR v.freshness_score <= 0 OR rt.status IN ('OPEN', 'EVALUATING'))`,
+      );
+    }
+
+    if (q.status?.trim()) {
+      const p = addParam(q.status.trim().toUpperCase());
+      whereParts.push(`UPPER(v.status) = ${p}`);
+    }
+    if (q.taskStatus?.trim()) {
+      const ts = q.taskStatus.trim().toUpperCase();
+      if (ts === 'NONE') {
+        whereParts.push(`rt.id IS NULL`);
+      } else {
+        const p = addParam(ts);
+        whereParts.push(`UPPER(rt.status::text) = ${p}`);
+      }
+    }
+    if (q.categoryId !== undefined) {
+      const p = addParam(q.categoryId);
+      whereParts.push(`tst.category_id = ${p}`);
+    }
+    if (q.signTypeId !== undefined) {
+      const p = addParam(q.signTypeId);
+      whereParts.push(`v.sign_type_id = ${p}`);
+    }
+    if (q.hasActiveTask === true) {
+      whereParts.push(`rt.status IN ('OPEN', 'EVALUATING')`);
+    } else if (q.hasActiveTask === false) {
+      whereParts.push(`(rt.id IS NULL OR rt.status NOT IN ('OPEN', 'EVALUATING'))`);
+    }
+    if (q.search?.trim()) {
+      const p = addParam(`%${q.search.trim()}%`);
+      whereParts.push(
+        `(v.id::text ILIKE ${p} OR tst.sign_code ILIKE ${p} OR tst.name_vi ILIKE ${p} OR tst.name_en ILIKE ${p} OR v.road_name ILIKE ${p} OR v.display_address ILIKE ${p})`,
+      );
+    }
+
+    const fromClause = `
+      FROM verified_traffic_signs v
+      LEFT JOIN traffic_sign_types tst ON tst.id = v.sign_type_id
+      LEFT JOIN sign_categories sc ON sc.id = tst.category_id
+      LEFT JOIN route_classifications rc ON rc.id = v.route_classification_id
+      LEFT JOIN LATERAL (
+        SELECT img.image_url
+        FROM sign_type_images img
+        WHERE img.sign_type_id = tst.id AND img.image_type = 'REPRESENTATIVE'
+        ORDER BY img.is_primary DESC, img.id ASC
+        LIMIT 1
+      ) rep_img ON true
+      LEFT JOIN LATERAL (
+        SELECT t.*
+        FROM revalidation_tasks t
+        WHERE t.verified_sign_id = v.id
+        ORDER BY (CASE WHEN t.status IN ('OPEN', 'EVALUATING') THEN 0 ELSE 1 END) ASC, t.created_at DESC
+        LIMIT 1
+      ) rt ON true
+    `;
+
+    const whereSql = `WHERE ${whereParts.join(' AND ')}`;
+    const sortColumnMap: Record<typeof NEEDS_REVALIDATION_SORT_FIELDS[number], string> = {
+      freshnessScore: 'v.freshness_score',
+      lastVerifiedAt: 'v.last_verified_at',
+      updatedAt: 'v.updated_at',
+      createdAt: 'v.created_at',
+      urgency: 'COALESCE(rt.urgency, 0)',
+    };
+    const orderBySql = `ORDER BY ${sortColumnMap[sortBy]} ${sortOrder} NULLS LAST, v.updated_at DESC, v.id DESC`;
+
+    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: admin stale sign revalidation report
+    const summaryRows: any[] = await this.dataSource
+      .query(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE UPPER(v.status) = 'STALE')::int AS stale_count,
+           COUNT(*) FILTER (WHERE UPPER(v.status) = 'INACTIVE')::int AS inactive_count,
+           COUNT(*) FILTER (WHERE UPPER(v.status) = 'REVALIDATION_REQUIRED')::int AS revalidation_required_count,
+           COUNT(*) FILTER (WHERE rt.status IN ('OPEN', 'EVALUATING'))::int AS with_active_task_count,
+           COUNT(*) FILTER (WHERE rt.id IS NULL OR rt.status NOT IN ('OPEN', 'EVALUATING'))::int AS without_active_task_count
+         ${fromClause}
+         ${whereSql}`,
+        params,
+      )
+      .catch(() => [{}]);
+
+    const sRow = summaryRows[0] ?? {};
+    const total = Number(sRow.total ?? 0);
+
+    const limitParam = `$${params.length + 1}`;
+    const offsetParam = `$${params.length + 2}`;
+
+    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: admin stale sign revalidation list
+    const rows: any[] = await this.dataSource
+      .query(
+        `SELECT
+           v.id,
+           v.origin_candidate_id,
+           v.sign_type_id,
+           v.status,
+           v.freshness_score,
+           v.confirmation_count,
+           v.last_verified_at,
+           EXTRACT(EPOCH FROM (NOW() - v.last_verified_at)) / 86400.0 AS days_since_last_verified,
+           v.effective_lifetime_days,
+           v.lifetime_multiplier,
+           v.degraded_consensus_ratio,
+           v.sign_crop_url,
+           v.traffic_direction,
+           v.cardinal_direction,
+           v.commune_code,
+           v.road_name,
+           v.display_address,
+           ST_Y(v.location::geometry) AS latitude,
+           ST_X(v.location::geometry) AS longitude,
+           v.created_at,
+           v.updated_at,
+           tst.sign_code,
+           tst.slug AS sign_slug,
+           tst.name_vi AS sign_name_vi,
+           tst.name_en AS sign_name_en,
+           rep_img.image_url AS representative_image_url,
+           sc.id AS category_id,
+           sc.code AS category_code,
+           sc.name_vi AS category_name_vi,
+           sc.name_en AS category_name_en,
+           rc.id AS route_classification_id,
+           rc.name AS route_classification_name,
+           rc.road_type AS route_road_type,
+           rc.default_lifetime_days AS route_default_lifetime_days,
+           rc.revalidation_threshold_days AS route_revalidation_threshold_days,
+           rt.id AS task_id,
+           rt.status AS task_status,
+           rt.priority AS task_priority,
+           rt.urgency AS task_urgency,
+           rt.reward_credits AS task_reward_credits,
+           rt.votes_count AS task_votes_count,
+           rt.is_promoted AS task_is_promoted,
+           rt.promoted_at AS task_promoted_at,
+           rt.created_at AS task_created_at,
+           rt.expired_at AS task_expired_at
+         ${fromClause}
+         ${whereSql}
+         ${orderBySql}
+         LIMIT ${limitParam} OFFSET ${offsetParam}`,
+        [...params, pageSize, offset],
+      )
+      .catch(() => []);
+
+    const taskIds = Array.from(new Set(rows.map((r) => r.task_id).filter(Boolean)));
+    const evidencesByTask = new Map<string, any[]>();
+    const decisionCountByTask = new Map<string, number>();
+    const activeClaimsByTask = new Map<string, any[]>();
+
+    if (taskIds.length > 0) {
+      const [evRows, decRows, claimRows] = await Promise.all([
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich revalidation evidences
+        this.dataSource
+          .query(
+            `SELECT ev.id, ev.task_id, ev.user_id, ev.media_url, ev.evidence_type, ev.submitted_at,
+                    u.full_name AS submitter_name, u.email AS submitter_email
+             FROM revalidation_evidences ev
+             LEFT JOIN users u ON u.id = ev.user_id
+             WHERE ev.task_id = ANY($1::uuid[])
+             ORDER BY ev.submitted_at DESC`,
+            [taskIds],
+          )
+          .catch(() => []),
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich revalidation decision counts
+        this.dataSource
+          .query(
+            `SELECT ev.task_id, COUNT(rd.id)::int AS decision_count
+             FROM revalidation_evidences ev
+             JOIN revalidation_decisions rd ON rd.evidence_id = ev.id
+             WHERE ev.task_id = ANY($1::uuid[])
+             GROUP BY ev.task_id`,
+            [taskIds],
+          )
+          .catch(() => []),
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich active quest claims
+        this.dataSource
+          .query(
+            `SELECT rqc.id, rqc.target_id, rqc.reviewer_id, rqc.status, rqc.claimed_at, rqc.expires_at,
+                    rqc.base_reward_credits, rqc.escalated_bonus_credits,
+                    u.full_name AS reviewer_name, u.email AS reviewer_email
+             FROM reviewer_quest_claims rqc
+             LEFT JOIN users u ON u.id = rqc.reviewer_id
+             WHERE rqc.target_type = 'REVALIDATION_TASK'
+               AND rqc.target_id = ANY($1::uuid[])
+               AND rqc.status = 'CLAIMED'
+               AND rqc.expires_at > NOW()
+             ORDER BY rqc.claimed_at ASC`,
+            [taskIds],
+          )
+          .catch(() => []),
+      ]);
+
+      for (const ev of evRows) {
+        const list = evidencesByTask.get(ev.task_id) ?? [];
+        list.push({
+          id: ev.id,
+          evidenceType: ev.evidence_type,
+          mediaUrl: ev.media_url ?? null,
+          submittedAt: ev.submitted_at,
+          submitter: ev.user_id
+            ? { id: ev.user_id, fullName: ev.submitter_name ?? null, email: ev.submitter_email ?? null }
+            : null,
+        });
+        evidencesByTask.set(ev.task_id, list);
+      }
+
+      for (const dec of decRows) {
+        decisionCountByTask.set(dec.task_id, Number(dec.decision_count ?? 0));
+      }
+
+      const nowMs = Date.now();
+      for (const cl of claimRows) {
+        const list = activeClaimsByTask.get(cl.target_id) ?? [];
+        const expiresMs = cl.expires_at ? new Date(cl.expires_at).getTime() : 0;
+        list.push({
+          claimId: cl.id,
+          reviewerId: cl.reviewer_id,
+          reviewerName: cl.reviewer_name ?? null,
+          reviewerEmail: cl.reviewer_email ?? null,
+          status: cl.status,
+          claimedAt: cl.claimed_at,
+          expiresAt: cl.expires_at,
+          remainingSeconds: expiresMs > nowMs ? Math.floor((expiresMs - nowMs) / 1000) : 0,
+          baseRewardCredits: Number(cl.base_reward_credits ?? 0),
+          escalatedBonusCredits: Number(cl.escalated_bonus_credits ?? 0),
+        });
+        activeClaimsByTask.set(cl.target_id, list);
+      }
+    }
+
+    const items = rows.map((r) => {
+      const evidences = r.task_id ? evidencesByTask.get(r.task_id) ?? [] : [];
+      const activeClaims = r.task_id ? activeClaimsByTask.get(r.task_id) ?? [] : [];
+      const trafficDirection = r.traffic_direction != null ? Number(r.traffic_direction) : null;
+      const cardinalDirection =
+        normalizeCardinalDirection(r.cardinal_direction) ??
+        (trafficDirection != null ? bearingToCardinalDirection(trafficDirection) : null);
+
+      return {
+        id: r.id,
+        originCandidateId: r.origin_candidate_id ?? null,
+        status: r.status,
+        freshnessScore: r.freshness_score != null ? Number(r.freshness_score) : 0,
+        confirmationCount: Number(r.confirmation_count ?? 0),
+        lastVerifiedAt: r.last_verified_at,
+        daysSinceLastVerified:
+          r.days_since_last_verified != null ? Math.max(0, Math.round(Number(r.days_since_last_verified) * 10) / 10) : null,
+        effectiveLifetimeDays: r.effective_lifetime_days != null ? Number(r.effective_lifetime_days) : null,
+        lifetimeMultiplier: r.lifetime_multiplier != null ? Number(r.lifetime_multiplier) : 1.0,
+        degradedConsensusRatio: r.degraded_consensus_ratio != null ? Number(r.degraded_consensus_ratio) : null,
+        signCropUrl: r.sign_crop_url ?? null,
+        trafficDirection,
+        cardinalDirection,
+        latitude: r.latitude != null ? Number(r.latitude) : null,
+        longitude: r.longitude != null ? Number(r.longitude) : null,
+        communeCode: r.commune_code ?? null,
+        roadName: r.road_name ?? null,
+        displayAddress: r.display_address ?? null,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        signType: r.sign_type_id
+          ? {
+              id: Number(r.sign_type_id),
+              signCode: r.sign_code ?? null,
+              slug: r.sign_slug ?? null,
+              nameVi: r.sign_name_vi ?? null,
+              nameEn: r.sign_name_en ?? null,
+              representativeImageUrl: r.representative_image_url ?? null,
+              categoryId: r.category_id != null ? Number(r.category_id) : null,
+              categoryCode: r.category_code ?? null,
+              categoryNameVi: r.category_name_vi ?? null,
+              categoryNameEn: r.category_name_en ?? null,
+            }
+          : null,
+        routeClassification: r.route_classification_id
+          ? {
+              id: Number(r.route_classification_id),
+              name: r.route_classification_name ?? null,
+              roadType: r.route_road_type ?? null,
+              defaultLifetimeDays: r.route_default_lifetime_days != null ? Number(r.route_default_lifetime_days) : null,
+              revalidationThresholdDays:
+                r.route_revalidation_threshold_days != null ? Number(r.route_revalidation_threshold_days) : null,
+            }
+          : null,
+        revalidationTask: r.task_id
+          ? {
+              id: r.task_id,
+              status: r.task_status,
+              priority: r.task_priority,
+              urgency: r.task_urgency != null ? Number(r.task_urgency) : 0,
+              rewardCredits: Number(r.task_reward_credits ?? 0),
+              votesCount: Number(r.task_votes_count ?? 0),
+              isPromoted: Boolean(r.task_is_promoted),
+              promotedAt: r.task_promoted_at ?? null,
+              createdAt: r.task_created_at,
+              expiredAt: r.task_expired_at ?? null,
+              evidenceCount: evidences.length,
+              decisionCount: decisionCountByTask.get(r.task_id) ?? 0,
+              activeClaimsCount: activeClaims.length,
+              evidences,
+              activeClaims,
+            }
+          : null,
+      };
+    });
+
+    return {
+      items,
+      total,
+      page,
+      pageSize,
+      totalPages: Math.ceil(total / pageSize),
+      summary: {
+        totalNeedsRevalidation: total,
+        staleCount: Number(sRow.stale_count ?? 0),
+        inactiveCount: Number(sRow.inactive_count ?? 0),
+        revalidationRequiredCount: Number(sRow.revalidation_required_count ?? 0),
+        withActiveTaskCount: Number(sRow.with_active_task_count ?? 0),
+        withoutActiveTaskCount: Number(sRow.without_active_task_count ?? 0),
+      },
+    };
+  }
+
+  async listBountyBoard(q: {
+    targetType?: string;
+    status?: string;
+    isPromoted?: boolean;
+    hasActiveClaims?: boolean;
+    search?: string;
+    sortBy?: string;
+    sortOrder?: string;
+    page?: number;
+    pageSize?: number;
+  } = {}) {
+    const page = Math.max(1, q.page ?? 1);
+    const pageSize = Math.min(Math.max(1, q.pageSize ?? 20), 100);
+    const offset = (page - 1) * pageSize;
+
+    const targetType = q.targetType?.trim().toUpperCase();
+    if (targetType && targetType !== 'CANDIDATE_VALIDATION' && targetType !== 'REVALIDATION_TASK') {
+      throw new BadRequestException('targetType must be CANDIDATE_VALIDATION or REVALIDATION_TASK');
+    }
+
+    const sortBy = ADMIN_BOUNTY_BOARD_SORT_FIELDS.find((f) => f === (q.sortBy ?? 'createdAt'));
+    if (!sortBy) {
+      throw new BadRequestException(`sortBy must be one of: ${ADMIN_BOUNTY_BOARD_SORT_FIELDS.join(', ')}`);
+    }
+    const sortOrder = typeof q.sortOrder === 'string' ? q.sortOrder.toUpperCase() : 'DESC';
+    if (sortOrder !== 'ASC' && sortOrder !== 'DESC') {
+      throw new BadRequestException('sortOrder must be asc or desc');
+    }
+
+    const [
+      minVotesRequired,
+      requiredGpsVerifications,
+      escalationEnabled,
+      escalationMultiplier,
+      timeLimitMinutes,
+    ] = await Promise.all([
+      this.paramService?.getNumber('consensus.min_votes_required', 3) ?? Promise.resolve(3),
+      this.paramService?.getNumber('reviewer.gps_verification_required_count', 3) ?? Promise.resolve(3),
+      this.paramService?.getBoolean('reviewer.bounty_escalation_enabled', true) ?? Promise.resolve(true),
+      this.paramService?.getNumber('reviewer.bounty_escalation_multiplier', 0.5) ?? Promise.resolve(0.5),
+      this.paramService?.getNumber('reviewer.quest_time_limit_minutes', 120) ?? Promise.resolve(120),
+    ]);
+
+    const minVotes = Math.max(1, Math.floor(Number(minVotesRequired) || 3));
+    const reqGps = Math.max(1, Math.floor(Number(requiredGpsVerifications) || 3));
+    const escMult = escalationEnabled ? Number(escalationMultiplier) || 0 : 0;
+
+    const candidateSubquery = `
+      SELECT
+        'CANDIDATE_VALIDATION'::text AS target_type,
+        c.id AS target_id,
+        c.status::text AS target_status,
+        c.is_promoted AS is_promoted,
+        c.promoted_at AS promoted_at,
+        c.created_at AS created_at,
+        COALESCE(c.bounty_credits, 10)::int AS base_reward_credits,
+        (CASE
+          WHEN ${escalationEnabled ? 'TRUE' : 'FALSE'}
+            AND COALESCE(c.votes_count, 0) > 0
+            AND COALESCE(c.votes_count, 0) < (CASE WHEN c.status = 'WAITING_FOR_GPS' THEN ${reqGps} ELSE ${minVotes} END)
+          THEN FLOOR(COALESCE(c.votes_count, 0) * ${escMult} * COALESCE(c.bounty_credits, 10))::int
+          ELSE 0
+        END) AS escalated_bonus_credits,
+        (COALESCE(c.bounty_credits, 10) + (CASE
+          WHEN ${escalationEnabled ? 'TRUE' : 'FALSE'}
+            AND COALESCE(c.votes_count, 0) > 0
+            AND COALESCE(c.votes_count, 0) < (CASE WHEN c.status = 'WAITING_FOR_GPS' THEN ${reqGps} ELSE ${minVotes} END)
+          THEN FLOOR(COALESCE(c.votes_count, 0) * ${escMult} * COALESCE(c.bounty_credits, 10))::int
+          ELSE 0
+        END))::int AS total_reward_credits,
+        COALESCE(c.votes_count, 0)::int AS votes_count,
+        (CASE WHEN c.status = 'WAITING_FOR_GPS' THEN ${reqGps} ELSE ${minVotes} END)::int AS required_votes,
+        COALESCE(c.review_round, 1)::int AS review_round,
+        c.active_learning_priority::float AS active_learning_priority,
+        NULL::text AS priority,
+        0::float AS urgency,
+        NULL::timestamptz AS expired_at,
+        c.submission_id AS submission_id,
+        NULL::uuid AS verified_sign_id,
+        c.sign_crop_url AS sign_crop_url,
+        c.best_frame_url AS best_frame_url,
+        c.confidence_score::float AS confidence_score,
+        c.spatial_confidence::text AS spatial_confidence,
+        NULL::float AS freshness_score,
+        COALESCE(ST_Y(cge.sign_location::geometry), ST_Y(cge.vehicle_location::geometry)) AS latitude,
+        COALESCE(ST_X(cge.sign_location::geometry), ST_X(cge.vehicle_location::geometry)) AS longitude,
+        NULL::text AS road_name,
+        NULL::text AS display_address,
+        cge.traffic_direction::float AS traffic_direction,
+        cge.cardinal_direction::text AS cardinal_direction,
+        COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id) AS sign_type_id,
+        tst.sign_code AS sign_code,
+        tst.slug AS sign_slug,
+        tst.name_vi AS sign_name_vi,
+        tst.name_en AS sign_name_en,
+        rep_img.image_url AS representative_image_url,
+        sc.id AS category_id,
+        sc.code AS category_code,
+        sc.name_vi AS category_name_vi,
+        sc.name_en AS category_name_en,
+        COALESCE(ac.cnt, 0)::int AS active_claims_count
+      FROM unverified_sign_candidates c
+      LEFT JOIN traffic_sign_types tst ON tst.id = COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id)
+      LEFT JOIN sign_categories sc ON sc.id = tst.category_id
+      LEFT JOIN candidate_geo_estimations cge ON cge.candidate_id = c.id
+      LEFT JOIN LATERAL (
+        SELECT img.image_url
+        FROM sign_type_images img
+        WHERE img.sign_type_id = tst.id AND img.image_type = 'REPRESENTATIVE'
+        ORDER BY img.is_primary DESC, img.id ASC
+        LIMIT 1
+      ) rep_img ON true
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS cnt
+        FROM reviewer_quest_claims rqc
+        WHERE rqc.target_id = c.id
+          AND rqc.target_type = 'CANDIDATE_VALIDATION'
+          AND rqc.status = 'CLAIMED'
+          AND rqc.expires_at > NOW()
+      ) ac ON true
+      WHERE c.status IN ('PENDING_REVIEW', 'IN_CONSENSUS', 'WAITING_FOR_GPS')
+    `;
+
+    const revalidationSubquery = `
+      SELECT
+        'REVALIDATION_TASK'::text AS target_type,
+        rt.id AS target_id,
+        rt.status::text AS target_status,
+        COALESCE(rt.is_promoted, FALSE) AS is_promoted,
+        rt.promoted_at AS promoted_at,
+        rt.created_at AS created_at,
+        COALESCE(rt.reward_credits, 10)::int AS base_reward_credits,
+        0::int AS escalated_bonus_credits,
+        COALESCE(rt.reward_credits, 10)::int AS total_reward_credits,
+        COALESCE(rt.votes_count, 0)::int AS votes_count,
+        ${minVotes}::int AS required_votes,
+        NULL::int AS review_round,
+        NULL::float AS active_learning_priority,
+        rt.priority::text AS priority,
+        COALESCE(rt.urgency, 0)::float AS urgency,
+        rt.expired_at AS expired_at,
+        NULL::uuid AS submission_id,
+        v.id AS verified_sign_id,
+        v.sign_crop_url AS sign_crop_url,
+        NULL::text AS best_frame_url,
+        NULL::float AS confidence_score,
+        NULL::text AS spatial_confidence,
+        v.freshness_score::float AS freshness_score,
+        ST_Y(v.location::geometry) AS latitude,
+        ST_X(v.location::geometry) AS longitude,
+        v.road_name AS road_name,
+        v.display_address AS display_address,
+        v.traffic_direction::float AS traffic_direction,
+        v.cardinal_direction::text AS cardinal_direction,
+        v.sign_type_id AS sign_type_id,
+        tst.sign_code AS sign_code,
+        tst.slug AS sign_slug,
+        tst.name_vi AS sign_name_vi,
+        tst.name_en AS sign_name_en,
+        rep_img.image_url AS representative_image_url,
+        sc.id AS category_id,
+        sc.code AS category_code,
+        sc.name_vi AS category_name_vi,
+        sc.name_en AS category_name_en,
+        COALESCE(ac.cnt, 0)::int AS active_claims_count
+      FROM revalidation_tasks rt
+      JOIN verified_traffic_signs v ON v.id = rt.verified_sign_id AND v.is_deleted = FALSE
+      LEFT JOIN traffic_sign_types tst ON tst.id = v.sign_type_id
+      LEFT JOIN sign_categories sc ON sc.id = tst.category_id
+      LEFT JOIN LATERAL (
+        SELECT img.image_url
+        FROM sign_type_images img
+        WHERE img.sign_type_id = tst.id AND img.image_type = 'REPRESENTATIVE'
+        ORDER BY img.is_primary DESC, img.id ASC
+        LIMIT 1
+      ) rep_img ON true
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS cnt
+        FROM reviewer_quest_claims rqc
+        WHERE rqc.target_id = rt.id
+          AND rqc.target_type = 'REVALIDATION_TASK'
+          AND rqc.status = 'CLAIMED'
+          AND rqc.expires_at > NOW()
+      ) ac ON true
+      WHERE rt.status IN ('OPEN', 'EVALUATING')
+        AND EXISTS (
+          SELECT 1 FROM revalidation_evidences ev WHERE ev.task_id = rt.id
+        )
+    `;
+
+    const unionSql =
+      targetType === 'CANDIDATE_VALIDATION'
+        ? candidateSubquery
+        : targetType === 'REVALIDATION_TASK'
+          ? revalidationSubquery
+          : `${candidateSubquery} UNION ALL ${revalidationSubquery}`;
+
+    const whereParts: string[] = [];
+    const params: any[] = [];
+    const addParam = (val: any) => {
+      params.push(val);
+      return `$${params.length}`;
+    };
+
+    if (q.status?.trim()) {
+      const p = addParam(q.status.trim().toUpperCase());
+      whereParts.push(`UPPER(b.target_status) = ${p}`);
+    }
+    if (q.isPromoted === true) {
+      whereParts.push(`b.is_promoted = TRUE`);
+    } else if (q.isPromoted === false) {
+      whereParts.push(`b.is_promoted = FALSE`);
+    }
+    if (q.hasActiveClaims === true) {
+      whereParts.push(`b.active_claims_count > 0`);
+    } else if (q.hasActiveClaims === false) {
+      whereParts.push(`b.active_claims_count = 0`);
+    }
+    if (q.search?.trim()) {
+      const p = addParam(`%${q.search.trim()}%`);
+      whereParts.push(
+        `(b.target_id::text ILIKE ${p} OR b.sign_code ILIKE ${p} OR b.sign_name_vi ILIKE ${p} OR b.sign_name_en ILIKE ${p} OR b.road_name ILIKE ${p} OR b.display_address ILIKE ${p})`,
+      );
+    }
+
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const sortColumnMap: Record<typeof ADMIN_BOUNTY_BOARD_SORT_FIELDS[number], string> = {
+      createdAt: 'b.created_at',
+      totalRewardCredits: 'b.total_reward_credits',
+      votesCount: 'b.votes_count',
+      activeClaimsCount: 'b.active_claims_count',
+      urgency: 'b.urgency',
+    };
+    const orderBySql = `ORDER BY ${sortColumnMap[sortBy]} ${sortOrder} NULLS LAST, b.is_promoted DESC, b.created_at DESC, b.target_id DESC`;
+
+    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: admin bounty board summary
+    const summaryRows: any[] = await this.dataSource
+      .query(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE b.target_type = 'CANDIDATE_VALIDATION')::int AS candidate_quests_count,
+           COUNT(*) FILTER (WHERE b.target_type = 'REVALIDATION_TASK')::int AS revalidation_quests_count,
+           COUNT(*) FILTER (WHERE b.is_promoted = TRUE)::int AS promoted_count,
+           COUNT(*) FILTER (WHERE b.active_claims_count > 0)::int AS claimed_quests_count,
+           COALESCE(SUM(b.active_claims_count), 0)::int AS total_active_claims
+         FROM (${unionSql}) b
+         ${whereSql}`,
+        params,
+      )
+      .catch(() => [{}]);
+
+    const sRow = summaryRows[0] ?? {};
+    const total = Number(sRow.total ?? 0);
+
+    const limitParam = `$${params.length + 1}`;
+    const offsetParam = `$${params.length + 2}`;
+
+    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: admin bounty board paginated list
+    const rows: any[] = await this.dataSource
+      .query(
+        `SELECT b.*
+         FROM (${unionSql}) b
+         ${whereSql}
+         ${orderBySql}
+         LIMIT ${limitParam} OFFSET ${offsetParam}`,
+        [...params, pageSize, offset],
+      )
+      .catch(() => []);
+
+    const candidateIds = rows.filter((r) => r.target_type === 'CANDIDATE_VALIDATION').map((r) => r.target_id);
+    const taskIds = rows.filter((r) => r.target_type === 'REVALIDATION_TASK').map((r) => r.target_id);
+    const allTargetIds = rows.map((r) => r.target_id);
+
+    const activeClaimsByKey = new Map<string, any[]>();
+    const submittersByKey = new Map<string, Map<string, { userId: string; fullName: string | null; email: string | null }>>();
+    const reviewsByKey = new Map<string, any[]>();
+
+    const pushSubmitter = (key: string, userId: string | null, fullName: string | null, email: string | null) => {
+      if (!userId) return;
+      const map = submittersByKey.get(key) ?? new Map();
+      if (!map.has(userId)) {
+        map.set(userId, { userId, fullName: fullName ?? null, email: email ?? null });
+      }
+      submittersByKey.set(key, map);
+    };
+
+    const enrichmentPromises: Promise<void>[] = [];
+
+    if (allTargetIds.length > 0) {
+      enrichmentPromises.push(
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich bounty board active claims
+        this.dataSource
+          .query(
+            `SELECT rqc.id, rqc.target_type, rqc.target_id, rqc.reviewer_id, rqc.status,
+                    rqc.claimed_at, rqc.expires_at, rqc.base_reward_credits, rqc.escalated_bonus_credits,
+                    u.full_name AS reviewer_name, u.email AS reviewer_email
+             FROM reviewer_quest_claims rqc
+             LEFT JOIN users u ON u.id = rqc.reviewer_id
+             WHERE rqc.target_id = ANY($1::uuid[])
+               AND rqc.status = 'CLAIMED'
+               AND rqc.expires_at > NOW()
+             ORDER BY rqc.claimed_at ASC`,
+            [allTargetIds],
+          )
+          .then((claimRows: any[]) => {
+            const nowMs = Date.now();
+            for (const cl of claimRows) {
+              const key = `${cl.target_type}:${cl.target_id}`;
+              const list = activeClaimsByKey.get(key) ?? [];
+              const expiresMs = cl.expires_at ? new Date(cl.expires_at).getTime() : 0;
+              list.push({
+                claimId: cl.id,
+                reviewerId: cl.reviewer_id,
+                reviewerName: cl.reviewer_name ?? null,
+                reviewerEmail: cl.reviewer_email ?? null,
+                status: cl.status,
+                claimedAt: cl.claimed_at,
+                expiresAt: cl.expires_at,
+                remainingSeconds: expiresMs > nowMs ? Math.floor((expiresMs - nowMs) / 1000) : 0,
+                baseRewardCredits: Number(cl.base_reward_credits ?? 0),
+                escalatedBonusCredits: Number(cl.escalated_bonus_credits ?? 0),
+              });
+              activeClaimsByKey.set(key, list);
+            }
+          })
+          .catch(() => {}),
+      );
+    }
+
+    if (candidateIds.length > 0) {
+      enrichmentPromises.push(
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich candidate submitters
+        this.dataSource
+          .query(
+            `SELECT c.id AS target_id, s.surveyor_id AS user_id, u.full_name, u.email
+             FROM unverified_sign_candidates c
+             JOIN survey_submissions s ON s.id = c.submission_id
+             LEFT JOIN users u ON u.id = s.surveyor_id
+             WHERE c.id = ANY($1::uuid[]) AND s.surveyor_id IS NOT NULL
+             UNION
+             SELECT crr.candidate_id AS target_id, crr.surveyor_id AS user_id, u.full_name, u.email
+             FROM candidate_recapture_requests crr
+             LEFT JOIN users u ON u.id = crr.surveyor_id
+             WHERE crr.candidate_id = ANY($1::uuid[])
+               AND crr.completed_at IS NOT NULL
+               AND crr.surveyor_id IS NOT NULL`,
+            [candidateIds],
+          )
+          .then((subRows: any[]) => {
+            for (const r of subRows) {
+              pushSubmitter(`CANDIDATE_VALIDATION:${r.target_id}`, r.user_id, r.full_name, r.email);
+            }
+          })
+          .catch(() => {}),
+      );
+
+      enrichmentPromises.push(
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich candidate reviews
+        this.dataSource
+          .query(
+            `SELECT cr.id, cr.candidate_id AS target_id, cr.reviewer_id, cr.vote, cr.suggested_sign_type_id,
+                    cr.review_round, cr.created_at, u.full_name AS reviewer_name, u.email AS reviewer_email
+             FROM candidate_reviews cr
+             JOIN unverified_sign_candidates c ON c.id = cr.candidate_id AND cr.review_round = c.review_round
+             LEFT JOIN users u ON u.id = cr.reviewer_id
+             WHERE cr.candidate_id = ANY($1::uuid[])
+             ORDER BY cr.created_at DESC`,
+            [candidateIds],
+          )
+          .then((revRows: any[]) => {
+            for (const rv of revRows) {
+              const key = `CANDIDATE_VALIDATION:${rv.target_id}`;
+              const list = reviewsByKey.get(key) ?? [];
+              list.push({
+                id: rv.id,
+                reviewerId: rv.reviewer_id,
+                reviewerName: rv.reviewer_name ?? null,
+                reviewerEmail: rv.reviewer_email ?? null,
+                vote: Number(rv.vote),
+                suggestedSignTypeId: rv.suggested_sign_type_id != null ? Number(rv.suggested_sign_type_id) : null,
+                reviewRound: Number(rv.review_round ?? 1),
+                createdAt: rv.created_at,
+              });
+              reviewsByKey.set(key, list);
+            }
+          })
+          .catch(() => {}),
+      );
+    }
+
+    if (taskIds.length > 0) {
+      enrichmentPromises.push(
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich revalidation evidence submitters
+        this.dataSource
+          .query(
+            `SELECT DISTINCT ev.task_id AS target_id, ev.user_id, u.full_name, u.email
+             FROM revalidation_evidences ev
+             LEFT JOIN users u ON u.id = ev.user_id
+             WHERE ev.task_id = ANY($1::uuid[]) AND ev.user_id IS NOT NULL`,
+            [taskIds],
+          )
+          .then((subRows: any[]) => {
+            for (const r of subRows) {
+              pushSubmitter(`REVALIDATION_TASK:${r.target_id}`, r.user_id, r.full_name, r.email);
+            }
+          })
+          .catch(() => {}),
+      );
+
+      enrichmentPromises.push(
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: enrich revalidation decisions
+        this.dataSource
+          .query(
+            `SELECT rd.id, ev.task_id AS target_id, rd.reviewer_id, rd.decision, rd.suggested_sign_type_id,
+                    rd.decided_at AS created_at, u.full_name AS reviewer_name, u.email AS reviewer_email
+             FROM revalidation_decisions rd
+             JOIN revalidation_evidences ev ON ev.id = rd.evidence_id
+             LEFT JOIN users u ON u.id = rd.reviewer_id
+             WHERE ev.task_id = ANY($1::uuid[])
+             ORDER BY rd.decided_at DESC`,
+            [taskIds],
+          )
+          .then((decRows: any[]) => {
+            for (const dec of decRows) {
+              const key = `REVALIDATION_TASK:${dec.target_id}`;
+              const list = reviewsByKey.get(key) ?? [];
+              list.push({
+                id: dec.id,
+                reviewerId: dec.reviewer_id,
+                reviewerName: dec.reviewer_name ?? null,
+                reviewerEmail: dec.reviewer_email ?? null,
+                decision: dec.decision,
+                suggestedSignTypeId: dec.suggested_sign_type_id != null ? Number(dec.suggested_sign_type_id) : null,
+                createdAt: dec.created_at,
+              });
+              reviewsByKey.set(key, list);
+            }
+          })
+          .catch(() => {}),
+      );
+    }
+
+    await Promise.all(enrichmentPromises);
+
+    const items = rows.map((r) => {
+      const key = `${r.target_type}:${r.target_id}`;
+      const isCandidate = r.target_type === 'CANDIDATE_VALIDATION';
+      const isGpsOnly = isCandidate && r.target_status === 'WAITING_FOR_GPS';
+      const activeClaims = activeClaimsByKey.get(key) ?? [];
+      const submitters = [...(submittersByKey.get(key)?.values() ?? [])];
+      const recentReviews = reviewsByKey.get(key) ?? [];
+      const votesCount = Number(r.votes_count ?? 0);
+      const requiredVotes = Number(r.required_votes ?? minVotes);
+      const trafficDirection = r.traffic_direction != null ? Number(r.traffic_direction) : null;
+      const cardinalDirection =
+        normalizeCardinalDirection(r.cardinal_direction) ??
+        (trafficDirection != null ? bearingToCardinalDirection(trafficDirection) : null);
+
+      const title = isCandidate
+        ? isGpsOnly
+          ? r.sign_name_vi
+            ? `Verify GPS: ${r.sign_name_vi} (${r.sign_code})`
+            : 'Verify GPS Location for Traffic Sign'
+          : r.sign_name_vi
+            ? `Verify ${r.sign_name_vi} (${r.sign_code})`
+            : 'Verify Traffic Sign Candidate'
+        : `Revalidate Sign: ${r.sign_name_vi || r.sign_code || 'Traffic Sign'}`;
+
+      return {
+        targetType: r.target_type,
+        targetId: r.target_id,
+        targetStatus: r.target_status,
+        title,
+        verificationMode: isCandidate ? (isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS') : 'REVALIDATION',
+        isPromoted: Boolean(r.is_promoted),
+        promotedAt: r.promoted_at ?? null,
+        createdAt: r.created_at,
+        expiredAt: r.expired_at ?? null,
+        timeLimitMinutes: Number(timeLimitMinutes ?? 120),
+        baseRewardCredits: Number(r.base_reward_credits ?? 10),
+        escalatedBonusCredits: Number(r.escalated_bonus_credits ?? 0),
+        totalRewardCredits: Number(r.total_reward_credits ?? 10),
+        votesCount,
+        requiredVotes,
+        remainingVotesNeeded: Math.max(0, requiredVotes - votesCount),
+        reviewRound: r.review_round != null ? Number(r.review_round) : null,
+        activeLearningPriority: r.active_learning_priority != null ? Number(r.active_learning_priority) : null,
+        priority: r.priority ?? null,
+        urgency: r.urgency != null ? Number(r.urgency) : 0,
+        submissionId: r.submission_id ?? null,
+        verifiedSignId: r.verified_sign_id ?? null,
+        signCropUrl: r.sign_crop_url ?? null,
+        bestFrameUrl: r.best_frame_url ?? null,
+        confidenceScore: r.confidence_score != null ? Number(r.confidence_score) : null,
+        spatialConfidence: r.spatial_confidence ?? null,
+        freshnessScore: r.freshness_score != null ? Number(r.freshness_score) : null,
+        latitude: r.latitude != null ? Number(r.latitude) : null,
+        longitude: r.longitude != null ? Number(r.longitude) : null,
+        roadName: r.road_name ?? null,
+        displayAddress: r.display_address ?? null,
+        trafficDirection,
+        cardinalDirection,
+        signType: r.sign_type_id
+          ? {
+              id: Number(r.sign_type_id),
+              signCode: r.sign_code ?? null,
+              slug: r.sign_slug ?? null,
+              nameVi: r.sign_name_vi ?? null,
+              nameEn: r.sign_name_en ?? null,
+              representativeImageUrl: r.representative_image_url ?? null,
+              categoryId: r.category_id != null ? Number(r.category_id) : null,
+              categoryCode: r.category_code ?? null,
+              categoryNameVi: r.category_name_vi ?? null,
+              categoryNameEn: r.category_name_en ?? null,
+            }
+          : null,
+        submitters,
+        activeClaimsCount: Number(r.active_claims_count ?? activeClaims.length),
+        activeClaims,
+        reviewsCount: recentReviews.length,
+        recentReviews,
+      };
+    });
+
+    return {
+      items,
+      total,
+      page,
+      pageSize,
+      totalPages: Math.ceil(total / pageSize),
+      summary: {
+        totalQuests: total,
+        candidateQuestsCount: Number(sRow.candidate_quests_count ?? 0),
+        revalidationQuestsCount: Number(sRow.revalidation_quests_count ?? 0),
+        promotedCount: Number(sRow.promoted_count ?? 0),
+        claimedQuestsCount: Number(sRow.claimed_quests_count ?? 0),
+        totalActiveClaims: Number(sRow.total_active_claims ?? 0),
+      },
     };
   }
 }

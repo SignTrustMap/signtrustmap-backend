@@ -4,6 +4,20 @@ import { IsString, IsOptional, IsEnum, MaxLength, IsBoolean, IsNumber, IsInt, Mi
 import { RulePriority } from '../../revalidation/infrastructure/persistence/freshness-rule.entity';
 
 export const USER_LIST_SORT_FIELDS = ['createdAt', 'updatedAt', 'fullName', 'email', 'status'] as const;
+export const NEEDS_REVALIDATION_SORT_FIELDS = [
+  'freshnessScore',
+  'lastVerifiedAt',
+  'updatedAt',
+  'createdAt',
+  'urgency',
+] as const;
+export const ADMIN_BOUNTY_BOARD_SORT_FIELDS = [
+  'createdAt',
+  'totalRewardCredits',
+  'votesCount',
+  'activeClaimsCount',
+  'urgency',
+] as const;
 
 export class UpdateUserStatusDto {
   @ApiProperty({ enum: ['ACTIVE', 'SUSPENDED', 'BANNED'], description: 'Target user status' })

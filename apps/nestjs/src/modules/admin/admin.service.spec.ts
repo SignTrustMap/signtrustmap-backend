@@ -1385,4 +1385,333 @@ describe('AdminService', () => {
       );
     });
   });
+
+  describe('listSignsNeedingRevalidation', () => {
+    it('returns paginated stale signs enriched with sign type, route classification, revalidation task, evidences, and active claims', async () => {
+      const futureExpiry = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            total: 1,
+            stale_count: 1,
+            inactive_count: 0,
+            revalidation_required_count: 0,
+            with_active_task_count: 1,
+            without_active_task_count: 0,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'vsign-stale-1',
+            origin_candidate_id: 'cand-1',
+            sign_type_id: 3,
+            status: 'STALE',
+            freshness_score: 0.12,
+            confirmation_count: 2,
+            last_verified_at: '2026-09-01T00:00:00Z',
+            days_since_last_verified: 95.42,
+            effective_lifetime_days: 90,
+            lifetime_multiplier: 1.0,
+            degraded_consensus_ratio: null,
+            sign_crop_url: 'crops/vsign-stale-1.jpg',
+            traffic_direction: 90,
+            cardinal_direction: 'E',
+            commune_code: '26734',
+            road_name: 'Đường Lê Lợi',
+            display_address: 'Đường Lê Lợi, Phường Bến Thành',
+            latitude: 10.7769,
+            longitude: 106.7009,
+            created_at: '2026-06-01T00:00:00Z',
+            updated_at: '2026-12-01T00:00:00Z',
+            sign_code: 'P.102',
+            sign_slug: 'NO_ENTRY',
+            sign_name_vi: 'Cấm đi ngược chiều',
+            sign_name_en: 'No entry',
+            representative_image_url: 'https://s3.signmap.site/rep/P.102.svg',
+            category_id: 6,
+            category_code: 'PROHIBITION',
+            category_name_vi: 'Biển báo cấm',
+            category_name_en: 'Prohibition',
+            route_classification_id: 2,
+            route_classification_name: 'Provincial Roads',
+            route_road_type: 'PROVINCIAL',
+            route_default_lifetime_days: 90,
+            route_revalidation_threshold_days: 21,
+            task_id: 'rtask-1',
+            task_status: 'EVALUATING',
+            task_priority: 'HIGH',
+            task_urgency: 0.88,
+            task_reward_credits: 25,
+            task_votes_count: 1,
+            task_is_promoted: true,
+            task_promoted_at: '2026-12-02T00:00:00Z',
+            task_created_at: '2026-12-01T00:00:00Z',
+            task_expired_at: '2026-12-10T00:00:00Z',
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'ev-1',
+            task_id: 'rtask-1',
+            user_id: 'surv-1',
+            media_url: 'media/ev-1.jpg',
+            evidence_type: 'STILL_ACTIVE',
+            submitted_at: '2026-12-03T00:00:00Z',
+            submitter_name: 'Surveyor A',
+            submitter_email: 'surv@stm.dev',
+          },
+        ])
+        .mockResolvedValueOnce([{ task_id: 'rtask-1', decision_count: 1 }])
+        .mockResolvedValueOnce([
+          {
+            id: 'claim-r1',
+            target_id: 'rtask-1',
+            reviewer_id: 'rev-1',
+            status: 'CLAIMED',
+            claimed_at: '2026-12-05T00:00:00Z',
+            expires_at: futureExpiry,
+            base_reward_credits: 25,
+            escalated_bonus_credits: 0,
+            reviewer_name: 'Reviewer One',
+            reviewer_email: 'rev1@stm.dev',
+          },
+        ]);
+
+      const result = await service.listSignsNeedingRevalidation({
+        status: 'STALE',
+        hasActiveTask: true,
+        page: 1,
+        pageSize: 20,
+      });
+
+      expect(result.total).toBe(1);
+      expect(result.summary).toEqual({
+        totalNeedsRevalidation: 1,
+        staleCount: 1,
+        inactiveCount: 0,
+        revalidationRequiredCount: 0,
+        withActiveTaskCount: 1,
+        withoutActiveTaskCount: 0,
+      });
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0]).toMatchObject({
+        id: 'vsign-stale-1',
+        status: 'STALE',
+        freshnessScore: 0.12,
+        daysSinceLastVerified: 95.4,
+        signType: { id: 3, signCode: 'P.102', representativeImageUrl: 'https://s3.signmap.site/rep/P.102.svg' },
+        routeClassification: { id: 2, roadType: 'PROVINCIAL', defaultLifetimeDays: 90 },
+        revalidationTask: {
+          id: 'rtask-1',
+          status: 'EVALUATING',
+          evidenceCount: 1,
+          decisionCount: 1,
+          activeClaimsCount: 1,
+        },
+      });
+      expect(result.items[0].revalidationTask?.evidences).toHaveLength(1);
+      expect(result.items[0].revalidationTask?.activeClaims[0]).toMatchObject({
+        claimId: 'claim-r1',
+        reviewerId: 'rev-1',
+        reviewerName: 'Reviewer One',
+      });
+    });
+
+    it('rejects invalid sortBy or sortOrder', async () => {
+      await expect(service.listSignsNeedingRevalidation({ sortBy: 'invalidField' })).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(service.listSignsNeedingRevalidation({ sortOrder: 'sideways' })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+  });
+
+  describe('listBountyBoard', () => {
+    it('returns unified bounty board quests with rewards, active claims, submitters, and recent reviews', async () => {
+      const futureExpiry = new Date(Date.now() + 3600_000).toISOString();
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            total: 2,
+            candidate_quests_count: 1,
+            revalidation_quests_count: 1,
+            promoted_count: 1,
+            claimed_quests_count: 1,
+            total_active_claims: 2,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            target_type: 'CANDIDATE_VALIDATION',
+            target_id: 'cand-b1',
+            target_status: 'IN_CONSENSUS',
+            is_promoted: true,
+            promoted_at: '2026-12-04T00:00:00Z',
+            created_at: '2026-12-03T00:00:00Z',
+            base_reward_credits: 10,
+            escalated_bonus_credits: 5,
+            total_reward_credits: 15,
+            votes_count: 1,
+            required_votes: 3,
+            review_round: 1,
+            active_learning_priority: 0.75,
+            priority: null,
+            urgency: 0,
+            expired_at: null,
+            submission_id: 'sub-b1',
+            verified_sign_id: null,
+            sign_crop_url: 'crops/cand-b1.jpg',
+            best_frame_url: 'frames/cand-b1.jpg',
+            confidence_score: 0.89,
+            spatial_confidence: 'HIGH',
+            freshness_score: null,
+            latitude: 10.77,
+            longitude: 106.7,
+            road_name: null,
+            display_address: null,
+            traffic_direction: 180,
+            cardinal_direction: 'S',
+            sign_type_id: 1,
+            sign_code: 'W.224',
+            sign_slug: 'PEDESTRIAN_CROSSING',
+            sign_name_vi: 'Đoạn đường người đi bộ cắt ngang',
+            sign_name_en: 'Pedestrian crossing',
+            representative_image_url: 'https://s3.signmap.site/rep/W.224.svg',
+            category_id: 2,
+            category_code: 'WARNING',
+            category_name_vi: 'Biển báo nguy hiểm',
+            category_name_en: 'Warning',
+            active_claims_count: 2,
+          },
+          {
+            target_type: 'REVALIDATION_TASK',
+            target_id: 'task-b1',
+            target_status: 'EVALUATING',
+            is_promoted: false,
+            promoted_at: null,
+            created_at: '2026-12-02T00:00:00Z',
+            base_reward_credits: 20,
+            escalated_bonus_credits: 0,
+            total_reward_credits: 20,
+            votes_count: 0,
+            required_votes: 3,
+            review_round: null,
+            active_learning_priority: null,
+            priority: 'HIGH',
+            urgency: 0.9,
+            expired_at: '2026-12-12T00:00:00Z',
+            submission_id: null,
+            verified_sign_id: 'vsign-b1',
+            sign_crop_url: 'crops/vsign-b1.jpg',
+            best_frame_url: null,
+            confidence_score: null,
+            spatial_confidence: null,
+            freshness_score: 0.15,
+            latitude: 10.78,
+            longitude: 106.71,
+            road_name: 'Nguyễn Huệ',
+            display_address: 'Nguyễn Huệ, Quận 1',
+            traffic_direction: 0,
+            cardinal_direction: 'N',
+            sign_type_id: 3,
+            sign_code: 'P.102',
+            sign_slug: 'NO_ENTRY',
+            sign_name_vi: 'Cấm đi ngược chiều',
+            sign_name_en: 'No entry',
+            representative_image_url: null,
+            category_id: 6,
+            category_code: 'PROHIBITION',
+            category_name_vi: 'Biển báo cấm',
+            category_name_en: 'Prohibition',
+            active_claims_count: 0,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'claim-1',
+            target_type: 'CANDIDATE_VALIDATION',
+            target_id: 'cand-b1',
+            reviewer_id: 'rev-1',
+            status: 'CLAIMED',
+            claimed_at: '2026-12-05T00:00:00Z',
+            expires_at: futureExpiry,
+            base_reward_credits: 10,
+            escalated_bonus_credits: 5,
+            reviewer_name: 'Rev 1',
+            reviewer_email: 'rev1@stm.dev',
+          },
+          {
+            id: 'claim-2',
+            target_type: 'CANDIDATE_VALIDATION',
+            target_id: 'cand-b1',
+            reviewer_id: 'rev-2',
+            status: 'CLAIMED',
+            claimed_at: '2026-12-05T00:05:00Z',
+            expires_at: futureExpiry,
+            base_reward_credits: 10,
+            escalated_bonus_credits: 5,
+            reviewer_name: 'Rev 2',
+            reviewer_email: 'rev2@stm.dev',
+          },
+        ])
+        .mockResolvedValueOnce([
+          { target_id: 'cand-b1', user_id: 'surv-1', full_name: 'Surveyor 1', email: 's1@stm.dev' },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'cr-1',
+            target_id: 'cand-b1',
+            reviewer_id: 'rev-0',
+            vote: 1,
+            suggested_sign_type_id: 1,
+            review_round: 1,
+            created_at: '2026-12-04T01:00:00Z',
+            reviewer_name: 'Rev 0',
+            reviewer_email: 'rev0@stm.dev',
+          },
+        ])
+        .mockResolvedValueOnce([
+          { target_id: 'task-b1', user_id: 'surv-2', full_name: 'Surveyor 2', email: 's2@stm.dev' },
+        ])
+        .mockResolvedValueOnce([]);
+
+      const result = await service.listBountyBoard({ page: 1, pageSize: 20 });
+
+      expect(result.total).toBe(2);
+      expect(result.summary).toEqual({
+        totalQuests: 2,
+        candidateQuestsCount: 1,
+        revalidationQuestsCount: 1,
+        promotedCount: 1,
+        claimedQuestsCount: 1,
+        totalActiveClaims: 2,
+      });
+      expect(result.items[0]).toMatchObject({
+        targetType: 'CANDIDATE_VALIDATION',
+        targetId: 'cand-b1',
+        totalRewardCredits: 15,
+        remainingVotesNeeded: 2,
+        activeClaimsCount: 2,
+        reviewsCount: 1,
+      });
+      expect(result.items[0].activeClaims).toHaveLength(2);
+      expect(result.items[0].submitters).toEqual([
+        { userId: 'surv-1', fullName: 'Surveyor 1', email: 's1@stm.dev' },
+      ]);
+      expect(result.items[1]).toMatchObject({
+        targetType: 'REVALIDATION_TASK',
+        targetId: 'task-b1',
+        verificationMode: 'REVALIDATION',
+        freshnessScore: 0.15,
+        roadName: 'Nguyễn Huệ',
+      });
+    });
+
+    it('rejects invalid targetType, sortBy, or sortOrder', async () => {
+      await expect(service.listBountyBoard({ targetType: 'INVALID' })).rejects.toThrow(BadRequestException);
+      await expect(service.listBountyBoard({ sortBy: 'nope' })).rejects.toThrow(BadRequestException);
+      await expect(service.listBountyBoard({ sortOrder: 'up' })).rejects.toThrow(BadRequestException);
+    });
+  });
 });

@@ -22,6 +22,8 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
       assignRole: jest.fn(),
       listAuditLogs: jest.fn(),
       exportSigns: jest.fn(),
+      listSignsNeedingRevalidation: jest.fn(),
+      listBountyBoard: jest.fn(),
       getConsensusConfig: jest.fn(),
       updateConsensusConfig: jest.fn(),
       getRouteMatrix: jest.fn(),
@@ -499,6 +501,70 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
       const validDto = plainToInstance(UpdateConsensusConfigDto, { rejectionThreshold: -0.3 });
       const validErrors = await validate(validDto);
       expect(validErrors).toHaveLength(0);
+    });
+
+    it('listSignsNeedingRevalidation parses query params and delegates to adminService', async () => {
+      const expected = { items: [], total: 0, page: 2, pageSize: 15, totalPages: 0, summary: {} };
+      (adminService.listSignsNeedingRevalidation as jest.Mock).mockResolvedValue(expected as any);
+
+      const result = await controller.listSignsNeedingRevalidation(
+        'STALE',
+        'OPEN',
+        '3',
+        '12',
+        '0.25',
+        'true',
+        'P.102',
+        'urgency',
+        'desc',
+        '2',
+        '15',
+      );
+
+      expect(adminService.listSignsNeedingRevalidation).toHaveBeenCalledWith({
+        status: 'STALE',
+        taskStatus: 'OPEN',
+        categoryId: 3,
+        signTypeId: 12,
+        maxFreshness: 0.25,
+        hasActiveTask: true,
+        search: 'P.102',
+        sortBy: 'urgency',
+        sortOrder: 'desc',
+        page: 2,
+        pageSize: 15,
+      });
+      expect(result).toBe(expected);
+    });
+
+    it('listBountyBoard parses query params and delegates to adminService', async () => {
+      const expected = { items: [], total: 0, page: 1, pageSize: 25, totalPages: 0, summary: {} };
+      (adminService.listBountyBoard as jest.Mock).mockResolvedValue(expected as any);
+
+      const result = await controller.listBountyBoard(
+        'CANDIDATE_VALIDATION',
+        'IN_CONSENSUS',
+        'true',
+        'false',
+        'W.224',
+        'totalRewardCredits',
+        'desc',
+        '1',
+        '25',
+      );
+
+      expect(adminService.listBountyBoard).toHaveBeenCalledWith({
+        targetType: 'CANDIDATE_VALIDATION',
+        status: 'IN_CONSENSUS',
+        isPromoted: true,
+        hasActiveClaims: false,
+        search: 'W.224',
+        sortBy: 'totalRewardCredits',
+        sortOrder: 'desc',
+        page: 1,
+        pageSize: 25,
+      });
+      expect(result).toBe(expected);
     });
   });
 });
