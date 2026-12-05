@@ -82,6 +82,18 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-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}
       GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-https://api.signmap.site/api/v1/auth/google/callback}
       WEB_URL: ${WEB_URL:-https://signmap.site}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      MOMO_ENDPOINT: ${MOMO_ENDPOINT:-https://test-payment.momo.vn/v2/gateway/api/create}
+      MOMO_QUERY_ENDPOINT: ${MOMO_QUERY_ENDPOINT:-https://test-payment.momo.vn/v2/gateway/api/query}
+      MOMO_REDIRECT_URL: ${MOMO_REDIRECT_URL:-https://signmap.site/wallet}
+      MOMO_IPN_URL: ${MOMO_IPN_URL:-https://api.signmap.site/api/v1/payments/momo/ipn}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_PAYMENT_URL: ${VNPAY_PAYMENT_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+      VNPAY_API_URL: ${VNPAY_API_URL:-https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
+      VNPAY_RETURN_URL: ${VNPAY_RETURN_URL:-https://signmap.site/wallet}
     ports:
       - "${NESTJS_PORT:-3000}:3000"
     healthcheck:

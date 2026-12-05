@@ -9,6 +9,7 @@ import { TopupPackage } from '../../payments/infrastructure/persistence/topup-pa
 import { TopUpDto, CustomTopUpDto, CreatePaymentMethodDto } from '../presentation/dto/wallet.dto';
 import { RewardEngineService } from '../../rewards/application/reward-engine.service';
 import { MomoPaymentService } from '../../payments/application/momo-payment.service';
+import { VnpayPaymentService } from '../../payments/application/vnpay-payment.service';
 import {
   isCustomTopupPackageName,
   resolveTopUpPricePerCredit,
@@ -33,6 +34,7 @@ export class WalletService {
     @Optional() @InjectRepository(AuditLog) private readonly auditLogRepo?: Repository<AuditLog>,
     @Optional() @InjectRepository(RewardRule) private readonly rewardRuleRepo?: Repository<RewardRule>,
     @Optional() @InjectRepository(CreditRule) private readonly creditRuleRepo?: Repository<CreditRule>,
+    @Optional() private readonly vnpayService?: VnpayPaymentService,
   ) { }
 
   private async ensureWallet(userId: string): Promise<Wallet> {
@@ -137,7 +139,7 @@ export class WalletService {
     return rows.filter((pkg) => !isCustomTopupPackageName(pkg.packageName));
   }
 
-  async topUp(userId: string, dto: TopUpDto, options?: { baseUrl?: string }) {
+  async topUp(userId: string, dto: TopUpDto, options?: { baseUrl?: string; ipAddr?: string }) {
     const pkg = await this.packageRepo.findOne({ where: { id: dto.packageId } });
     if (!pkg) throw new NotFoundException(`Top-up package #${dto.packageId} not found`);
     if (!pkg.isActive) throw new NotFoundException(`Top-up package #${dto.packageId} is inactive`);
@@ -154,6 +156,19 @@ export class WalletService {
       return options
         ? await this.momoService.createPayment(userId, payload, options)
         : await this.momoService.createPayment(userId, payload);
+    }
+
+    if (gateway === 'VNPAY') {
+      if (!this.vnpayService) {
+        throw new ServiceUnavailableException('Dịch vụ thanh toán VNPay hiện chưa khả dụng.');
+      }
+      const payload = {
+        packageId: dto.packageId,
+        ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
+      };
+      return options?.ipAddr
+        ? await this.vnpayService.createPayment(userId, payload, { ipAddr: options.ipAddr })
+        : await this.vnpayService.createPayment(userId, payload);
     }
 
     await this.ensureWallet(userId);
@@ -276,7 +291,7 @@ export class WalletService {
     };
   }
 
-  async topUpCustom(userId: string, dto: CustomTopUpDto, options?: { baseUrl?: string }) {
+  async topUpCustom(userId: string, dto: CustomTopUpDto, options?: { baseUrl?: string; ipAddr?: string }) {
     const amount = Number(dto.amount);
     if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount < 10 || amount > 10000) {
       throw new BadRequestException('amount must be an integer in [10, 10000]');
@@ -294,6 +309,19 @@ export class WalletService {
       return options
         ? await this.momoService.createPayment(userId, payload, options)
         : await this.momoService.createPayment(userId, payload);
+    }
+
+    if (gateway === 'VNPAY') {
+      if (!this.vnpayService) {
+        throw new ServiceUnavailableException('Dịch vụ thanh toán VNPay hiện chưa khả dụng.');
+      }
+      const payload = {
+        customAmount: amount,
+        ...(dto.idempotencyKey ? { idempotencyKey: dto.idempotencyKey } : {}),
+      };
+      return options?.ipAddr
+        ? await this.vnpayService.createPayment(userId, payload, { ipAddr: options.ipAddr })
+        : await this.vnpayService.createPayment(userId, payload);
     }
 
     await this.ensureWallet(userId);
