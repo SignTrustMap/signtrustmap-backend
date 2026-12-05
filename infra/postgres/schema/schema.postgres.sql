@@ -330,6 +330,7 @@ CREATE TABLE "traffic_sign_types" (
   "shape" varchar(30),
   "color_scheme" varchar(30),
   "is_active" boolean NOT NULL DEFAULT true,
+  "is_deleted" boolean NOT NULL DEFAULT false,
   "allowed_vehicles" text[] NOT NULL DEFAULT ARRAY['CAR','MOTORCYCLE','TRUCK','BUS','BICYCLE','PEDESTRIAN']::text[],
   "created_at" timestamptz NOT NULL DEFAULT (now()),
   "updated_at" timestamptz NOT NULL DEFAULT (now())
@@ -722,7 +723,7 @@ CREATE TABLE "revalidation_evidences" (
   "id" uuid PRIMARY KEY DEFAULT (gen_random_uuid()),
   "task_id" uuid NOT NULL,
   "user_id" uuid NOT NULL,
-  "media_url" varchar(500) NOT NULL,
+  "media_url" varchar(500),
   "location" geometry(Point,4326) NOT NULL,
   "evidence_type" varchar(32) NOT NULL DEFAULT 'STILL_ACTIVE',
   "submitted_at" timestamptz NOT NULL DEFAULT (now())

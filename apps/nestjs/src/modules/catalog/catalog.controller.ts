@@ -145,9 +145,22 @@ export class CatalogController {
   }
 
   @Roles('ADMIN')
-  @ApiOperation({ summary: 'Delete sign type', description: 'Admin operation to soft-delete or remove a sign type' })
+  @ApiOperation({
+    summary: 'Soft-delete a catalog sign type',
+    description: 'Hide a sign type from catalog access while retaining its record and references. Repeated requests return the same success response.',
+  })
   @Delete('catalog/sign-types/:id')
   deleteSignType(@Param('id', ParseIntPipe) id: number) { return this.svc.deleteSignType(id); }
+
+  @Roles('ADMIN')
+  @ApiOperation({
+    summary: 'Hard-delete a catalog sign type',
+    description: 'Permanently remove a sign type and its catalog child records (images, AI prompts, OSM mappings, catalog version entries). Fails with 409 Conflict if still referenced by verified signs or unverified candidates.',
+  })
+  @Delete('catalog/sign-types/:id/hard')
+  hardDeleteSignType(@Param('id', ParseIntPipe) id: number) {
+    return this.svc.hardDeleteSignType(id);
+  }
 
 
 
