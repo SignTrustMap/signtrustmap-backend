@@ -66,6 +66,11 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
     expect(roles).toEqual(['ADMIN']);
   });
 
+  it('allows STAFF and ADMIN roles on getTaskHistory', () => {
+    const roles = Reflect.getMetadata('roles', AdminController.prototype.getTaskHistory);
+    expect(roles).toEqual(['STAFF', 'ADMIN']);
+  });
+
   it('adjustWallet delegates to walletService.manualAdjustment with IP capture', async () => {
     const dto = {
       amount: 100,

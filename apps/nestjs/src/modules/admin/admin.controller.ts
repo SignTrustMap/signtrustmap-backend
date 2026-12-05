@@ -676,8 +676,9 @@ export class AdminController {
 
   @ApiOperation({
     summary: 'Get task history with surveyor requests and reviews',
-    description: 'Admin operation to view comprehensive history of requests sent to surveyors (evidences, recaptures) and reviews/decisions made to accomplish task X, returning full name and user id of every participant so the admin knows who is doing what.',
+    description: 'Admin/Staff operation to view comprehensive history of requests sent to surveyors (evidences, recaptures) and reviews/decisions made to accomplish task X, returning full name and user id of every participant.',
   })
+  @Roles('STAFF', 'ADMIN')
   @Get('tasks/:taskId/history')
   getTaskHistory(@Param('taskId', ParseUUIDPipe) taskId: string) {
     return this.svc.getTaskHistory(taskId);
