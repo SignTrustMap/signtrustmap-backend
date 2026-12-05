@@ -303,15 +303,19 @@ describe('RevalidationService', () => {
       );
     });
 
-    it('rejects REMOVED evidence without mediaUrl or uploaded file', async () => {
-      const { service } = proximityHarness(15);
-      await expect(
-        service.submitEvidence('task-id', 'surveyor-id', {
-          latitude: 21.02851,
-          longitude: 105.83419,
-          evidenceType: 'REMOVED',
-        }),
-      ).rejects.toThrow('Provide mediaUrl or upload a file');
+    it('accepts REMOVED evidence without mediaUrl or uploaded file', async () => {
+      const { service, query } = proximityHarness(15);
+      const result = await service.submitEvidence('task-id', 'surveyor-id', {
+        latitude: 21.02851,
+        longitude: 105.83419,
+        evidenceType: 'REMOVED',
+      });
+      expect(result.evidenceType).toBe('REMOVED');
+      expect(result.mediaUrl).toBeNull();
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO revalidation_evidences'),
+        expect.arrayContaining(['task-id', 'surveyor-id', null, 'REMOVED']),
+      );
     });
 
     it('rejects CHANGED evidence without mediaUrl or uploaded file', async () => {

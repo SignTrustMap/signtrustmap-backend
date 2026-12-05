@@ -172,7 +172,7 @@ export class RevalidationController {
 
   @ApiBearerAuth()
   @Roles('SURVEYOR', 'ADMIN', 'REVIEWER')
-  @ApiOperation({ summary: 'Submit task evidence', description: 'Upload photo evidence and location verification from on-site inspection (photo optional when evidenceType is STILL_ACTIVE)' })
+  @ApiOperation({ summary: 'Submit task evidence', description: 'Upload photo evidence and location verification from on-site inspection (photo optional when evidenceType is STILL_ACTIVE or REMOVED)' })
   @ApiConsumes('multipart/form-data')
   @Post('revalidation/tasks/:taskId/evidence')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }))

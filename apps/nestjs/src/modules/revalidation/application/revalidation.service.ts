@@ -740,7 +740,7 @@ export class RevalidationService {
     } else if (mediaUrl) {
       mediaUrl = this.toS3Url(mediaUrl, taskId);
     }
-    if (!mediaUrl && evidenceType !== 'STILL_ACTIVE') {
+    if (!mediaUrl && evidenceType === 'CHANGED') {
       throw new BadRequestException('Provide mediaUrl or upload a file');
     }
     const id = randomUUID();
