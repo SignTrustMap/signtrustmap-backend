@@ -1,7 +1,18 @@
+export interface RoadAxisOption {
+  roadName: string | null;
+  highway: string | null;
+  bearingDegrees: number;
+  oppositeBearingDegrees: number;
+  distanceMeters: number;
+}
+
 export interface ResolvedLocation {
   latitude: number;
   longitude: number;
   roadName: string | null;
+  roadBearingDegrees?: number | null;
+  roadAxisBearings?: [number, number] | null;
+  nearbyRoadAxes?: RoadAxisOption[];
   communeCode: string | null;
   communeName: string | null;
   communeType: string;

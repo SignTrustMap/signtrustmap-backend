@@ -3,9 +3,10 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { AdminSearchResult, ResolvedLocation } from '../domain/spatial-admin.types';
 import {
-  formatCanonicalRoadName,
-  isCleanVietnameseRoadName,
-} from '../domain/road-name-formatter';
+  extractRoadContextFromRows,
+  RawNearbyRoadRow,
+  ResolvedRoadContext,
+} from '../domain/road-axis';
 import { AdminProvince } from '../infrastructure/persistence/admin-province.entity';
 import { AdminCommune } from '../infrastructure/persistence/admin-commune.entity';
 import { OsmRoad } from '../infrastructure/persistence/osm-road.entity';
@@ -55,8 +56,9 @@ export class SpatialAdminService {
       }
     }
 
-    // Step 2: Query nearest genuine road line from local PostGIS osm_roads
-    const roadName: string | null = await this.queryNearestRoad(longitude, latitude);
+    // Step 2: Query nearest genuine road line and local tangent bearing(s) from local PostGIS osm_roads
+    const roadContext = await this.queryNearestRoadContext(longitude, latitude);
+    const roadName = roadContext.roadName;
 
     // Step 3: Compose canonical 2-tier display address (No district!)
     const displayAddress = this.composeDisplayAddress(roadName, communeName, provinceName);
@@ -65,6 +67,9 @@ export class SpatialAdminService {
       latitude,
       longitude,
       roadName,
+      roadBearingDegrees: roadContext.roadBearingDegrees,
+      roadAxisBearings: roadContext.roadAxisBearings,
+      nearbyRoadAxes: roadContext.nearbyRoadAxes,
       communeCode,
       communeName,
       communeType,
@@ -299,44 +304,108 @@ export class SpatialAdminService {
     }
   }
 
-  private async queryNearestRoad(longitude: number, latitude: number): Promise<string | null> {
+  private async queryNearestRoadContext(
+    longitude: number,
+    latitude: number,
+  ): Promise<ResolvedRoadContext> {
+    const emptyContext: ResolvedRoadContext = {
+      roadName: null,
+      roadBearingDegrees: null,
+      roadAxisBearings: null,
+      nearbyRoadAxes: [],
+    };
+
     try {
-      let row: any = null;
+      let rows: RawNearbyRoadRow[] = [];
       if (this.roadRepo && typeof this.roadRepo.createQueryBuilder === 'function') {
         try {
-          row = await this.roadRepo
+          rows = await this.roadRepo
             .createQueryBuilder('r')
-            .select(['r.name AS name', 'r.ref AS ref'])
-            .where('r.name IS NOT NULL')
-            .andWhere('ST_DWithin(r.geometry, ST_SetSRID(ST_Point(:lon, :lat), 4326), 0.002)', { lon: longitude, lat: latitude })
+            .select([
+              'r.name AS name',
+              'r.ref AS ref',
+              'r.highway AS highway',
+              'ST_Distance(r.geometry::geography, ST_SetSRID(ST_Point(:lon, :lat), 4326)::geography) AS distance_meters',
+              `CASE
+                WHEN GeometryType(r.geometry) = 'LINESTRING'
+                  AND ST_Length(r.geometry::geography) > 0.5
+                THEN DEGREES(
+                  ST_Azimuth(
+                    ST_LineInterpolatePoint(
+                      r.geometry,
+                      GREATEST(
+                        0.0,
+                        ST_LineLocatePoint(r.geometry, ST_SetSRID(ST_Point(:lon, :lat), 4326))
+                          - LEAST(0.5, 5.0 / GREATEST(ST_Length(r.geometry::geography), 1.0))
+                      )
+                    )::geography,
+                    ST_LineInterpolatePoint(
+                      r.geometry,
+                      LEAST(
+                        1.0,
+                        ST_LineLocatePoint(r.geometry, ST_SetSRID(ST_Point(:lon, :lat), 4326))
+                          + LEAST(0.5, 5.0 / GREATEST(ST_Length(r.geometry::geography), 1.0))
+                      )
+                    )::geography
+                  )
+                )
+                ELSE NULL
+              END AS bearing_degrees`,
+            ])
+            .where('ST_DWithin(r.geometry, ST_SetSRID(ST_Point(:lon, :lat), 4326), 0.002)', {
+              lon: longitude,
+              lat: latitude,
+            })
             .orderBy('r.geometry <-> ST_SetSRID(ST_Point(:lon, :lat), 4326)')
-            .limit(1)
-            .getRawOne();
+            .limit(8)
+            .getRawMany();
         } catch {}
       }
-      if (!row && typeof this.dataSource?.query === 'function') {
+      if (rows.length === 0 && typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-        const rows: any[] = await this.dataSource.query(
-          `SELECT name, ref
+        rows = await this.dataSource.query(
+          `SELECT
+             name,
+             ref,
+             highway,
+             ST_Distance(geometry::geography, ST_SetSRID(ST_Point($1, $2), 4326)::geography) AS distance_meters,
+             CASE
+               WHEN GeometryType(geometry) = 'LINESTRING'
+                 AND ST_Length(geometry::geography) > 0.5
+               THEN DEGREES(
+                 ST_Azimuth(
+                   ST_LineInterpolatePoint(
+                     geometry,
+                     GREATEST(
+                       0.0,
+                       ST_LineLocatePoint(geometry, ST_SetSRID(ST_Point($1, $2), 4326))
+                         - LEAST(0.5, 5.0 / GREATEST(ST_Length(geometry::geography), 1.0))
+                     )
+                   )::geography,
+                   ST_LineInterpolatePoint(
+                     geometry,
+                     LEAST(
+                       1.0,
+                       ST_LineLocatePoint(geometry, ST_SetSRID(ST_Point($1, $2), 4326))
+                         + LEAST(0.5, 5.0 / GREATEST(ST_Length(geometry::geography), 1.0))
+                     )
+                   )::geography
+                 )
+               )
+               ELSE NULL
+             END AS bearing_degrees
            FROM osm_roads
-           WHERE name IS NOT NULL
-             AND ST_DWithin(geometry, ST_SetSRID(ST_Point($1, $2), 4326), 0.002)
+           WHERE ST_DWithin(geometry, ST_SetSRID(ST_Point($1, $2), 4326), 0.002)
            ORDER BY geometry <-> ST_SetSRID(ST_Point($1, $2), 4326)
-           LIMIT 1`,
+           LIMIT 8`,
           [longitude, latitude],
         );
-        if (rows.length > 0) row = rows[0];
       }
-      if (row && row.name) {
-        const canonical = formatCanonicalRoadName(row.name);
-        if (canonical && isCleanVietnameseRoadName(canonical)) {
-          return canonical;
-        }
-      }
-      return null;
+
+      return extractRoadContextFromRows(rows);
     } catch (err: any) {
-      this.logger.warn(`queryNearestRoad query error: ${err?.message}`);
-      return null;
+      this.logger.warn(`queryNearestRoadContext query error: ${err?.message}`);
+      return emptyContext;
     }
   }
 }

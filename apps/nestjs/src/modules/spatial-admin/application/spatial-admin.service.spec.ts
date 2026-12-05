@@ -33,6 +33,9 @@ describe('SpatialAdminService', () => {
           {
             name: 'Đường Võ Văn Ngân',
             ref: 'Đ. Võ Văn Ngân',
+            highway: 'primary',
+            distance_meters: '5.4',
+            bearing_degrees: '222.1',
           },
         ]);
 
@@ -42,6 +45,17 @@ describe('SpatialAdminService', () => {
         latitude: 10.8505,
         longitude: 106.7719,
         roadName: 'Đường Võ Văn Ngân',
+        roadBearingDegrees: 42,
+        roadAxisBearings: [42, 222],
+        nearbyRoadAxes: [
+          {
+            roadName: 'Đường Võ Văn Ngân',
+            highway: 'primary',
+            bearingDegrees: 42,
+            oppositeBearingDegrees: 222,
+            distanceMeters: 5.4,
+          },
+        ],
         communeCode: '26801',
         communeName: 'Phường Thủ Đức',
         communeType: 'WARD',
@@ -106,6 +120,9 @@ describe('SpatialAdminService', () => {
       const result = await service.resolveLocation(10.791, 106.818);
 
       expect(result.roadName).toBeNull();
+      expect(result.roadBearingDegrees).toBeNull();
+      expect(result.roadAxisBearings).toBeNull();
+      expect(result.nearbyRoadAxes).toEqual([]);
       expect(result.communeCode).toBe('26919');
       expect(result.communeName).toBe('Phường Long Phước');
       expect(result.provinceName).toBe('Thành phố Hồ Chí Minh');
