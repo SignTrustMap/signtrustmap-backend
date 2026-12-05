@@ -57,7 +57,6 @@ interface ForeignKeyConstraintRow {
   constraint_name: string;
   child_table: string;
   child_column: string;
-  child_not_null: boolean;
   parent_table: string;
   parent_column: string;
 }
@@ -68,11 +67,118 @@ interface ForeignKeyEdge {
   parentTable: string;
   childColumns: string[];
   parentColumns: string[];
-  isNullable: boolean;
+  castToText?: boolean;
 }
 
 const RECURSIVE_DELETE_CHUNK_SIZE = 500;
-const PG_NULLABLE_UPDATE_FALLBACK_CODES = new Set(['23502', '23505', '23514']);
+
+const POLYMORPHIC_REFERENCE_EDGES: ReadonlyArray<{
+  parentTable: string;
+  parentColumn: string;
+  childTable: string;
+  childColumn: string;
+  castToText?: boolean;
+}> = [
+  // moderation_cases.target_entity_id (uuid) -> polymorphic targets
+  {
+    parentTable: 'new_sign_type_reports',
+    parentColumn: 'id',
+    childTable: 'moderation_cases',
+    childColumn: 'target_entity_id',
+  },
+  {
+    parentTable: 'unverified_sign_candidates',
+    parentColumn: 'id',
+    childTable: 'moderation_cases',
+    childColumn: 'target_entity_id',
+  },
+  {
+    parentTable: 'revalidation_tasks',
+    parentColumn: 'id',
+    childTable: 'moderation_cases',
+    childColumn: 'target_entity_id',
+  },
+  {
+    parentTable: 'verified_traffic_signs',
+    parentColumn: 'id',
+    childTable: 'moderation_cases',
+    childColumn: 'target_entity_id',
+  },
+  // reviewer_quest_claims.target_id (uuid)
+  {
+    parentTable: 'unverified_sign_candidates',
+    parentColumn: 'id',
+    childTable: 'reviewer_quest_claims',
+    childColumn: 'target_id',
+  },
+  {
+    parentTable: 'revalidation_tasks',
+    parentColumn: 'id',
+    childTable: 'reviewer_quest_claims',
+    childColumn: 'target_id',
+  },
+  // surveyor_reputation_history.reference_entity_id (uuid)
+  {
+    parentTable: 'unverified_sign_candidates',
+    parentColumn: 'id',
+    childTable: 'surveyor_reputation_history',
+    childColumn: 'reference_entity_id',
+  },
+  {
+    parentTable: 'verified_traffic_signs',
+    parentColumn: 'id',
+    childTable: 'surveyor_reputation_history',
+    childColumn: 'reference_entity_id',
+  },
+  {
+    parentTable: 'revalidation_tasks',
+    parentColumn: 'id',
+    childTable: 'surveyor_reputation_history',
+    childColumn: 'reference_entity_id',
+  },
+  {
+    parentTable: 'new_sign_type_reports',
+    parentColumn: 'id',
+    childTable: 'surveyor_reputation_history',
+    childColumn: 'reference_entity_id',
+  },
+  // notifications.related_entity_id (varchar)
+  {
+    parentTable: 'new_sign_type_reports',
+    parentColumn: 'id',
+    childTable: 'notifications',
+    childColumn: 'related_entity_id',
+    castToText: true,
+  },
+  {
+    parentTable: 'unverified_sign_candidates',
+    parentColumn: 'id',
+    childTable: 'notifications',
+    childColumn: 'related_entity_id',
+    castToText: true,
+  },
+  {
+    parentTable: 'verified_traffic_signs',
+    parentColumn: 'id',
+    childTable: 'notifications',
+    childColumn: 'related_entity_id',
+    castToText: true,
+  },
+  {
+    parentTable: 'revalidation_tasks',
+    parentColumn: 'id',
+    childTable: 'notifications',
+    childColumn: 'related_entity_id',
+    castToText: true,
+  },
+  {
+    parentTable: 'moderation_cases',
+    parentColumn: 'id',
+    childTable: 'notifications',
+    childColumn: 'related_entity_id',
+    castToText: true,
+  },
+];
 
 @Injectable()
 export class CatalogService {
@@ -475,7 +581,6 @@ export class CatalogService {
       const incomingFksByParent = await this.loadForeignKeyGraph(manager);
       const rootFks = incomingFksByParent.get('traffic_sign_types') ?? [];
       const visited = new Set<string>([`traffic_sign_types|id|${JSON.stringify([id])}`]);
-      const savepointCounter = { value: 0 };
 
       if (rootFks.length > 0) {
         const neededCols = Array.from(new Set(rootFks.flatMap((fk) => fk.parentColumns)));
@@ -495,7 +600,6 @@ export class CatalogService {
             'traffic_sign_types',
             rootRows,
             visited,
-            savepointCounter,
           );
         }
       }
@@ -579,7 +683,6 @@ export class CatalogService {
          c.conname AS constraint_name,
          child_tbl.relname AS child_table,
          child_col.attname AS child_column,
-         child_col.attnotnull AS child_not_null,
          parent_tbl.relname AS parent_table,
          parent_col.attname AS parent_column
        FROM pg_constraint c
@@ -607,26 +710,38 @@ export class CatalogService {
           parentTable: row.parent_table,
           childColumns: [],
           parentColumns: [],
-          isNullable: true,
         };
         byConstraint.set(key, edge);
       }
       edge.childColumns.push(row.child_column);
       edge.parentColumns.push(row.parent_column);
-      if (row.child_not_null) {
-        edge.isNullable = false;
-      }
     }
 
     const incomingFksByParent = new Map<string, ForeignKeyEdge[]>();
-    for (const edge of byConstraint.values()) {
+    const addEdge = (edge: ForeignKeyEdge) => {
       const list = incomingFksByParent.get(edge.parentTable);
       if (list) {
         list.push(edge);
       } else {
         incomingFksByParent.set(edge.parentTable, [edge]);
       }
+    };
+
+    for (const edge of byConstraint.values()) {
+      addEdge(edge);
     }
+
+    for (const poly of POLYMORPHIC_REFERENCE_EDGES) {
+      addEdge({
+        constraintName: `poly_${poly.childTable}_${poly.childColumn}_${poly.parentTable}`,
+        childTable: poly.childTable,
+        parentTable: poly.parentTable,
+        childColumns: [poly.childColumn],
+        parentColumns: [poly.parentColumn],
+        castToText: poly.castToText,
+      });
+    }
+
     return incomingFksByParent;
   }
 
@@ -636,68 +751,21 @@ export class CatalogService {
     parentTable: string,
     parentRows: Array<Record<string, unknown>>,
     visited: Set<string>,
-    savepointCounter: { value: number },
   ): Promise<void> {
     const incomingFks = incomingFksByParent.get(parentTable) ?? [];
     if (incomingFks.length === 0 || parentRows.length === 0) {
       return;
     }
 
-    const nullableFks = incomingFks.filter((fk) => fk.isNullable);
-    const nonNullableFks = incomingFks.filter((fk) => !fk.isNullable);
+    // Recursively delete all rows referencing this parent (both nullable and non-nullable FKs
+    // as well as polymorphic references) so no orphaned or null-referenced records remain.
+    for (const fk of incomingFks) {
+      const rawTuples = this.extractDistinctTuples(parentRows, fk.parentColumns);
+      if (rawTuples.length === 0) continue;
 
-    // Null out nullable FKs first to break cycles and preserve unrelated rows;
-    // fall back to recursive deletion if a CHECK/UNIQUE/NOT NULL constraint rejects NULL.
-    for (const fk of nullableFks) {
-      const refTuples = this.extractDistinctTuples(parentRows, fk.parentColumns);
-      if (refTuples.length === 0) continue;
-
-      const setClause = fk.childColumns.map((col) => `${this.quoteIdent(col)} = NULL`).join(', ');
-      const childIdent = this.quoteIdent(fk.childTable);
-      const savepointName = `sp_hard_del_${savepointCounter.value++}`;
-      let fallbackToDelete = false;
-
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: savepoint for nullable FK cleanup fallback
-      await manager.query(`SAVEPOINT ${savepointName}`);
-      try {
-        for (const chunk of this.chunkArray(refTuples)) {
-          const { clause, params } = this.buildTupleInClause(fk.childColumns, chunk);
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: nullable FK cleanup before hard delete
-          await manager.query(`UPDATE ${childIdent} SET ${setClause} WHERE ${clause}`, params);
-        }
-        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: release savepoint after nullable FK cleanup
-        await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
-      } catch (err: unknown) {
-        const pgErr = err as { code?: string; driverError?: { code?: string } };
-        const code = pgErr?.code ?? pgErr?.driverError?.code;
-        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: rollback savepoint on constraint error
-        await manager.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
-        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: release savepoint after rollback
-        await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
-        if (code && PG_NULLABLE_UPDATE_FALLBACK_CODES.has(code)) {
-          fallbackToDelete = true;
-        } else {
-          throw err;
-        }
-      }
-
-      if (fallbackToDelete) {
-        await this.deleteRowsRecursively(
-          manager,
-          incomingFksByParent,
-          fk.childTable,
-          fk.childColumns,
-          refTuples,
-          visited,
-          savepointCounter,
-        );
-      }
-    }
-
-    // Recursively delete rows referencing this parent via non-nullable FKs
-    for (const fk of nonNullableFks) {
-      const refTuples = this.extractDistinctTuples(parentRows, fk.parentColumns);
-      if (refTuples.length === 0) continue;
+      const refTuples = fk.castToText
+        ? rawTuples.map((tuple) => tuple.map((val) => String(val)))
+        : rawTuples;
 
       await this.deleteRowsRecursively(
         manager,
@@ -706,7 +774,6 @@ export class CatalogService {
         fk.childColumns,
         refTuples,
         visited,
-        savepointCounter,
       );
     }
   }
@@ -718,7 +785,6 @@ export class CatalogService {
     matchColumns: string[],
     tuples: unknown[][],
     visited: Set<string>,
-    savepointCounter: { value: number },
   ): Promise<void> {
     const colKey = matchColumns.join(',');
     const uniqueTuples: unknown[][] = [];
@@ -770,7 +836,6 @@ export class CatalogService {
           table,
           unvisitedRows,
           visited,
-          savepointCounter,
         );
       }
     }
