@@ -151,6 +151,53 @@ describe('BountyBoardService', () => {
         }),
       ).rejects.toThrow('no eligible evidence');
     });
+
+    it('allows two different reviewers to claim the same quest concurrently, while blocking duplicate claims by the same reviewer', async () => {
+      candidateRepo.findOne.mockResolvedValue({
+        id: 'candidate-shared',
+        status: 'IN_CONSENSUS',
+        bountyCredits: 10,
+        votesCount: 1,
+        submission: { surveyorId: 'surveyor-other' },
+      });
+
+      const activeClaims: Array<{ reviewerId: string; targetId: string; targetType: QuestTargetType; status: QuestClaimStatus; expiresAt: Date }> = [];
+      questRepo.findOne.mockImplementation(async ({ where }: any) => {
+        return (
+          activeClaims.find(
+            (c) =>
+              (!where.reviewerId || c.reviewerId === where.reviewerId) &&
+              c.targetId === where.targetId &&
+              c.targetType === where.targetType &&
+              c.status === where.status,
+          ) ?? null
+        );
+      });
+      questRepo.save.mockImplementation(async (c: any) => {
+        const saved = { id: `claim-${activeClaims.length + 1}`, ...c };
+        activeClaims.push(saved);
+        return saved;
+      });
+
+      const claim1 = await service.claimQuest('reviewer-1', {
+        targetType: QuestTargetType.CANDIDATE_VALIDATION,
+        targetId: 'candidate-shared',
+      });
+      const claim2 = await service.claimQuest('reviewer-2', {
+        targetType: QuestTargetType.CANDIDATE_VALIDATION,
+        targetId: 'candidate-shared',
+      });
+
+      expect(claim1.reviewerId).toBe('reviewer-1');
+      expect(claim2.reviewerId).toBe('reviewer-2');
+
+      await expect(
+        service.claimQuest('reviewer-1', {
+          targetType: QuestTargetType.CANDIDATE_VALIDATION,
+          targetId: 'candidate-shared',
+        }),
+      ).rejects.toThrow('already claimed this verification quest');
+    });
   });
 
   describe('getAvailableQuests', () => {
@@ -222,6 +269,16 @@ describe('BountyBoardService', () => {
       expect(dataSource.query).toHaveBeenNthCalledWith(
         2,
         expect.stringContaining('FROM revalidation_evidences ev'),
+        ['reviewer-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('AND rqc.reviewer_id = $1'),
+        ['reviewer-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('AND rqc.reviewer_id = $1'),
         ['reviewer-1'],
       );
     });

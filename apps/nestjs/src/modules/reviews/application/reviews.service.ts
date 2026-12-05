@@ -394,6 +394,28 @@ export class ReviewsService {
     }
   }
 
+  private async releaseRemainingCandidateQuestClaims(candidateId: string): Promise<void> {
+    if (!this.questClaimRepo || typeof this.questClaimRepo.update !== 'function') {
+      return;
+    }
+    try {
+      await this.questClaimRepo.update(
+        {
+          targetType: QuestTargetType.CANDIDATE_VALIDATION,
+          targetId: candidateId,
+          status: QuestClaimStatus.CLAIMED,
+        },
+        {
+          status: QuestClaimStatus.ABANDONED,
+          penaltyApplied: false,
+          penaltyNotes: 'Quest closed after consensus was reached.',
+        },
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to release remaining quest claims for candidate ${candidateId}: ${err?.message}`);
+    }
+  }
+
   async vote(reviewerId: string, candidateId: string, dto: VoteDto, allowSelfReview = false) {
     const candidate = await this.candidateRepo.findOne({
       where: { id: candidateId },
@@ -616,6 +638,9 @@ export class ReviewsService {
     // trigger consensus evaluation (fire-and-forget style but await to surface log if needed)
     let consensusLog = null;
     try { consensusLog = await this.consensusService.evaluate(candidateId); } catch (e) { /* consensus failure must not rollback the vote */ }
+    if (consensusLog) {
+      await this.releaseRemainingCandidateQuestClaims(candidateId);
+    }
 
     // Advance daily task progress for review contribution
     if (this.dailyTasksService) {
@@ -1965,6 +1990,9 @@ export class ReviewsService {
     // Consensus may still evaluate (but vote=0 usually does not tip the outcome)
     let consensusLog: any = null;
     try { consensusLog = await this.consensusService.evaluate(candidateId); } catch {}
+    if (consensusLog) {
+      await this.releaseRemainingCandidateQuestClaims(candidateId);
+    }
     return { review: saved, consensusLog };
   }
   // -- Flow 14: Active Learning orchestration stubs --

@@ -568,6 +568,28 @@ export class RevalidationService {
     }
   }
 
+  private async releaseRemainingRevalidationQuestClaims(taskId: string): Promise<void> {
+    if (!this.questClaims || typeof this.questClaims.update !== 'function') {
+      return;
+    }
+    try {
+      await this.questClaims.update(
+        {
+          targetType: QuestTargetType.REVALIDATION_TASK,
+          targetId: taskId,
+          status: QuestClaimStatus.CLAIMED,
+        },
+        {
+          status: QuestClaimStatus.ABANDONED,
+          penaltyApplied: false,
+          penaltyNotes: 'Quest closed after consensus was reached.',
+        },
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to release remaining quest claims for revalidation task ${taskId}: ${err?.message}`);
+    }
+  }
+
   private assertDecision(v: string): RevalDecision {
     const allowed = Object.values(RevalDecision);
     if (!allowed.includes(v as RevalDecision)) throw new BadRequestException('decision must be one of ' + allowed.join(', ') + ', got "' + v + '"');
@@ -1289,6 +1311,9 @@ export class RevalidationService {
     let consensus: RevalidationConsensusSummary | null = null;
     try { consensus = await this.evaluateRevalidationConsensus(ev.taskId); }
     catch (e: any) { this.logger.warn('auto consensus failed for task ' + ev.taskId + ': ' + e?.message); }
+    if (consensus?.evaluated) {
+      await this.releaseRemainingRevalidationQuestClaims(ev.taskId);
+    }
     return { vote: saved, consensus };
   }
   async listDecisions(evidenceId: string) {

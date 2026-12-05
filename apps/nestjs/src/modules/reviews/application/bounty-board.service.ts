@@ -95,12 +95,6 @@ export class BountyBoardService {
         .andWhere((qb) => `EXISTS ${qb.subQuery().select('1').from(RevalidationEvidence, 'evidence')
           .where('evidence.taskId = quest.id').getQuery()}`);
 
-    board.andWhere((qb) => `NOT EXISTS ${qb.subQuery().select('1').from(ReviewerQuestClaim, 'claim')
-      .where('claim.targetId = quest.id')
-      .andWhere('claim.targetType = :targetType')
-      .andWhere('claim.status = :claimed')
-      .andWhere('claim.expiresAt > NOW()').getQuery()}`, { targetType, claimed: QuestClaimStatus.CLAIMED });
-
     const total = await board.getCount();
     const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
     const quests = await board.select('quest.id', 'targetId')
@@ -227,6 +221,7 @@ export class BountyBoardService {
             SELECT 1 FROM reviewer_quest_claims rqc 
             WHERE rqc.target_id = c.id 
               AND rqc.target_type = 'CANDIDATE_VALIDATION' 
+              AND rqc.reviewer_id = $${hasCoords ? 3 : 1}
               AND rqc.status = 'CLAIMED' 
               AND rqc.expires_at > NOW()
           )
@@ -335,6 +330,7 @@ export class BountyBoardService {
             SELECT 1 FROM reviewer_quest_claims rqc 
             WHERE rqc.target_id = rt.id 
               AND rqc.target_type = 'REVALIDATION_TASK' 
+              AND rqc.reviewer_id = $${taskUserParamIdx}
               AND rqc.status = 'CLAIMED' 
               AND rqc.expires_at > NOW()
           )
@@ -885,9 +881,11 @@ export class BountyBoardService {
       );
     }
 
-    // Check if target is already claimed by anyone and still active
+    // Prevent the same reviewer from double-claiming an active quest; other reviewers
+    // may still claim the same target concurrently until consensus is reached.
     const existingActiveClaim = await this.questRepo.findOne({
       where: {
+        reviewerId: userId,
         targetId: dto.targetId,
         targetType: dto.targetType,
         status: QuestClaimStatus.CLAIMED,
@@ -895,10 +893,7 @@ export class BountyBoardService {
     });
 
     if (existingActiveClaim && new Date(existingActiveClaim.expiresAt) > new Date()) {
-      if (existingActiveClaim.reviewerId === userId) {
-        throw new ConflictException('You have already claimed this verification quest.');
-      }
-      throw new ConflictException('This quest is currently claimed by another reviewer.');
+      throw new ConflictException('You have already claimed this verification quest.');
     }
 
     let baseReward = 10;
