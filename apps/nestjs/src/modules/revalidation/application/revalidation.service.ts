@@ -23,6 +23,7 @@ import { ReviewerQuestClaim, QuestClaimStatus, QuestTargetType } from '../../rev
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { decodeMedia, validateFileSignature } from '../../survey/domain/media-validator';
 import { MediaFileType } from '../../survey/domain/submission-contract';
+import { bearingToCardinalDirection } from '../../sign-map/domain/cardinal-direction';
 
 const DEFAULT_MIN_VOTES_REQUIRED = 1;
 const DEFAULT_MAX_PROXIMITY_METERS = 50;
@@ -296,6 +297,35 @@ export class RevalidationService {
       ? cleanObject
       : `stm-sign-crops/${cleanObject}`;
     return `https://s3.signmap.site/${cleanKey}`;
+  }
+
+  toStorageKey(rawUrl?: string | null, taskId?: string): string | null {
+    if (!rawUrl) return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      try {
+        const pathname = new URL(trimmed).pathname.replace(/^\/+/, '');
+        if (!pathname) return null;
+        return pathname.includes('/') ? pathname : `stm-sign-crops/${pathname}`;
+      } catch {
+        return null;
+      }
+    }
+    let objectKey = trimmed;
+    if (
+      trimmed.startsWith('file:') ||
+      trimmed.startsWith('content:') ||
+      trimmed.startsWith('device:') ||
+      trimmed.startsWith('/')
+    ) {
+      const clean = trimmed.replace(/^(?:file:\/\/(?:\/)?|content:\/\/|device:\/\/)?/, '');
+      const filename = clean.split('/').pop()?.split('?')[0] || `${randomUUID()}.jpg`;
+      objectKey = taskId ? `revalidation/${taskId}/${filename}` : `revalidation/${filename}`;
+    }
+    const cleanObject = objectKey.replace(/^\/+/, '');
+    if (!cleanObject) return null;
+    return cleanObject.startsWith('stm-sign-crops/') ? cleanObject : `stm-sign-crops/${cleanObject}`;
   }
 
   async getTask(id: string) {
@@ -734,6 +764,7 @@ export class RevalidationService {
         : 'STILL_ACTIVE';
 
     let mediaUrl: string | null = dto.mediaUrl?.trim() ? dto.mediaUrl.trim() : null;
+    let storageKey: string | null = null;
     if (file) {
       const maxEvidenceMb = this.paramService
         ? await this.paramService.getNumber('revalidation.max_evidence_size_mb', 20)
@@ -758,14 +789,17 @@ export class RevalidationService {
       }
       const key = 'revalidation/' + taskId + '/' + randomUUID() + '-' + file.originalname;
       await this.storage.putObject('stm-sign-crops', key, file.buffer, file.mimetype);
+      storageKey = `stm-sign-crops/${key}`;
       mediaUrl = this.toS3Url(key, taskId);
     } else if (mediaUrl) {
+      storageKey = this.toStorageKey(mediaUrl, taskId);
       mediaUrl = this.toS3Url(mediaUrl, taskId);
     }
     if (!mediaUrl && evidenceType === 'CHANGED') {
       throw new BadRequestException('Provide mediaUrl or upload a file');
     }
     const id = randomUUID();
+    const submissionId: string | null = evidenceType === 'CHANGED' && storageKey ? randomUUID() : null;
     let effectiveRecentCount = recentCount;
     await this.dataSource.transaction(async (manager) => {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
@@ -814,11 +848,38 @@ export class RevalidationService {
           'You have already submitted active evidence for this revalidation task (duplicate submission rejected)',
         );
       }
+      if (submissionId && storageKey) {
+        const cardinalDirection = bearingToCardinalDirection(
+          dto.headingDegrees != null ? Number(dto.headingDegrees) : null,
+        );
+        const submissionNote = `Revalidation CHANGED evidence (task=${taskId}, sign=${task.verifiedSignId}, evidence=${id}) GPS: ${lat}, ${lon}`;
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        await manager.query(
+          `INSERT INTO survey_submissions
+             (id, surveyor_id, submission_type, status, captured_at, coordinate_source, cardinal_direction, note)
+           VALUES ($1, $2, 'SINGLE_IMAGE'::submission_type, 'QUEUED'::submission_status, now(), 'DEVICE_GPS'::coordinate_source, $3, $4)`,
+          [submissionId, userId, cardinalDirection, submissionNote],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        await manager.query(
+          `INSERT INTO submission_media_files
+             (id, submission_id, media_type, file_url, file_size_bytes)
+           VALUES ($1, $2, 'IMAGE'::media_file_type, $3, $4)`,
+          [randomUUID(), submissionId, storageKey, file ? String(file.size) : null],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        await manager.query(
+          `INSERT INTO submission_status_history
+             (submission_id, old_status, new_status, note)
+           VALUES ($1, NULL, 'QUEUED'::submission_status, $2)`,
+          [submissionId, `Queued from revalidation CHANGED evidence for task ${taskId}`],
+        );
+      }
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
       await manager.query(
         `INSERT INTO revalidation_evidences
-           (id, task_id, user_id, media_url, location, evidence_type, is_live_capture, accuracy_meters, heading_degrees)
-         VALUES ($1, $2, $3, $4, ST_SetSRID(ST_MakePoint($5, $6), 4326), $7, $8, $9, $10)`,
+           (id, task_id, user_id, media_url, location, evidence_type, is_live_capture, accuracy_meters, heading_degrees, submission_id)
+         VALUES ($1, $2, $3, $4, ST_SetSRID(ST_MakePoint($5, $6), 4326), $7, $8, $9, $10, $11)`,
         [
           id,
           taskId,
@@ -830,6 +891,7 @@ export class RevalidationService {
           Boolean(dto.isLiveCapture),
           dto.accuracyMeters != null ? Number(dto.accuracyMeters) : null,
           dto.headingDegrees != null ? Number(dto.headingDegrees) : null,
+          submissionId,
         ],
       );
       if (lockedTasks[0].status === TaskStatus.OPEN) {
@@ -849,32 +911,20 @@ export class RevalidationService {
     // Complete active bounty quest claim if applicable
     await this.completeRevalidationQuestClaim(matchedClaim);
 
-    if (evidenceType === 'CHANGED' && mediaUrl && this.aiInferenceService) {
-      this.aiInferenceService
-        .classifyEarly({
-          mediaUrl,
-          signId: task.verifiedSignId,
-          taskId: task.id,
-        })
-        .then((aiResult) => {
-          if (aiResult) {
-            this.logger.log(
-              `Early classification dispatched for CHANGED evidence on task ${taskId}: class=${aiResult.className}, code=${aiResult.standardCode}, conf=${aiResult.confidence}`,
-            );
-          }
-        })
-        .catch((err) => {
-          this.logger.warn(`Early classification on CHANGED evidence failed for task ${taskId}: ${err?.message}`);
-        });
+    if (submissionId) {
+      this.logger.log(
+        `Queued CHANGED revalidation evidence ${id} on task ${taskId} into AI pipeline as submission ${submissionId} (${storageKey})`,
+      );
     }
 
     const saved = await this.evidences.findOne({ where: { id } });
     return {
-      ...(saved ?? { id, taskId, userId, mediaUrl, evidenceType, latitude: lat, longitude: lon }),
+      ...(saved ?? { id, taskId, userId, mediaUrl, evidenceType, latitude: lat, longitude: lon, submissionId }),
       mediaUrl,
       latitude: lat,
       longitude: lon,
       evidenceType,
+      submissionId,
       isLiveCapture: Boolean(dto.isLiveCapture),
       accuracyMeters: dto.accuracyMeters != null ? Number(dto.accuracyMeters) : null,
       headingDegrees: dto.headingDegrees != null ? Number(dto.headingDegrees) : null,
@@ -2629,6 +2679,7 @@ export class RevalidationService {
       signId: task.verifiedSignId,
       mediaUrl: targetUrl,
       classification,
+      earlyClassification: classification,
       resolvedSignTypeId,
     };
   }

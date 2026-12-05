@@ -492,15 +492,17 @@ describe('RevalidationService', () => {
       expect(manager.save).not.toHaveBeenCalled();
     });
 
-    it('dispatches early classification when submitting evidence of type CHANGED', async () => {
+    it('queues a SINGLE_IMAGE AI pipeline submission when submitting evidence of type CHANGED', async () => {
       const { tasks, query } = proximityHarness(20);
-      const mockAiService = {
-        classifyEarly: jest.fn().mockResolvedValue({
-          status: 'success',
-          className: 'Stop',
-          confidence: 0.99,
-        }),
-      };
+      const txQuery = jest.fn(async (sql: string, _params: any[] = []) => {
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('COUNT(*)::int AS cnt')) {
+          return [{ cnt: 0 }];
+        }
+        return [];
+      });
       const service = new RevalidationService(
         tasks,
         { findOne: jest.fn().mockResolvedValue(null) } as unknown as Repository<RevalidationEvidence>,
@@ -508,7 +510,7 @@ describe('RevalidationService', () => {
         {
           query,
           transaction: jest.fn((callback: any) => callback({
-            query: jest.fn().mockResolvedValue([{ status: TaskStatus.EVALUATING }]),
+            query: txQuery,
             findOne: jest.fn().mockResolvedValue(null),
             create: jest.fn((_entity: any, value: any) => value),
             save: jest.fn(async (_entity: any, value: any) => value),
@@ -517,22 +519,77 @@ describe('RevalidationService', () => {
         {} as MinioStorageService,
         {} as WalletService,
         {} as NotificationsService,
-        undefined,
-        undefined,
-        mockAiService as any,
       );
       const result = await service.submitEvidence('task-id', 'surveyor-id', {
         latitude: 21.02851,
         longitude: 105.83419,
+        headingDegrees: 90,
         mediaUrl: 'revalidation/task-id/changed-sign.jpg',
         evidenceType: 'CHANGED',
       });
       expect(result.evidenceType).toBe('CHANGED');
-      expect(mockAiService.classifyEarly).toHaveBeenCalledWith({
-        mediaUrl: 'https://s3.signmap.site/stm-sign-crops/revalidation/task-id/changed-sign.jpg',
-        signId: 'sign-id',
-        taskId: 'task-id',
+      expect(result.submissionId).toBeTruthy();
+
+      const submissionCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO survey_submissions'));
+      expect(submissionCall).toBeDefined();
+      expect(submissionCall![0]).toContain("'SINGLE_IMAGE'::submission_type");
+      expect(submissionCall![0]).toContain("'QUEUED'::submission_status");
+      expect(submissionCall![1][0]).toBe(result.submissionId);
+      expect(submissionCall![1][1]).toBe('surveyor-id');
+      expect(submissionCall![1][2]).toBe('E');
+      expect(submissionCall![1][3]).toContain('GPS: 21.02851, 105.83419');
+
+      const mediaCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO submission_media_files'));
+      expect(mediaCall).toBeDefined();
+      expect(mediaCall![1][1]).toBe(result.submissionId);
+      expect(mediaCall![1][2]).toBe('stm-sign-crops/revalidation/task-id/changed-sign.jpg');
+
+      const historyCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO submission_status_history'));
+      expect(historyCall).toBeDefined();
+      expect(historyCall![1][0]).toBe(result.submissionId);
+
+      const evidenceCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO revalidation_evidences'));
+      expect(evidenceCall).toBeDefined();
+      expect(evidenceCall![1][10]).toBe(result.submissionId);
+    });
+
+    it('does not queue an AI pipeline submission for STILL_ACTIVE evidence', async () => {
+      const { tasks, query } = proximityHarness(20);
+      const txQuery = jest.fn(async (sql: string) => {
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('COUNT(*)::int AS cnt')) {
+          return [{ cnt: 0 }];
+        }
+        return [];
       });
+      const service = new RevalidationService(
+        tasks,
+        { findOne: jest.fn().mockResolvedValue(null) } as unknown as Repository<RevalidationEvidence>,
+        {} as Repository<RevalidationDecision>,
+        {
+          query,
+          transaction: jest.fn((callback: any) => callback({
+            query: txQuery,
+            findOne: jest.fn().mockResolvedValue(null),
+            create: jest.fn((_entity: any, value: any) => value),
+            save: jest.fn(async (_entity: any, value: any) => value),
+          })),
+        } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+      const result = await service.submitEvidence('task-id', 'surveyor-id', {
+        latitude: 21.02851,
+        longitude: 105.83419,
+        mediaUrl: 'revalidation/task-id/active-sign.jpg',
+        evidenceType: 'STILL_ACTIVE',
+      });
+      expect(result.evidenceType).toBe('STILL_ACTIVE');
+      expect(result.submissionId).toBeNull();
+      expect(txQuery.mock.calls.some(([sql]) => sql.includes('INSERT INTO survey_submissions'))).toBe(false);
     });
   });
 

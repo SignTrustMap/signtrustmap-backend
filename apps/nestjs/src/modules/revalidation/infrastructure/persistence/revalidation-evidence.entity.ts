@@ -38,6 +38,9 @@ export class RevalidationEvidence {
   @Column({ name: 'heading_degrees', type: 'float', nullable: true })
   headingDegrees?: number | null;
 
+  @Column({ name: 'submission_id', type: 'uuid', nullable: true })
+  submissionId?: string | null;
+
   @CreateDateColumn({ name: 'submitted_at', type: 'timestamptz' })
   submittedAt: Date;
 }
