@@ -37,6 +37,9 @@ export class TrafficSignType {
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
+  @Column({ name: 'is_deleted', type: 'boolean', default: false, select: false })
+  isDeleted: boolean;
+
   @Column({
     name: 'allowed_vehicles',
     type: 'text',

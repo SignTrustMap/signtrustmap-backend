@@ -3,8 +3,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 
 export class SubmitEvidenceDto {
-  // One of mediaUrl (already uploaded) OR file upload via multipart; DTO keeps non-file fields
-  @ApiPropertyOptional({ description: 'Pre-uploaded media URL (if not using multipart file upload)' })
+  // One of mediaUrl (already uploaded) OR file upload via multipart; optional when evidenceType is STILL_ACTIVE
+  @ApiPropertyOptional({ description: 'Pre-uploaded media URL (if not using multipart file upload). Optional when evidenceType is STILL_ACTIVE.' })
   @IsOptional() @IsString() mediaUrl?: string;
 
   @ApiProperty({ description: 'Latitude of surveyor at capture time', example: 10.77689 })

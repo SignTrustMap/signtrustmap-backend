@@ -99,7 +99,8 @@ describe('CatalogService', () => {
       size: 10,
     });
 
-    expect(query.where).toHaveBeenCalledWith('signType.isActive = :isActive', {
+    expect(query.where).toHaveBeenCalledWith('signType.isDeleted = FALSE');
+    expect(query.andWhere).toHaveBeenCalledWith('signType.isActive = :isActive', {
       isActive: true,
     });
     expect(query.andWhere).toHaveBeenCalledWith(
@@ -121,6 +122,118 @@ describe('CatalogService', () => {
       size: 10,
       totalElements: 23,
       totalPages: 3,
+    });
+  });
+
+  it('marks a sign type deleted and inactive without removing its record', async () => {
+    signTypes.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
+
+    await expect(service.deleteSignType(42)).resolves.toMatchObject({ deleted: true, id: 42 });
+
+    expect(signTypes.update).toHaveBeenCalledWith(
+      { id: 42, isDeleted: false },
+      { isDeleted: true, isActive: false, updatedAt: expect.any(Date) },
+    );
+    expect(signTypes.delete).not.toHaveBeenCalled();
+    expect(signTypes.remove).not.toHaveBeenCalled();
+  });
+
+  it('allows retrying a soft delete and rejects an unknown sign type ID', async () => {
+    signTypes.update.mockResolvedValue({ affected: 0, raw: [], generatedMaps: [] });
+    signTypes.existsBy.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    await expect(service.deleteSignType(42)).resolves.toMatchObject({ deleted: true, id: 42 });
+    await expect(service.deleteSignType(43)).rejects.toThrow('TrafficSignType #43 not found');
+    expect(signTypes.existsBy).toHaveBeenCalledWith({ id: 42, isDeleted: true });
+  });
+
+  it('hard-deletes a sign type, cleans up references and child records, and returns hardDeleted=true', async () => {
+    const typeRepository = repository<TrafficSignType>();
+    typeRepository.findOne.mockResolvedValue(
+      entity<TrafficSignType>({ id: 42, signCode: 'P.102', isDeleted: true }),
+    );
+    typeRepository.delete.mockResolvedValue({ affected: 1, raw: [] });
+    const managerQuery = jest.fn(async (sql: string) => {
+      if (sql.includes('COUNT(*)::int')) return [{ cnt: 0 }];
+      return [];
+    });
+    const manager = {
+      getRepository: jest.fn(() => typeRepository),
+      query: managerQuery,
+    } as unknown as EntityManager;
+    (dataSource.transaction as jest.Mock).mockImplementation(
+      (callback: (transactionManager: EntityManager) => unknown) => callback(manager),
+    );
+
+    const res = await service.hardDeleteSignType(42);
+
+    expect(res).toEqual({ deleted: true, hardDeleted: true, id: 42, signCode: 'P.102' });
+    expect(typeRepository.findOne).toHaveBeenCalledWith({ where: { id: 42 } });
+    expect(managerQuery).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM "sign_type_images"'),
+      [42],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM "sign_type_ai_prompts"'),
+      [42],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM "sign_type_osm_mappings"'),
+      [42],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM "catalog_version_sign_types"'),
+      [42],
+    );
+    expect(typeRepository.delete).toHaveBeenCalledWith(42);
+  });
+
+  it('rejects hard-deleting a sign type still referenced by verified signs or candidates', async () => {
+    const typeRepository = repository<TrafficSignType>();
+    typeRepository.findOne.mockResolvedValue(
+      entity<TrafficSignType>({ id: 42, signCode: 'P.102' }),
+    );
+    const managerQuery = jest.fn(async (sql: string) => {
+      if (sql.includes('verified_traffic_signs')) return [{ cnt: 3 }];
+      if (sql.includes('unverified_sign_candidates')) return [{ cnt: 1 }];
+      return [];
+    });
+    const manager = {
+      getRepository: jest.fn(() => typeRepository),
+      query: managerQuery,
+    } as unknown as EntityManager;
+    (dataSource.transaction as jest.Mock).mockImplementation(
+      (callback: (transactionManager: EntityManager) => unknown) => callback(manager),
+    );
+
+    await expect(service.hardDeleteSignType(42)).rejects.toThrow(
+      'Cannot hard-delete TrafficSignType #42: referenced by 3 verified sign(s) and 1 candidate(s).',
+    );
+    expect(typeRepository.delete).not.toHaveBeenCalled();
+  });
+
+  it('rejects hard-deleting an unknown or invalid sign type ID', async () => {
+    const typeRepository = repository<TrafficSignType>();
+    typeRepository.findOne.mockResolvedValue(null);
+    const manager = {
+      getRepository: jest.fn(() => typeRepository),
+      query: jest.fn(),
+    } as unknown as EntityManager;
+    (dataSource.transaction as jest.Mock).mockImplementation(
+      (callback: (transactionManager: EntityManager) => unknown) => callback(manager),
+    );
+
+    await expect(service.hardDeleteSignType(0)).rejects.toThrow('TrafficSignType #0 not found');
+    await expect(service.hardDeleteSignType(999)).rejects.toThrow('TrafficSignType #999 not found');
+  });
+
+  it('excludes deleted sign types from admin detail requests', async () => {
+    signTypes.findOne.mockResolvedValue(null);
+
+    await expect(service.getSignType(42, { roles: ['ADMIN'] })).rejects.toThrow('TrafficSignType #42 not found');
+    expect(signTypes.findOne).toHaveBeenCalledWith({
+      where: { id: 42, isDeleted: false },
+      relations: ['category'],
     });
   });
 
@@ -513,6 +626,7 @@ describe('CatalogService', () => {
     });
 
     it('deleteSupportShot checks existence and removes shot', async () => {
+      signTypes.existsBy.mockResolvedValue(true);
       images.findOne.mockResolvedValueOnce(null);
       await expect(service.deleteSupportShot(1, 'img-missing')).rejects.toThrow();
 
@@ -526,6 +640,7 @@ describe('CatalogService', () => {
     });
 
     it('setSupportShotPinned updates pin status', async () => {
+      signTypes.existsBy.mockResolvedValue(true);
       images.findOne.mockResolvedValueOnce(null);
       await expect(service.setSupportShotPinned(1, 'img-missing', true)).rejects.toThrow();
 
@@ -662,7 +777,7 @@ describe('CatalogService', () => {
         undefined,
         storage,
       );
-      signTypes.findOne.mockResolvedValue(entity<TrafficSignType>({ id: 12 }));
+      signTypes.existsBy.mockResolvedValue(true);
 
       await expect(uploadService.uploadRepresentativeImage(12, {
         buffer: Buffer.from('not-an-image'),
@@ -690,7 +805,7 @@ describe('CatalogService', () => {
         undefined,
         storage,
       );
-      signTypes.findOne.mockResolvedValue(entity<TrafficSignType>({ id: 12 }));
+      signTypes.existsBy.mockResolvedValue(true);
       const file = {
         buffer: Buffer.from([0xff, 0xd8, 0xff, 0x00]),
         size: 4,
@@ -935,6 +1050,7 @@ describe('CatalogService', () => {
     return {
       find: jest.fn(),
       findOne: jest.fn(),
+      existsBy: jest.fn(),
       create: jest.fn(),
       save: jest.fn(),
       update: jest.fn(),

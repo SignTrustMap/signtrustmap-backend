@@ -41,7 +41,7 @@ export interface ListSignTypesOptions {
   size?: number;
 }
 
-export type CatalogSignType = TrafficSignType & {
+export type CatalogSignType = Omit<TrafficSignType, 'isDeleted'> & {
   aiLabelPrompt: string | null;
   osmMapping: string | null;
   representativeImageKey: string | null;
@@ -185,6 +185,7 @@ export class CatalogService {
     const query = this.signTypes
       .createQueryBuilder('signType')
       .leftJoinAndSelect('signType.category', 'category')
+      .where('signType.isDeleted = FALSE')
       .orderBy('signType.nameEn', 'ASC')
       .addOrderBy('signType.nameVi', 'ASC')
       .addOrderBy('signType.id', 'ASC')
@@ -192,7 +193,7 @@ export class CatalogService {
       .take(size);
 
     if (options.isActive !== undefined) {
-      query.where('signType.isActive = :isActive', {
+      query.andWhere('signType.isActive = :isActive', {
         isActive: options.isActive,
       });
     }
@@ -220,7 +221,7 @@ export class CatalogService {
       throw new NotFoundException(`TrafficSignType #${id} not found`);
     }
     const signType = await this.signTypes.findOne({
-      where: { id },
+      where: { id, isDeleted: false },
       relations: ['category'],
     });
     if (!signType) throw new NotFoundException(`TrafficSignType #${id} not found`);
@@ -341,8 +342,9 @@ export class CatalogService {
       const categories = manager.getRepository(SignCategory);
       const signTypes = manager.getRepository(TrafficSignType);
       const signType = await signTypes.findOne({
-        where: { id },
+        where: { id, isDeleted: false },
         relations: ['category'],
+        lock: { mode: 'pessimistic_write', tables: ['traffic_sign_types'] },
       });
       if (!signType) throw new NotFoundException(`TrafficSignType #${id} not found`);
 
@@ -422,12 +424,97 @@ export class CatalogService {
   }
 
   async deleteSignType(id: number) {
-    const signType = await this.signTypes.findOne({ where: { id } });
-    if (!signType) throw new NotFoundException(`TrafficSignType #${id} not found`);
-    signType.isActive = false;
-    signType.updatedAt = new Date();
-    await this.signTypes.save(signType);
+    if (!Number.isInteger(id) || id > 2147483647 || id < 1) {
+      throw new NotFoundException(`TrafficSignType #${id} not found`);
+    }
+    const result = await this.signTypes.update(
+      { id, isDeleted: false },
+      { isDeleted: true, isActive: false, updatedAt: new Date() },
+    );
+    if (result.affected) {
+      void this.catalogSyncService?.syncLabels();
+    } else if (!(await this.signTypes.existsBy({ id, isDeleted: true }))) {
+      throw new NotFoundException(`TrafficSignType #${id} not found`);
+    }
     return { deleted: true, id, note: 'Soft-deleted: isActive=false' };
+  }
+
+  async hardDeleteSignType(id: number) {
+    if (!Number.isInteger(id) || id > 2147483647 || id < 1) {
+      throw new NotFoundException(`TrafficSignType #${id} not found`);
+    }
+
+    const signCode = await this.dataSource.transaction(async (manager) => {
+      const signTypesRepo = manager.getRepository(TrafficSignType);
+      const signType = await signTypesRepo.findOne({ where: { id } });
+      if (!signType) {
+        throw new NotFoundException(`TrafficSignType #${id} not found`);
+      }
+
+      // Guard non-nullable foreign key references
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: cross-module FK reference guard
+      const verifiedRows: Array<{ cnt: number }> = await manager.query(
+        `SELECT COUNT(*)::int AS cnt FROM "verified_traffic_signs" WHERE "sign_type_id" = $1`,
+        [id],
+      );
+      const verifiedCount = Number(verifiedRows[0]?.cnt ?? 0);
+
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: cross-module FK reference guard
+      const candidateRows: Array<{ cnt: number }> = await manager.query(
+        `SELECT COUNT(*)::int AS cnt FROM "unverified_sign_candidates" WHERE "predicted_sign_type_id" = $1`,
+        [id],
+      );
+      const candidateCount = Number(candidateRows[0]?.cnt ?? 0);
+
+      if (verifiedCount > 0 || candidateCount > 0) {
+        throw new ConflictException(
+          `Cannot hard-delete TrafficSignType #${id}: referenced by ${verifiedCount} verified sign(s) and ${candidateCount} candidate(s).`,
+        );
+      }
+
+      // Null out nullable historical/audit foreign keys
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
+      await manager.query(
+        `UPDATE "new_sign_type_reports" SET "merged_into_sign_type_id" = NULL WHERE "merged_into_sign_type_id" = $1`,
+        [id],
+      );
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
+      await manager.query(
+        `UPDATE "candidate_reviews" SET "suggested_sign_type_id" = NULL WHERE "suggested_sign_type_id" = $1`,
+        [id],
+      );
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
+      await manager.query(
+        `UPDATE "consensus_logs" SET "verified_sign_type_id" = NULL WHERE "verified_sign_type_id" = $1`,
+        [id],
+      );
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
+      await manager.query(
+        `UPDATE "verified_sign_history" SET "previous_sign_type_id" = NULL WHERE "previous_sign_type_id" = $1`,
+        [id],
+      );
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: FK cleanup before hard delete
+      await manager.query(
+        `UPDATE "revalidation_decisions" SET "suggested_sign_type_id" = NULL WHERE "suggested_sign_type_id" = $1`,
+        [id],
+      );
+
+      // Delete owned catalog child records
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
+      await manager.query(`DELETE FROM "sign_type_images" WHERE "sign_type_id" = $1`, [id]);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
+      await manager.query(`DELETE FROM "sign_type_ai_prompts" WHERE "sign_type_id" = $1`, [id]);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
+      await manager.query(`DELETE FROM "sign_type_osm_mappings" WHERE "sign_type_id" = $1`, [id]);
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: child table cleanup before hard delete
+      await manager.query(`DELETE FROM "catalog_version_sign_types" WHERE "sign_type_id" = $1`, [id]);
+
+      await signTypesRepo.delete(id);
+      return signType.signCode;
+    });
+
+    void this.catalogSyncService?.syncLabels();
+    return { deleted: true, hardDeleted: true, id, signCode };
   }
 
   listParameters() {
@@ -507,7 +594,7 @@ export class CatalogService {
       }
     }
 
-    return signTypes.map((signType) => {
+    return signTypes.map(({ isDeleted: _isDeleted, ...signType }) => {
       const dbImage = imageBySignType.get(signType.id);
       const signCodeRaw = signType.slug || signType.signCode || `SIGN_${signType.id}`;
       const signCodeStr = String(signCodeRaw).toUpperCase().trim();
@@ -648,7 +735,7 @@ export class CatalogService {
   // --- Support Shots (Few-Shot Visual Learning) Management Methods ---
 
   async listSupportShots(signTypeId: number) {
-    const signType = await this.signTypes.findOne({ where: { id: signTypeId } });
+    const signType = await this.signTypes.findOne({ where: { id: signTypeId, isDeleted: false } });
     if (!signType) throw new NotFoundException(`TrafficSignType #${signTypeId} not found`);
 
     const shots = await this.signTypeImages.find({
@@ -767,7 +854,7 @@ export class CatalogService {
   }
 
   async addSupportShot(signTypeId: number, dto: CreateSupportShotDto, file?: Express.Multer.File) {
-    const signType = await this.signTypes.findOne({ where: { id: signTypeId } });
+    const signType = await this.signTypes.findOne({ where: { id: signTypeId, isDeleted: false } });
     if (!signType) throw new NotFoundException(`TrafficSignType #${signTypeId} not found`);
 
     let imageUrl = dto.imageUrl?.trim();
@@ -798,6 +885,7 @@ export class CatalogService {
   }
 
   async deleteSupportShot(signTypeId: number, imageId: string) {
+    await this.ensureCatalogSignTypeExists(signTypeId);
     const shot = await this.signTypeImages.findOne({
       where: { id: imageId, signTypeId },
     });
@@ -808,6 +896,7 @@ export class CatalogService {
   }
 
   async setSupportShotPinned(signTypeId: number, imageId: string, isPinned: boolean) {
+    await this.ensureCatalogSignTypeExists(signTypeId);
     const shot = await this.signTypeImages.findOne({
       where: { id: imageId, signTypeId },
     });
@@ -820,8 +909,7 @@ export class CatalogService {
 
   async replaceRepresentativeImage(signTypeId: number, file?: Express.Multer.File) {
     if (!this.minioStorageService) throw new BadRequestException('Catalog image storage is not configured');
-    const signType = await this.signTypes.findOne({ where: { id: signTypeId } });
-    if (!signType) throw new NotFoundException(`TrafficSignType #${signTypeId} not found`);
+    await this.ensureCatalogSignTypeExists(signTypeId);
     if (!file?.buffer?.length) throw new BadRequestException('Representative image file is required');
     if (!['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(file.mimetype)) {
       throw new BadRequestException('Representative image must be JPEG, PNG, WebP, or HEIF');
@@ -865,7 +953,7 @@ export class CatalogService {
    * Reprocesses historical unknown/low-confidence candidates against newly approved sign type (Flow 10 & Req 4.10)
    */
   async reprocessUnknownCandidates(signTypeId: number, similarityThreshold = 0.70) {
-    const signType = await this.signTypes.findOne({ where: { id: signTypeId } });
+    const signType = await this.signTypes.findOne({ where: { id: signTypeId, isDeleted: false } });
     if (!signType) {
       throw new NotFoundException(`TrafficSignType #${signTypeId} not found`);
     }
@@ -1026,5 +1114,11 @@ export class CatalogService {
       reprocessedCount: candidates.length,
       upgradedCount,
     };
+  }
+
+  private async ensureCatalogSignTypeExists(id: number): Promise<void> {
+    if (!(await this.signTypes.existsBy({ id, isDeleted: false }))) {
+      throw new NotFoundException(`TrafficSignType #${id} not found`);
+    }
   }
 }

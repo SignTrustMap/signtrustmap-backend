@@ -23,8 +23,8 @@ export class RevalidationEvidence {
   @Column({ name: 'user_id', type: 'uuid' })
   userId: string;
 
-  @Column({ name: 'media_url', type: 'varchar', length: 500 })
-  mediaUrl: string;
+  @Column({ name: 'media_url', type: 'varchar', length: 500, nullable: true })
+  mediaUrl?: string | null;
 
   @Column({ name: 'evidence_type', type: 'varchar', length: 32, default: 'STILL_ACTIVE' })
   evidenceType: string;

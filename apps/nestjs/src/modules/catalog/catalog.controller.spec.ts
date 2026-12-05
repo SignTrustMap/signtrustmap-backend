@@ -8,6 +8,8 @@ describe('CatalogController', () => {
     listSignTypes: jest.fn(),
     checkSignCodeAvailability: jest.fn(),
     uploadRepresentativeImage: jest.fn(),
+    deleteSignType: jest.fn(),
+    hardDeleteSignType: jest.fn(),
   } as unknown as CatalogService;
   const controller = new CatalogController(service);
 
@@ -17,6 +19,20 @@ describe('CatalogController', () => {
     controller.checkSignCode('P.110');
 
     expect(service.checkSignCodeAvailability).toHaveBeenCalledWith('P.110');
+  });
+
+  it('delegates soft deletion for admins', () => {
+    controller.deleteSignType(42);
+
+    expect(service.deleteSignType).toHaveBeenCalledWith(42);
+    expect(Reflect.getMetadata(ROLES_KEY, CatalogController.prototype.deleteSignType)).toEqual(['ADMIN']);
+  });
+
+  it('delegates hard deletion for admins', () => {
+    controller.hardDeleteSignType(42);
+
+    expect(service.hardDeleteSignType).toHaveBeenCalledWith(42);
+    expect(Reflect.getMetadata(ROLES_KEY, CatalogController.prototype.hardDeleteSignType)).toEqual(['ADMIN']);
   });
 
   it('maps Spring pagination and allows ADMIN to filter inactive signs', () => {

@@ -38,7 +38,7 @@ interface RevalDecisionRow {
 interface EvidenceRow {
   id: string;
   user_id: string;
-  media_url?: string;
+  media_url?: string | null;
   evidence_type?: string;
   submitted_at?: Date | string;
   latitude?: number | string | null;
@@ -705,7 +705,13 @@ export class RevalidationService {
       }
     }
 
-    let mediaUrl = dto.mediaUrl ?? null;
+    const evidenceType = dto.evidenceType === 'REMOVED'
+      ? 'REMOVED'
+      : dto.evidenceType === 'CHANGED'
+        ? 'CHANGED'
+        : 'STILL_ACTIVE';
+
+    let mediaUrl: string | null = dto.mediaUrl?.trim() ? dto.mediaUrl.trim() : null;
     if (file) {
       const maxEvidenceMb = this.paramService
         ? await this.paramService.getNumber('revalidation.max_evidence_size_mb', 20)
@@ -734,12 +740,9 @@ export class RevalidationService {
     } else if (mediaUrl) {
       mediaUrl = this.toS3Url(mediaUrl, taskId);
     }
-    if (!mediaUrl) throw new BadRequestException('Provide mediaUrl or upload a file');
-    const evidenceType = dto.evidenceType === 'REMOVED'
-      ? 'REMOVED'
-      : dto.evidenceType === 'CHANGED'
-        ? 'CHANGED'
-        : 'STILL_ACTIVE';
+    if (!mediaUrl && evidenceType !== 'STILL_ACTIVE') {
+      throw new BadRequestException('Provide mediaUrl or upload a file');
+    }
     const id = randomUUID();
     let effectiveRecentCount = recentCount;
     await this.dataSource.transaction(async (manager) => {
