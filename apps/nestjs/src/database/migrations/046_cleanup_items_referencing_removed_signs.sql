@@ -406,15 +406,6 @@ BEGIN
     WHERE "id" IN (SELECT id FROM _target_moderation_case_ids);
   END IF;
 
-  IF to_regclass('public.reviewer_quest_claims') IS NOT NULL THEN
-    DELETE FROM "reviewer_quest_claims"
-    WHERE "target_id" IN (
-      SELECT id FROM _target_candidate_ids
-      UNION
-      SELECT id FROM _target_revalidation_task_ids
-    );
-  END IF;
-
   IF to_regclass('public.surveyor_reputation_history') IS NOT NULL THEN
     DELETE FROM "surveyor_reputation_history"
     WHERE "reference_entity_id" IN (
@@ -526,8 +517,9 @@ BEGIN
   DELETE FROM "active_learning_selections"
   WHERE "candidate_id" IN (SELECT id FROM _target_candidate_ids);
 
-  DELETE FROM "candidate_embeddings"
-  WHERE "candidate_id" IN (SELECT id FROM _target_candidate_ids);
+  IF to_regclass('public.candidate_embeddings') IS NOT NULL THEN
+    EXECUTE 'DELETE FROM "candidate_embeddings" WHERE "candidate_id" IN (SELECT id FROM _target_candidate_ids)';
+  END IF;
 
   DELETE FROM "candidate_geo_estimations"
   WHERE "candidate_id" IN (SELECT id FROM _target_candidate_ids);
@@ -537,6 +529,47 @@ BEGIN
 
   DELETE FROM "unverified_sign_candidates"
   WHERE "id" IN (SELECT id FROM _target_candidate_ids);
+
+  IF to_regclass('public.reviewer_quest_claims') IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'candidate_reviews' AND column_name = 'quest_claim_id'
+    ) THEN
+      UPDATE "candidate_reviews"
+      SET "quest_claim_id" = NULL
+      WHERE "quest_claim_id" IN (
+        SELECT "id" FROM "reviewer_quest_claims"
+        WHERE "target_id" IN (
+          SELECT id FROM _target_candidate_ids
+          UNION
+          SELECT id FROM _target_revalidation_task_ids
+        )
+      );
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'revalidation_decisions' AND column_name = 'quest_claim_id'
+    ) THEN
+      UPDATE "revalidation_decisions"
+      SET "quest_claim_id" = NULL
+      WHERE "quest_claim_id" IN (
+        SELECT "id" FROM "reviewer_quest_claims"
+        WHERE "target_id" IN (
+          SELECT id FROM _target_candidate_ids
+          UNION
+          SELECT id FROM _target_revalidation_task_ids
+        )
+      );
+    END IF;
+
+    DELETE FROM "reviewer_quest_claims"
+    WHERE "target_id" IN (
+      SELECT id FROM _target_candidate_ids
+      UNION
+      SELECT id FROM _target_revalidation_task_ids
+    );
+  END IF;
 
   -- ---------------------------------------------------------------------------
   -- 6. Sweep any remaining orphaned rows in non-FK / strongly-typed polymorphic
@@ -557,6 +590,50 @@ BEGIN
   END IF;
 
   IF to_regclass('public.reviewer_quest_claims') IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'candidate_reviews' AND column_name = 'quest_claim_id'
+    ) THEN
+      UPDATE "candidate_reviews"
+      SET "quest_claim_id" = NULL
+      WHERE "quest_claim_id" IN (
+        SELECT rqc."id" FROM "reviewer_quest_claims" rqc
+        WHERE (
+          rqc."target_type" = 'CANDIDATE_VALIDATION'
+          AND NOT EXISTS (
+            SELECT 1 FROM "unverified_sign_candidates" c WHERE c."id" = rqc."target_id"
+          )
+        ) OR (
+          rqc."target_type" = 'REVALIDATION_TASK'
+          AND NOT EXISTS (
+            SELECT 1 FROM "revalidation_tasks" t WHERE t."id" = rqc."target_id"
+          )
+        )
+      );
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'revalidation_decisions' AND column_name = 'quest_claim_id'
+    ) THEN
+      UPDATE "revalidation_decisions"
+      SET "quest_claim_id" = NULL
+      WHERE "quest_claim_id" IN (
+        SELECT rqc."id" FROM "reviewer_quest_claims" rqc
+        WHERE (
+          rqc."target_type" = 'CANDIDATE_VALIDATION'
+          AND NOT EXISTS (
+            SELECT 1 FROM "unverified_sign_candidates" c WHERE c."id" = rqc."target_id"
+          )
+        ) OR (
+          rqc."target_type" = 'REVALIDATION_TASK'
+          AND NOT EXISTS (
+            SELECT 1 FROM "revalidation_tasks" t WHERE t."id" = rqc."target_id"
+          )
+        )
+      );
+    END IF;
+
     DELETE FROM "reviewer_quest_claims" rqc
     WHERE (
       rqc."target_type" = 'CANDIDATE_VALIDATION'
