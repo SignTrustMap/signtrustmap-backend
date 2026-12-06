@@ -1690,8 +1690,8 @@ export class ReviewsService {
     const coordinatesByCandidate = new Map<string, { latitude: number; longitude: number }>();
     if (candidateIds.length > 0) {
       try {
-        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS coordinate extraction
         const rows: { candidate_id: string; latitude: number; longitude: number }[] =
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS coordinate extraction
           await this.candidateRepo.manager.query(
             `SELECT candidate_id,
                     ST_Y(COALESCE(sign_location, vehicle_location)::geometry) AS latitude,
@@ -2028,6 +2028,7 @@ export class ReviewsService {
 
   async getInternalVerifiedCandidates() {
     const maxSamplesPerClass = 12;
+    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: CTE with ROW_NUMBER() window function for per-class sample cap
     const rows = await this.dataSource.query(
       `
       WITH ranked AS (
