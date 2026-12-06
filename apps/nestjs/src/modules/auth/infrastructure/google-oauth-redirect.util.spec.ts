@@ -44,15 +44,21 @@ describe('Google OAuth redirect whitelist & state handling', () => {
       expect(resolveAllowedRedirectUrl('https://ops.signmap.site.evil.com/login')).toBeNull();
       expect(resolveAllowedRedirectUrl('javascript:alert(1)')).toBeNull();
       expect(resolveAllowedRedirectUrl('//evil.com')).toBeNull();
-      expect(resolveAllowedRedirectUrl('http://localhost:5174')).toBeNull();
     });
 
-    it('allows localhost dev origins when NODE_ENV is not production', () => {
-      process.env.NODE_ENV = 'development';
+    it('allows localhost dev origins even when NODE_ENV is production', () => {
       expect(resolveAllowedRedirectUrl('http://localhost:5174/login')).toBe(
         'http://localhost:5174/login',
       );
       expect(resolveAllowedRedirectUrl('http://localhost:5173')).toBe('http://localhost:5173');
+    });
+
+    it('allows additional origins configured in OAUTH_ALLOWED_ORIGINS', () => {
+      process.env.OAUTH_ALLOWED_ORIGINS = 'https://preview.signmap.site, http://localhost:3001';
+      expect(resolveAllowedRedirectUrl('https://preview.signmap.site/login')).toBe(
+        'https://preview.signmap.site/login',
+      );
+      expect(resolveAllowedRedirectUrl('http://localhost:3001')).toBe('http://localhost:3001');
     });
   });
 
@@ -69,6 +75,7 @@ describe('Google OAuth redirect whitelist & state handling', () => {
       } as unknown as ExecutionContext;
 
       const options = guard.getAuthenticateOptions(ctx);
+      expect(options.prompt).toBe('select_account');
       expect(typeof options.state).toBe('string');
       expect(decodeOAuthStateRedirect(options.state)).toBe('https://ops.signmap.site/login');
     });
@@ -92,7 +99,7 @@ describe('Google OAuth redirect whitelist & state handling', () => {
         }),
       } as unknown as ExecutionContext;
 
-      expect(guard.getAuthenticateOptions(ctx)).toEqual({});
+      expect(guard.getAuthenticateOptions(ctx)).toEqual({ prompt: 'select_account' });
     });
   });
 

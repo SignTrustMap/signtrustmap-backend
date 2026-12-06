@@ -36,11 +36,17 @@ export function getDefaultOpsUrl(): string {
 }
 
 export function getAllowedOAuthRedirectOrigins(): Set<string> {
+  const extraOrigins = (process.env.OAUTH_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
   const candidates = [
     getDefaultWebUrl(),
     process.env.FRONTEND_URL,
     getDefaultOpsUrl(),
-    ...(process.env.NODE_ENV !== 'production' ? DEV_LOCAL_ORIGINS : []),
+    ...DEV_LOCAL_ORIGINS,
+    ...extraOrigins,
   ];
 
   const origins = new Set<string>();

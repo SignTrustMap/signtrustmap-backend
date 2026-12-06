@@ -199,6 +199,7 @@ services:
       GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-https://api.signmap.site/api/v1/auth/google/callback}
       WEB_URL: ${WEB_URL:-https://signmap.site}
       OPS_URL: ${OPS_URL:-https://ops.signmap.site}
+      OAUTH_ALLOWED_ORIGINS: ${OAUTH_ALLOWED_ORIGINS:-}
     ports: ["${NESTJS_PORT:-3000}:3000"]
     depends_on:
       postgres-migrate: { condition: service_completed_successfully }

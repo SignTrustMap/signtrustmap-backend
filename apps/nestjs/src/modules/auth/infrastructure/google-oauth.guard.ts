@@ -10,9 +10,10 @@ export class GoogleOAuthGuard extends AuthGuard('google') {
   getAuthenticateOptions(context: ExecutionContext): Record<string, any> {
     const req = context.switchToHttp().getRequest();
     const redirectUrl = extractRedirectFromRequest(req);
+    const options: Record<string, any> = { prompt: 'select_account' };
     if (redirectUrl) {
-      return { state: encodeOAuthState(redirectUrl) };
+      options.state = encodeOAuthState(redirectUrl);
     }
-    return {};
+    return options;
   }
 }
