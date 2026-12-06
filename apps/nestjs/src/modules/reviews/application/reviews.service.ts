@@ -2044,7 +2044,10 @@ export class ReviewsService {
       .leftJoin('sign_categories', 'sc', 'sc.id = tst.category_id')
       .leftJoin('unverified_sign_candidates', 'cand', 'cand.id = vts.origin_candidate_id')
       .where('vts.origin_candidate_id IS NOT NULL')
-      .andWhere('vts.status = :status', { status: 'ACTIVE' })
+      .andWhere('vts.is_deleted = FALSE')
+      .andWhere('vts.status NOT IN (:...excludedStatuses)', {
+        excludedStatuses: ['DECOMMISSIONED', 'RETIRED'],
+      })
       .orderBy('COALESCE(vts.last_verified_at, vts.created_at)', 'ASC')
       .getRawMany();
     return {
