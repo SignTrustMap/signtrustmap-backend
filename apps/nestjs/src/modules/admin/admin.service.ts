@@ -3950,7 +3950,7 @@ export class AdminService {
     if (q.search?.trim()) {
       const p = addParam(`%${q.search.trim()}%`);
       whereParts.push(
-        `(b.target_id::text ILIKE ${p} OR b.sign_code ILIKE ${p} OR b.sign_name_vi ILIKE ${p} OR b.sign_name_en ILIKE ${p} OR b.road_name ILIKE ${p} OR b.display_address ILIKE ${p})`,
+        `(b.target_id::text ILIKE ${p} OR b.submission_id::text ILIKE ${p} OR b.verified_sign_id::text ILIKE ${p} OR b.sign_code ILIKE ${p} OR b.sign_name_vi ILIKE ${p} OR b.sign_name_en ILIKE ${p} OR b.road_name ILIKE ${p} OR b.display_address ILIKE ${p})`,
       );
     }
 

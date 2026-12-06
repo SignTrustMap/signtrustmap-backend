@@ -1708,6 +1708,20 @@ describe('AdminService', () => {
       });
     });
 
+    it('searches across target_id, submission_id, and verified_sign_id', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([{ total: 0 }])
+        .mockResolvedValueOnce([]);
+
+      await service.listBountyBoard({ search: '6e19d8b7-0b8e-58b6-aa5a-9d' });
+
+      const [summarySql, summaryParams] = dataSource.query.mock.calls[0];
+      expect(summarySql).toContain('b.target_id::text ILIKE $1');
+      expect(summarySql).toContain('b.submission_id::text ILIKE $1');
+      expect(summarySql).toContain('b.verified_sign_id::text ILIKE $1');
+      expect(summaryParams).toEqual(['%6e19d8b7-0b8e-58b6-aa5a-9d%']);
+    });
+
     it('rejects invalid targetType, sortBy, or sortOrder', async () => {
       await expect(service.listBountyBoard({ targetType: 'INVALID' })).rejects.toThrow(BadRequestException);
       await expect(service.listBountyBoard({ sortBy: 'nope' })).rejects.toThrow(BadRequestException);

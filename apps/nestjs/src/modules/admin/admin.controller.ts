@@ -258,7 +258,7 @@ export class AdminController {
   @ApiQuery({ name: 'status', required: false, type: String, description: 'Filter by target status (PENDING_REVIEW, IN_CONSENSUS, WAITING_FOR_GPS, OPEN, EVALUATING)' })
   @ApiQuery({ name: 'isPromoted', required: false, type: Boolean, description: 'Filter promoted quests only (true) or non-promoted (false)' })
   @ApiQuery({ name: 'hasActiveClaims', required: false, type: Boolean, description: 'Filter quests that currently have active reviewer claims (true) or are unclaimed (false)' })
-  @ApiQuery({ name: 'search', required: false, type: String, description: 'Search by sign code, Vietnamese/English name, road name, address, or target UUID' })
+  @ApiQuery({ name: 'search', required: false, type: String, description: 'Search by sign code, Vietnamese/English name, road name, address, or target/submission/verified sign UUID' })
   @ApiQuery({ name: 'sortBy', required: false, enum: [...ADMIN_BOUNTY_BOARD_SORT_FIELDS], description: 'Sort field (default: createdAt)' })
   @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'], description: 'Sort direction (default: desc)' })
   @ApiQuery({ name: 'page', required: false, type: Number, description: 'Page number (default: 1)' })
