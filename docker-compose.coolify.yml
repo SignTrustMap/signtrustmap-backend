@@ -87,6 +87,7 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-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}
       GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-https://api.signmap.site/api/v1/auth/google/callback}
       WEB_URL: ${WEB_URL:-https://signmap.site}
+      OPS_URL: ${OPS_URL:-https://ops.signmap.site}
       MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
       MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
       MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}

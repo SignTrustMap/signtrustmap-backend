@@ -1,9 +1,11 @@
 import { Controller, Post, Get, Patch, Body, UseGuards, Req, Res } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { AuthService } from '../application/auth.service';
 import { RegisterDto, LoginDto, UpdateProfileDto, ForgotPasswordDto, VerifyOtpDto, ResetPasswordDto, ResendOtpDto, ToggleRoleDto } from './dto/auth.dto';
 import { GoogleLoginDto } from './dto/google-login.dto';
+import { GoogleOAuthGuard } from '../infrastructure/google-oauth.guard';
+import { buildOAuthCallbackRedirectUrl } from '../infrastructure/google-oauth-redirect.util';
 import { Public } from '../../../common/decorators/public.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 
@@ -57,8 +59,13 @@ export class AuthController {
   // Scaffolding for Google OAuth2 – redirect to Google
   @Public()
   @ApiOperation({ summary: 'Google OAuth2 login redirect', description: 'Redirect to Google authentication consent screen' })
+  @ApiQuery({
+    name: 'redirect',
+    required: false,
+    description: 'Whitelisted frontend redirect URL (WEB_URL or OPS_URL) or alias (web | ops)',
+  })
   @Get('google')
-  @UseGuards(AuthGuard('google'))
+  @UseGuards(GoogleOAuthGuard)
   async googleAuth() {
     // Passport redirects to Google – handler never reached
   }
@@ -77,9 +84,10 @@ export class AuthController {
   async googleCallback(@Req() req: any, @Res({ passthrough: true }) res?: any) {
     // req.user is set by GoogleStrategy.validate
     const authResult = await this.authService.googleLogin(req.user);
-    const frontendUrl = process.env.WEB_URL || process.env.FRONTEND_URL || 'https://signmap.site';
+    const state = typeof req?.query?.state === 'string' ? req.query.state : undefined;
+    const redirectUrl = buildOAuthCallbackRedirectUrl(authResult.accessToken, state);
     if (res && typeof res.redirect === 'function' && !req?.headers?.accept?.includes('application/json')) {
-      return res.redirect(`${frontendUrl}/login?token=${authResult.accessToken}`);
+      return res.redirect(redirectUrl);
     }
     return authResult;
   }
