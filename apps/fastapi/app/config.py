@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     MINIO_SECURE: bool = Field(default=False)
     MINIO_REGION: str | None = Field(default=None)
     AI_INFERENCE_URL: str = Field(default="http://localhost:8001")
+    AI_INFERENCE_FALLBACK_URL: str = Field(default="")
     AI_INFERENCE_TIMEOUT_SECONDS: float = Field(default=3600.0, gt=0)
     INTERNAL_API_TOKEN: str = Field(default="stm_internal_secret_dev")
     NESTJS_INTERNAL_URL: str = Field(default="http://localhost:3000")
