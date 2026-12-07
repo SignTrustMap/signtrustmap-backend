@@ -51,6 +51,9 @@ interface OverviewQuestRow {
   signName: string | null;
   address: string | null;
   reviewCount: string;
+  latitude?: string | number | null;
+  longitude?: string | number | null;
+  submissionNote?: string | null;
 }
 
 export interface EvidenceSubmitterRow {
@@ -85,6 +88,8 @@ export class BountyBoardService {
     const board = isCandidate
       ? this.candidateRepo.createQueryBuilder('quest')
         .leftJoin(TrafficSignType, 'signType', 'signType.id = COALESCE(quest.selectedSignTypeId, quest.predictedSignTypeId)')
+        .leftJoin(CandidateGeoEstimation, 'geo', 'geo.candidateId = quest.id')
+        .leftJoin(SurveySubmission, 'submission', 'submission.id = quest.submissionId')
         .where('quest.status IN (:...statuses)', {
           statuses: [CandidateStatus.PENDING_REVIEW, CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS],
         })
@@ -102,6 +107,19 @@ export class BountyBoardService {
       .addSelect('signType.signCode', 'signCode')
       .addSelect('signType.nameVi', 'signName')
       .addSelect(isCandidate ? 'NULL' : 'COALESCE(sign.displayAddress, sign.roadName)', 'address')
+      .addSelect(
+        isCandidate
+          ? 'COALESCE(ST_Y(geo.sign_location::geometry), ST_Y(geo.vehicle_location::geometry))'
+          : 'ST_Y(sign.location::geometry)',
+        'latitude',
+      )
+      .addSelect(
+        isCandidate
+          ? 'COALESCE(ST_X(geo.sign_location::geometry), ST_X(geo.vehicle_location::geometry))'
+          : 'ST_X(sign.location::geometry)',
+        'longitude',
+      )
+      .addSelect(isCandidate ? 'submission.note' : 'NULL', 'submissionNote')
       .addSelect((qb) => isCandidate
         ? qb.select('COUNT(DISTINCT review.reviewerId)').from(CandidateReview, 'review')
           .where('review.candidateId = quest.id').andWhere('review.reviewRound = quest.reviewRound')
@@ -117,13 +135,44 @@ export class BountyBoardService {
 
     const targetIds = quests.map(({ targetId }) => targetId);
     const submittersByQuest = await this.getOverviewEvidenceSubmitters(targetType, targetIds);
+
+    const resolvedItems = await Promise.all(
+      quests.map(async (quest) => {
+        let address = quest.address ?? null;
+        let lat = this.toFiniteNumber(quest.latitude);
+        let lon = this.toFiniteNumber(quest.longitude);
+        if ((lat == null || lon == null) && quest.submissionNote) {
+          const parsed = this.parseNoteGps(quest.submissionNote);
+          if (parsed) {
+            lat = parsed.lat;
+            lon = parsed.lon;
+          }
+        }
+
+        if (!address && lat != null && lon != null && (this.spatialAdminService || this.geocodingService)) {
+          const spatialResolved = this.spatialAdminService
+            ? await this.spatialAdminService.resolveLocation(lat, lon).catch(() => null)
+            : null;
+          let reversePlace: GeocodingResultResponse | null = null;
+          if (this.geocodingService && (!spatialResolved?.displayAddress || !spatialResolved?.roadName)) {
+            reversePlace = await this.geocodingService.reverse(lat, lon).catch(() => null);
+          }
+          address = this.formatClosestPlaceAddress(reversePlace, spatialResolved) ?? spatialResolved?.displayAddress ?? null;
+        }
+
+        const { latitude: _lat, longitude: _lon, submissionNote: _note, ...rest } = quest;
+        return {
+          ...rest,
+          address,
+          targetType,
+          reviewCount: Number(quest.reviewCount),
+          evidenceSubmitters: [...(submittersByQuest.get(quest.targetId)?.values() ?? [])],
+        };
+      }),
+    );
+
     return {
-      items: quests.map((quest) => ({
-        ...quest,
-        targetType,
-        reviewCount: Number(quest.reviewCount),
-        evidenceSubmitters: [...(submittersByQuest.get(quest.targetId)?.values() ?? [])],
-      })),
+      items: resolvedItems,
       page: currentPage,
       pageSize,
       total,
@@ -690,7 +739,7 @@ export class BountyBoardService {
             : null;
 
           let reversePlace: GeocodingResultResponse | null = null;
-          if (onlyClaimed && this.geocodingService && (!resolved?.roadName || !item.displayAddress)) {
+          if (this.geocodingService && (!resolved?.roadName || !item.displayAddress)) {
             reversePlace = await this.geocodingService.reverse(item.latitude, item.longitude).catch((err: any) => {
               this.logger.warn(`Failed to reverse geocode closest place for quest ${item.id ?? item.targetId}: ${err?.message}`);
               return null;

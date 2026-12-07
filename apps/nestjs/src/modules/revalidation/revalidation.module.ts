@@ -19,6 +19,7 @@ import { WalletModule } from '../wallet/wallet.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { DailyTasksModule } from '../daily-tasks/daily-tasks.module';
 import { AiInferenceModule } from '../../integrations/ai-inference/ai-inference.module';
+import { GeocodingModule } from '../geocoding/geocoding.module';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { AiInferenceModule } from '../../integrations/ai-inference/ai-inference.
     NotificationsModule,
     DailyTasksModule,
     AiInferenceModule,
+    GeocodingModule,
   ],
   controllers: [RevalidationController],
   providers: [RevalidationService],

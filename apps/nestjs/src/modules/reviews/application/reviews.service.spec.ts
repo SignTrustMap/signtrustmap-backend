@@ -1531,6 +1531,9 @@ describe('ReviewsService', () => {
       expect(res.items[0].locationContext).toEqual({
         coordinates: { latitude: 10.25, longitude: 106.5 },
         displayLocation: '10.2500, 106.5000',
+        displayAddress: null,
+        roadName: null,
+        nearbyRoad: null,
       });
 
       // Verify counts with lifecycle status keys
@@ -1615,11 +1618,87 @@ describe('ReviewsService', () => {
       expect(res.items[0].locationContext).toEqual({
         coordinates: { latitude: 0, longitude: 106.5 },
         displayLocation: '0.0000, 106.5000',
+        displayAddress: null,
+        roadName: null,
+        nearbyRoad: null,
       });
       expect(res.items[0].reviewerId).toBe('reviewer-99');
       expect(res.items[0].reviewer).toEqual({ id: 'reviewer-99', email: 'rev99@stm.dev', fullName: 'Reviewer #reviewer' });
       expect(countQb.where).not.toHaveBeenCalled();
       expect(mainQb.where).not.toHaveBeenCalled();
+    });
+
+    it('resolves candidate detail address via GeocodingService when spatialAdminService has no address', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-geo-1',
+          submissionId: 'sub-geo-1',
+          status: CandidateStatus.PENDING_REVIEW,
+          predictedSignTypeId: 101,
+          confidenceScore: 0.92,
+          possibleSigns: [],
+        }),
+        manager: {
+          query: jest.fn().mockImplementation((sql: string) => {
+            if (sql.includes('FROM candidate_geo_estimations')) {
+              return Promise.resolve([{ lat: 10.7769, lon: 106.7009, traffic_direction: 90, cardinal_direction: 'E' }]);
+            }
+            return Promise.resolve([]);
+          }),
+        },
+      } as any;
+      const reviewRepo = { count: jest.fn().mockResolvedValue(0) } as any;
+      const spatialAdminService = {
+        resolveLocation: jest.fn().mockResolvedValue({ displayAddress: '', roadName: null }),
+      } as any;
+      const geocodingService = {
+        reverseAddress: jest.fn().mockResolvedValue({
+          displayAddress: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+          roadName: 'Lê Lợi',
+          displayName: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+          address: {
+            road: 'Lê Lợi',
+            suburb: 'Phường Bến Nghé',
+            city_district: 'Quận 1',
+            city: 'Thành phố Hồ Chí Minh',
+          },
+        }),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        {} as any,
+        {} as any,
+        spatialAdminService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        geocodingService,
+      );
+
+      const detail = await service.getCandidateDetail('cand-geo-1');
+
+      expect(geocodingService.reverseAddress).toHaveBeenCalledWith(10.7769, 106.7009);
+      expect(detail.displayAddress).toBe('Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh');
+      expect(detail.roadName).toBe('Lê Lợi');
+      expect(detail.locationContext).toMatchObject({
+        coordinates: { latitude: 10.7769, longitude: 106.7009 },
+        displayLocation: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+        displayAddress: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+        roadName: 'Lê Lợi',
+        nearbyRoad: 'Lê Lợi',
+      });
     });
   });
 

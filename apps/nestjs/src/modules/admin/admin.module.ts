@@ -21,11 +21,13 @@ import { SystemSwitchModule } from './system-switch.module';
 import { SystemMetricsController } from './system-metrics.controller';
 import { SystemMetricsService } from './system-metrics.service';
 import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
+import { GeocodingModule } from '../geocoding/geocoding.module';
 
 @Module({
   imports: [
     WalletModule,
     SystemSwitchModule,
+    GeocodingModule,
     forwardRef(() => ModerationModule),
     TypeOrmModule.forFeature([
       User,

@@ -24,6 +24,7 @@ import { SystemParametersService } from '../../system-parameters/system-paramete
 import { decodeMedia, validateFileSignature } from '../../survey/domain/media-validator';
 import { MediaFileType } from '../../survey/domain/submission-contract';
 import { bearingToCardinalDirection } from '../../sign-map/domain/cardinal-direction';
+import { GeocodingService } from '../../geocoding/application/geocoding.service';
 
 const DEFAULT_MIN_VOTES_REQUIRED = 1;
 const DEFAULT_MAX_PROXIMITY_METERS = 50;
@@ -87,6 +88,7 @@ export class RevalidationService {
     @Optional() @InjectRepository(ConsensusConfig) private readonly consensusConfigs?: Repository<ConsensusConfig>,
     @Optional() private readonly paramService?: SystemParametersService,
     @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaims?: Repository<ReviewerQuestClaim>,
+    @Optional() private readonly geocodingService?: GeocodingService,
   ) {}
   async listTasks(
     page = 1,
@@ -444,6 +446,8 @@ export class RevalidationService {
     });
 
     let location: { lat: number; lon: number } | null = null;
+    let displayAddress: string | null = null;
+    let roadName: string | null = null;
     try {
       let sRow: any = null;
       if (this.verifiedSigns && typeof this.verifiedSigns.createQueryBuilder === 'function') {
@@ -452,6 +456,8 @@ export class RevalidationService {
             .createQueryBuilder('s')
             .select('ST_Y(s.location::geometry)', 'lat')
             .addSelect('ST_X(s.location::geometry)', 'lon')
+            .addSelect('s.displayAddress', 'display_address')
+            .addSelect('s.roadName', 'road_name')
             .where('s.id = :signId', { signId: t.verifiedSignId })
             .getRawOne();
         } catch {}
@@ -459,15 +465,35 @@ export class RevalidationService {
       if (!sRow && typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const sRows: any[] = await this.dataSource.query(
-          'SELECT ST_Y(location::geometry) as lat, ST_X(location::geometry) as lon FROM verified_traffic_signs WHERE id=$1',
+          'SELECT ST_Y(location::geometry) as lat, ST_X(location::geometry) as lon, display_address, road_name FROM verified_traffic_signs WHERE id=$1',
           [t.verifiedSignId],
         );
         if (sRows.length) sRow = sRows[0];
       }
-      if (sRow && sRow.lat != null && sRow.lon != null) {
-        location = { lat: Number(sRow.lat), lon: Number(sRow.lon) };
+      if (sRow) {
+        if (sRow.lat != null && sRow.lon != null) {
+          location = { lat: Number(sRow.lat), lon: Number(sRow.lon) };
+        }
+        if (typeof sRow.display_address === 'string' && sRow.display_address.trim()) {
+          displayAddress = sRow.display_address.trim();
+        }
+        if (typeof sRow.road_name === 'string' && sRow.road_name.trim()) {
+          roadName = sRow.road_name.trim();
+        }
       }
     } catch {}
+
+    if ((!displayAddress || !roadName) && location && this.geocodingService) {
+      const reversed = await this.geocodingService.reverseAddress(location.lat, location.lon);
+      if (reversed) {
+        if (!displayAddress && reversed.displayAddress) {
+          displayAddress = reversed.displayAddress;
+        }
+        if (!roadName && reversed.roadName) {
+          roadName = reversed.roadName;
+        }
+      }
+    }
 
     const latestEv = evsWithS3.length > 0 ? evsWithS3[evsWithS3.length - 1] : null;
     const assignedSurveyor = latestEv?.surveyorName || 'Cộng đồng';
@@ -476,6 +502,8 @@ export class RevalidationService {
       ...t,
       bounty: t.rewardCredits,
       location,
+      displayAddress,
+      roadName,
       assignedSurveyor,
       surveyorName: latestEv?.surveyorName || null,
       surveyorId: latestEv?.surveyorId || null,

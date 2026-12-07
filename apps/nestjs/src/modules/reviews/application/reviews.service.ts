@@ -11,6 +11,7 @@ import { TrafficSignType } from '../../catalog/traffic-sign-type.entity';
 import { VoteDto, RequestRecaptureDto, SelectSignRemedyDto } from '../presentation/dto/vote.dto';
 import { ConsensusService } from '../../consensus/application/consensus.service';
 import { SpatialAdminService } from '../../spatial-admin/application/spatial-admin.service';
+import { GeocodingService } from '../../geocoding/application/geocoding.service';
 import { ReviewerSkippedCandidate } from '../infrastructure/persistence/reviewer-skipped-candidate.entity';
 import { ReviewerProfile } from '../infrastructure/persistence/reviewer-profile.entity';
 import { ReviewFlag } from '../infrastructure/persistence/review-flag.entity';
@@ -85,7 +86,46 @@ export class ReviewsService {
     @Optional() private readonly systemSwitchService?: SystemSwitchService,
     @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaimRepo?: Repository<ReviewerQuestClaim>,
     @Optional() private readonly paramService?: SystemParametersService,
+    @Optional() private readonly geocodingService?: GeocodingService,
   ) {}
+
+  private async resolveCandidateAddress(
+    latitude: number,
+    longitude: number,
+  ): Promise<{
+    displayAddress: string | null;
+    roadName: string | null;
+    address: Readonly<Record<string, string>> | null;
+  }> {
+    let displayAddress: string | null = null;
+    let roadName: string | null = null;
+    let address: Readonly<Record<string, string>> | null = null;
+
+    if (this.spatialAdminService) {
+      try {
+        const loc = await this.spatialAdminService.resolveLocation(latitude, longitude);
+        if (loc?.displayAddress?.trim()) displayAddress = loc.displayAddress.trim();
+        if (loc?.roadName?.trim()) roadName = loc.roadName.trim();
+      } catch {}
+    }
+
+    if (this.geocodingService && (!displayAddress || !roadName)) {
+      const reversed = await this.geocodingService.reverseAddress(latitude, longitude);
+      if (reversed) {
+        if (!displayAddress && reversed.displayAddress) {
+          displayAddress = reversed.displayAddress;
+        }
+        if (!roadName && reversed.roadName) {
+          roadName = reversed.roadName;
+        }
+        if (Object.keys(reversed.address).length > 0) {
+          address = reversed.address;
+        }
+      }
+    }
+
+    return { displayAddress, roadName, address };
+  }
 
   async getSignRemedies(candidateId: string): Promise<{ candidateId: string; items: SignRemedySuggestion[] }> {
     const candidate = await this.candidateRepo.findOne({ where: { id: candidateId } });
@@ -1285,7 +1325,10 @@ export class ReviewsService {
     let locationContext: {
       coordinates: { latitude: number; longitude: number } | null;
       displayLocation: string;
+      displayAddress: string | null;
+      roadName: string | null;
       nearbyRoad: string | null;
+      address: Readonly<Record<string, string>> | null;
       direction: number | null;
       cardinalDirection: CardinalDirection | null;
     } | null = null;
@@ -1318,19 +1361,15 @@ export class ReviewsService {
       }
 
       if (lat != null && lon != null) {
-        let displayLocation = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-        let nearbyRoad: string | null = null;
-        if (this.spatialAdminService) {
-          try {
-            const loc = await this.spatialAdminService.resolveLocation(lat, lon);
-            if (loc?.displayAddress) displayLocation = loc.displayAddress;
-            if (loc?.roadName) nearbyRoad = loc.roadName;
-          } catch {}
-        }
+        const resolved = await this.resolveCandidateAddress(lat, lon);
+        const displayLocation = resolved.displayAddress ?? `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
         locationContext = {
           coordinates: { latitude: lat, longitude: lon },
           displayLocation,
-          nearbyRoad,
+          displayAddress: resolved.displayAddress,
+          roadName: resolved.roadName,
+          nearbyRoad: resolved.roadName,
+          address: resolved.address,
           direction,
           cardinalDirection,
         };
@@ -1358,6 +1397,8 @@ export class ReviewsService {
     (candidate as any).surveyor = submissionExtra?.surveyor || null;
     (candidate as any).reviews = reviews;
     (candidate as any).recaptures = recaptures;
+    (candidate as any).displayAddress = locationContext?.displayAddress ?? null;
+    (candidate as any).roadName = locationContext?.roadName ?? null;
 
     return {
       candidate,
@@ -1374,6 +1415,8 @@ export class ReviewsService {
       reviews,
       recaptures,
       locationContext,
+      displayAddress: locationContext?.displayAddress ?? null,
+      roadName: locationContext?.roadName ?? null,
       surveyorId: submissionExtra?.surveyorId || null,
       surveyor_id: submissionExtra?.surveyorId || null,
       surveyorName: submissionExtra?.surveyorName || null,
@@ -1733,12 +1776,24 @@ export class ReviewsService {
         const statusTagVi = this.getCandidateStatusTagVi(statusTag);
         const coordinates = coordinatesByCandidate.get(review.candidateId)
           ?? this.getSubmissionNoteCoordinates(candidate.submission?.note);
-        const locationContext = coordinates
-          ? {
-              coordinates,
-              displayLocation: `${coordinates.latitude.toFixed(4)}, ${coordinates.longitude.toFixed(4)}`,
-            }
-          : null;
+        let locationContext: {
+          coordinates: { latitude: number; longitude: number };
+          displayLocation: string;
+          displayAddress: string | null;
+          roadName: string | null;
+          nearbyRoad: string | null;
+        } | null = null;
+        if (coordinates) {
+          const resolved = await this.resolveCandidateAddress(coordinates.latitude, coordinates.longitude);
+          locationContext = {
+            coordinates,
+            displayLocation:
+              resolved.displayAddress ?? `${coordinates.latitude.toFixed(4)}, ${coordinates.longitude.toFixed(4)}`,
+            displayAddress: resolved.displayAddress,
+            roadName: resolved.roadName,
+            nearbyRoad: resolved.roadName,
+          };
+        }
 
         const survId = candidate.submission?.surveyorId;
         const survUser = survId ? userMap.get(survId) : null;

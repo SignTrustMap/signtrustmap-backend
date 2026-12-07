@@ -14,6 +14,7 @@ import { RewardRule } from '../rewards/infrastructure/persistence/reward-rule.en
 import { SystemParametersService } from '../system-parameters/system-parameters.service';
 import { ModerationService } from '../moderation/application/moderation.service';
 import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
+import { GeocodingService } from '../geocoding/application/geocoding.service';
 import {
   bearingToCardinalDirection,
   normalizeCardinalDirection,
@@ -58,6 +59,7 @@ export class AdminService {
     @Optional() @InjectRepository(RewardRule) private readonly rewardRuleRepo?: Repository<RewardRule>,
     @Optional() private readonly paramService?: SystemParametersService,
     @Optional() @Inject(forwardRef(() => ModerationService)) private readonly moderationService?: ModerationService,
+    @Optional() private readonly geocodingService?: GeocodingService,
   ) {}
   async listUsers(q: {
     role?: string;
@@ -4252,6 +4254,31 @@ export class AdminService {
         recentReviews,
       };
     });
+
+    if (this.geocodingService) {
+      await Promise.allSettled(
+        items
+          .filter(
+            (item) =>
+              (!item.displayAddress || !item.roadName) &&
+              item.latitude != null &&
+              item.longitude != null,
+          )
+          .map(async (item) => {
+            const reversed = await this.geocodingService!.reverseAddress(
+              item.latitude!,
+              item.longitude!,
+            );
+            if (!reversed) return;
+            if (!item.displayAddress && reversed.displayAddress) {
+              item.displayAddress = reversed.displayAddress;
+            }
+            if (!item.roadName && reversed.roadName) {
+              item.roadName = reversed.roadName;
+            }
+          }),
+      );
+    }
 
     return {
       items,
