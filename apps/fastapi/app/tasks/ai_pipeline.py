@@ -436,9 +436,11 @@ def task_dispatch_pending_batch_submissions(limit: int = 50) -> dict[str, int]:
     return {"pending": len(rows), "dispatched": dispatched}
 
 
-def _call_inference_engine(submission_id: str, media_objects: list[dict[str, str]]) -> dict:
-    url = f"{settings.AI_INFERENCE_URL.rstrip('/')}/api/v1/inference/submissions/{submission_id}"
-    timeout = httpx.Timeout(settings.AI_INFERENCE_TIMEOUT_SECONDS, connect=10.0)
+_FAILOVER_STATUSES = {502, 503, 504, 521, 522, 523, 524, 530}
+
+
+def _post_inference(base_url: str, submission_id: str, media_objects: list[dict[str, str]], timeout: httpx.Timeout) -> dict:
+    url = f"{base_url.rstrip('/')}/api/v1/inference/submissions/{submission_id}"
     with httpx.Client(timeout=timeout) as client:
         response = client.post(
             url,
@@ -446,7 +448,24 @@ def _call_inference_engine(submission_id: str, media_objects: list[dict[str, str
             headers={"X-Internal-Token": settings.INTERNAL_API_TOKEN},
         )
         response.raise_for_status()
-        payload = response.json()
+        return response.json()
+
+
+def _call_inference_engine(submission_id: str, media_objects: list[dict[str, str]]) -> dict:
+    timeout = httpx.Timeout(settings.AI_INFERENCE_TIMEOUT_SECONDS, connect=10.0)
+    fallback_url = settings.AI_INFERENCE_FALLBACK_URL.strip()
+    try:
+        payload = _post_inference(settings.AI_INFERENCE_URL, submission_id, media_objects, timeout)
+    except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        if not fallback_url:
+            raise
+        logger.warning("Primary AI inference unreachable (%s), failing over to %s", exc, fallback_url)
+        payload = _post_inference(fallback_url, submission_id, media_objects, timeout)
+    except httpx.HTTPStatusError as exc:
+        if not fallback_url or exc.response.status_code not in _FAILOVER_STATUSES:
+            raise
+        logger.warning("Primary AI inference returned HTTP %s, failing over to %s", exc.response.status_code, fallback_url)
+        payload = _post_inference(fallback_url, submission_id, media_objects, timeout)
     if payload.get("submission_id") != submission_id or not isinstance(payload.get("signs"), list):
         raise ValueError("AI inference service returned an invalid submission response")
     return payload
