@@ -63,6 +63,21 @@ describe('isCleanVietnameseRoadName', () => {
     expect(isCleanVietnameseRoadName('Đường số 1D')).toBe(true);
   });
 
+  it('approves legitimate diacritic-free Vietnamese, foreign-origin, and zoned HCMC road names', () => {
+    expect(isCleanVietnameseRoadName('Đường Quang Trung')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường Phan Chu Trinh')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường Nam Cao')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường Pasteur')).toBe(true);
+    expect(isCleanVietnameseRoadName('Cầu Calmette')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường Yersin')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường Alexandre de Rhodes')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường A')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường D2A')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường CN13')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường GS 01')).toBe(true);
+    expect(isCleanVietnameseRoadName('Đường Số 70 - CL')).toBe(true);
+  });
+
   it('detects untranslated English words', () => {
     expect(isCleanVietnameseRoadName('Nguyen Hue Street')).toBe(false);
     expect(isCleanVietnameseRoadName('Mai Chi Tho Boulevard')).toBe(false);
