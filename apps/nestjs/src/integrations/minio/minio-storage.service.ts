@@ -77,7 +77,7 @@ export class MinioStorageService {
 
     if (s3Domain) {
       const isLocal = s3Domain.includes('localhost') || s3Domain.includes('127.0.0.1');
-      const useSSL = this.configService.get<boolean>('minio.useSSL') ?? !isLocal;
+      const useSSL = isLocal ? Boolean(this.configService.get<boolean>('minio.useSSL')) : true;
       const protocol = useSSL ? 'https' : 'http';
       return `${protocol}://${s3Domain}/${fullPath}`;
     }

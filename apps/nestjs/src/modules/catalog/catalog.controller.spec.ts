@@ -1,3 +1,9 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ExpressAdapter } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import * as classTransformer from 'class-transformer';
+import * as classValidator from 'class-validator';
+import * as request from 'supertest';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator';
 import { CatalogController } from './catalog.controller';
@@ -133,5 +139,98 @@ describe('CatalogController', () => {
       'ADMIN',
       'STAFF',
     ]);
+  });
+
+  describe('HTTP pipeline for POST /api/v1/catalog/sign-types/:id/support-shots', () => {
+    let app: INestApplication;
+    const httpService = {
+      addSupportShot: jest.fn(),
+    };
+
+    beforeAll(async () => {
+      const moduleRef = await Test.createTestingModule({
+        controllers: [CatalogController],
+        providers: [{ provide: CatalogService, useValue: httpService }],
+      }).compile();
+
+      app = moduleRef.createNestApplication(new ExpressAdapter());
+      app.setGlobalPrefix('api/v1');
+      app.useGlobalPipes(
+        new ValidationPipe({
+          whitelist: true,
+          forbidNonWhitelisted: true,
+          transform: true,
+          transformOptions: { enableImplicitConversion: true },
+          validatorPackage: classValidator,
+          transformerPackage: classTransformer,
+        }),
+      );
+      await app.init();
+    });
+
+    afterAll(async () => {
+      await app.close();
+    });
+
+    beforeEach(() => {
+      httpService.addSupportShot.mockReset();
+    });
+
+    it('accepts multipart/form-data with file, role, and isPinned', async () => {
+      httpService.addSupportShot.mockResolvedValueOnce({
+        id: '101',
+        signTypeId: 5,
+        imageUrl: 'https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-shot.jpg',
+        imageType: 'REAL_PHOTO',
+        role: 'MEDOID',
+        isPinned: false,
+      });
+
+      const jpegBuffer = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/catalog/sign-types/5/support-shots')
+        .field('role', 'MEDOID')
+        .field('isPinned', 'false')
+        .attach('file', jpegBuffer, { filename: 'shot.jpg', contentType: 'image/jpeg' })
+        .expect(201);
+
+      expect(res.body.id).toBe('101');
+      expect(httpService.addSupportShot).toHaveBeenCalledWith(
+        5,
+        expect.objectContaining({ role: 'MEDOID', isPinned: false }),
+        expect.objectContaining({ originalname: 'shot.jpg', mimetype: 'image/jpeg' }),
+      );
+    });
+
+    it('accepts JSON payload with imageUrl, role, and isPinned', async () => {
+      httpService.addSupportShot.mockResolvedValueOnce({
+        id: '102',
+        signTypeId: 5,
+        imageUrl: 'https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-url.jpg',
+        imageType: 'REAL_PHOTO',
+        role: 'ANCHOR',
+        isPinned: true,
+      });
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/catalog/sign-types/5/support-shots')
+        .send({
+          imageUrl: 'https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-url.jpg',
+          role: 'ANCHOR',
+          isPinned: true,
+        })
+        .expect(201);
+
+      expect(res.body.id).toBe('102');
+      expect(httpService.addSupportShot).toHaveBeenCalledWith(
+        5,
+        expect.objectContaining({
+          imageUrl: 'https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-url.jpg',
+          role: 'ANCHOR',
+          isPinned: true,
+        }),
+        undefined,
+      );
+    });
   });
 });

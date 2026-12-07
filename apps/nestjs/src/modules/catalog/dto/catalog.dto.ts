@@ -401,13 +401,25 @@ export class CreateSupportShotDto {
 
   @ApiPropertyOptional({ description: 'Whether the support shot is pinned' })
   @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true' || value === 1 || value === '1')
+  @Transform(({ obj, key, value }) => {
+    const raw = obj && key in obj ? obj[key] : value;
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    if (raw === true || raw === 'true' || raw === 1 || raw === '1') return true;
+    if (raw === false || raw === 'false' || raw === 0 || raw === '0') return false;
+    return raw;
+  })
   @IsBoolean()
   isPinned?: boolean;
 
   @ApiPropertyOptional({ description: 'Whether the support shot is primary' })
   @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true' || value === 1 || value === '1')
+  @Transform(({ obj, key, value }) => {
+    const raw = obj && key in obj ? obj[key] : value;
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    if (raw === true || raw === 'true' || raw === 1 || raw === '1') return true;
+    if (raw === false || raw === 'false' || raw === 0 || raw === '0') return false;
+    return raw;
+  })
   @IsBoolean()
   isPrimary?: boolean;
 

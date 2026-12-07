@@ -60,6 +60,16 @@ describe('MinioStorageService', () => {
       const url = service.getPublicUrl('/stm-sign-crops/', '/candidate-2.jpg');
       expect(url).toBe('https://s3.signmap.site/stm-sign-crops/candidate-2.jpg');
     });
+
+    it('uses https for public s3Domain even when internal minio.useSSL is false', () => {
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'minio.s3Domain') return 's3.signmap.site';
+        if (key === 'minio.useSSL') return false;
+        return undefined;
+      });
+      const url = service.getPublicUrl('stm-sign-crops', 'catalog/support-shots/P.102-shot.jpg');
+      expect(url).toBe('https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-shot.jpg');
+    });
   });
 
   describe('putObject', () => {

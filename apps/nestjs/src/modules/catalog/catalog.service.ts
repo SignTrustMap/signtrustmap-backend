@@ -2,8 +2,10 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, ILike, In, Not, Repository } from 'typeorm';
@@ -182,6 +184,8 @@ const POLYMORPHIC_REFERENCE_EDGES: ReadonlyArray<{
 
 @Injectable()
 export class CatalogService {
+  private readonly logger = new Logger(CatalogService.name);
+
   constructor(
     @InjectRepository(SignCategory)
     private readonly categories: Repository<SignCategory>,
@@ -1174,10 +1178,21 @@ export class CatalogService {
     const signature = validateFileSignature(MediaFileType.IMAGE, file.buffer);
     if (!signature.valid) throw new BadRequestException(signature.error);
     const cleanCode = signCode ? signCode.toUpperCase().replace(/[^A-Z0-9._-]/g, '') : 'SUPPORT';
-    const filename = (file.originalname || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '');
+    const rawFilename = (file.originalname || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '');
+    const filename = rawFilename && !rawFilename.startsWith('.') ? rawFilename : `image${rawFilename || '.png'}`;
     const key = `catalog/support-shots/${cleanCode}-${randomUUID()}-${filename}`;
     if (this.minioStorageService) {
-      await this.minioStorageService.putObject('stm-sign-crops', key, file.buffer, file.mimetype);
+      try {
+        await this.minioStorageService.putObject('stm-sign-crops', key, file.buffer, file.mimetype);
+      } catch (err: any) {
+        this.logger.error(
+          `Support shot upload to MinIO failed [stm-sign-crops/${key}]: ${err?.message ?? err}`,
+          err?.stack,
+        );
+        throw new ServiceUnavailableException(
+          `Object storage upload failed: ${err?.message || 'MinIO unavailable'}`,
+        );
+      }
       return this.minioStorageService.getPublicUrl('stm-sign-crops', key);
     }
     return `https://s3.signmap.site/stm-sign-crops/${key}`;
@@ -1196,8 +1211,11 @@ export class CatalogService {
     }
 
     if (dto.isPrimary) {
-      // Unset previous primary for this sign type
-      await this.signTypeImages.update({ signTypeId }, { isPrimary: false });
+      // Unset previous primary support shot for this sign type (preserve REPRESENTATIVE primary)
+      await this.signTypeImages.update(
+        { signTypeId, imageType: 'REAL_PHOTO', isPrimary: true },
+        { isPrimary: false },
+      );
     }
 
     const newShot = this.signTypeImages.create({

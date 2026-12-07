@@ -703,7 +703,10 @@ describe('CatalogService', () => {
       images.save.mockResolvedValue(entity<SignTypeImage>({ id: 'img-2', imageUrl: 's3/img2.jpg', isPrimary: true }));
 
       const res = await service.addSupportShot(1, { imageUrl: 's3/img2.jpg', isPrimary: true });
-      expect(images.update).toHaveBeenCalledWith({ signTypeId: 1 }, { isPrimary: false });
+      expect(images.update).toHaveBeenCalledWith(
+        { signTypeId: 1, imageType: 'REAL_PHOTO', isPrimary: true },
+        { isPrimary: false },
+      );
       expect(res.id).toBe('img-2');
     });
 
@@ -1061,7 +1064,10 @@ describe('CatalogService', () => {
         role: 'MEDOID',
       });
 
-      expect(images.update).toHaveBeenCalledWith({ signTypeId: 10 }, { isPrimary: false });
+      expect(images.update).toHaveBeenCalledWith(
+        { signTypeId: 10, imageType: 'REAL_PHOTO', isPrimary: true },
+        { isPrimary: false },
+      );
       expect(images.create).toHaveBeenCalledWith(
         expect.objectContaining({
           signTypeId: 10,
