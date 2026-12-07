@@ -23,7 +23,11 @@ import { ReviewerQuestClaim, QuestClaimStatus, QuestTargetType } from '../../rev
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { decodeMedia, validateFileSignature } from '../../survey/domain/media-validator';
 import { MediaFileType } from '../../survey/domain/submission-contract';
-import { bearingToCardinalDirection } from '../../sign-map/domain/cardinal-direction';
+import {
+  bearingToCardinalDirection,
+  CardinalDirection,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
 import { GeocodingService } from '../../geocoding/application/geocoding.service';
 
 const DEFAULT_MIN_VOTES_REQUIRED = 1;
@@ -152,6 +156,8 @@ export class RevalidationService {
                 rt.created_at AS "createdAt",
                 ST_Y(vts.location::geometry) AS lat,
                 ST_X(vts.location::geometry) AS lon,
+                vts.traffic_direction,
+                vts.cardinal_direction,
                 ST_Distance(vts.location::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distance_meters
          FROM revalidation_tasks rt
          JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
@@ -161,17 +167,28 @@ export class RevalidationService {
         [...params, ps, (p - 1) * ps],
       );
 
-      const items = rows.map((r) => ({
-        id: r.id,
-        signId: r.signId,
-        location: { lat: Number(r.lat), lon: Number(r.lon) },
-        urgency: Number(r.urgency ?? 0.0),
-        bounty: Number(r.bounty ?? 10),
-        priority: r.priority,
-        status: r.status,
-        expiresAt: r.expiresAt,
-        distanceMeters: Math.round(Number(r.distance_meters ?? 0)),
-      }));
+      const items = rows.map((r) => {
+        const trafficDirection =
+          r.traffic_direction != null && Number.isFinite(Number(r.traffic_direction))
+            ? Number(r.traffic_direction)
+            : null;
+        const cardinalDirection =
+          normalizeCardinalDirection(r.cardinal_direction) ??
+          bearingToCardinalDirection(trafficDirection);
+        return {
+          id: r.id,
+          signId: r.signId,
+          location: { lat: Number(r.lat), lon: Number(r.lon) },
+          trafficDirection,
+          cardinalDirection,
+          urgency: Number(r.urgency ?? 0.0),
+          bounty: Number(r.bounty ?? 10),
+          priority: r.priority,
+          status: r.status,
+          expiresAt: r.expiresAt,
+          distanceMeters: Math.round(Number(r.distance_meters ?? 0)),
+        };
+      });
 
       return { items, total, page: p, pageSize: ps, totalPages: Math.ceil(total / ps) };
     }
@@ -207,6 +224,7 @@ export class RevalidationService {
     const rows: any[] = await this.dataSource.query(
       `SELECT rt.*, vts.sign_type_id, vts.status AS sign_status, vts.freshness_score,
               ST_X(vts.location::geometry) AS longitude, ST_Y(vts.location::geometry) AS latitude,
+              vts.traffic_direction, vts.cardinal_direction,
               vts.sign_crop_url, tst.sign_code, tst.name_en, tst.name_vi
        FROM revalidation_tasks rt
        JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
@@ -263,6 +281,7 @@ export class RevalidationService {
     const rows: any[] = await this.dataSource.query(
       `SELECT rt.*, vts.sign_type_id, vts.status AS sign_status, vts.freshness_score,
               ST_X(vts.location::geometry) AS longitude, ST_Y(vts.location::geometry) AS latitude,
+              vts.traffic_direction, vts.cardinal_direction,
               vts.sign_crop_url, tst.sign_code, tst.name_en, tst.name_vi
        FROM revalidation_tasks rt
        JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
@@ -448,6 +467,8 @@ export class RevalidationService {
     let location: { lat: number; lon: number } | null = null;
     let displayAddress: string | null = null;
     let roadName: string | null = null;
+    let trafficDirection: number | null = null;
+    let cardinalDirection: CardinalDirection | null = null;
     try {
       let sRow: any = null;
       if (this.verifiedSigns && typeof this.verifiedSigns.createQueryBuilder === 'function') {
@@ -458,6 +479,8 @@ export class RevalidationService {
             .addSelect('ST_X(s.location::geometry)', 'lon')
             .addSelect('s.displayAddress', 'display_address')
             .addSelect('s.roadName', 'road_name')
+            .addSelect('s.trafficDirection', 'traffic_direction')
+            .addSelect('s.cardinalDirection', 'cardinal_direction')
             .where('s.id = :signId', { signId: t.verifiedSignId })
             .getRawOne();
         } catch {}
@@ -465,7 +488,7 @@ export class RevalidationService {
       if (!sRow && typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const sRows: any[] = await this.dataSource.query(
-          'SELECT ST_Y(location::geometry) as lat, ST_X(location::geometry) as lon, display_address, road_name FROM verified_traffic_signs WHERE id=$1',
+          'SELECT ST_Y(location::geometry) as lat, ST_X(location::geometry) as lon, display_address, road_name, traffic_direction, cardinal_direction FROM verified_traffic_signs WHERE id=$1',
           [t.verifiedSignId],
         );
         if (sRows.length) sRow = sRows[0];
@@ -480,6 +503,12 @@ export class RevalidationService {
         if (typeof sRow.road_name === 'string' && sRow.road_name.trim()) {
           roadName = sRow.road_name.trim();
         }
+        if (sRow.traffic_direction != null && Number.isFinite(Number(sRow.traffic_direction))) {
+          trafficDirection = Number(sRow.traffic_direction);
+        }
+        cardinalDirection =
+          normalizeCardinalDirection(sRow.cardinal_direction) ??
+          bearingToCardinalDirection(trafficDirection);
       }
     } catch {}
 
@@ -504,6 +533,8 @@ export class RevalidationService {
       location,
       displayAddress,
       roadName,
+      trafficDirection,
+      cardinalDirection,
       assignedSurveyor,
       surveyorName: latestEv?.surveyorName || null,
       surveyorId: latestEv?.surveyorId || null,

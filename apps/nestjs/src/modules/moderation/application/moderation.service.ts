@@ -40,6 +40,11 @@ import { SurveyorReputationHistory } from '../../survey/infrastructure/persisten
 import { WalletService } from '../../wallet/application/wallet.service';
 import { TransactionType } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
+import {
+  bearingToCardinalDirection,
+  CardinalDirection,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
 
 export interface CandidateEnriched {
   id: string;
@@ -50,6 +55,8 @@ export interface CandidateEnriched {
   status: string;
   longitude: number | null;
   latitude: number | null;
+  trafficDirection?: number | null;
+  cardinalDirection?: CardinalDirection | null;
 }
 
 function getAffectedRowCount(result: any): number {
@@ -1960,6 +1967,8 @@ export class ModerationService {
     const cand = (enriched as any)?.candidate;
     const lat = cand?.latitude ?? null;
     const lng = cand?.longitude ?? null;
+    const trafficDirection = cand?.trafficDirection ?? null;
+    const cardinalDirection = cand?.cardinalDirection ?? null;
 
     const userIdsToLoad = [
       reporter?.id,
@@ -1982,7 +1991,16 @@ export class ModerationService {
       } catch {}
     }
 
-    return { ...enriched, latitude: lat, longitude: lng, reporter, reviewer, recaptureRequest };
+    return {
+      ...enriched,
+      latitude: lat,
+      longitude: lng,
+      trafficDirection,
+      cardinalDirection,
+      reporter,
+      reviewer,
+      recaptureRequest,
+    };
   }
 
   getMissingReport(id: string) {
@@ -2596,8 +2614,77 @@ export class ModerationService {
       } catch {}
     }
 
+    let trafficDirection: number | null = null;
+    let cardinalDirection: CardinalDirection | null = null;
+    if (mc.targetEntityId && typeof this.dataSource?.query === 'function') {
+      try {
+        const entityType = (mc.targetEntityType || '').toLowerCase();
+        let dirRows: any[] = [];
+        if (
+          entityType.includes('report') ||
+          entityType.includes('missing') ||
+          mc.caseType === ModerationType.CATALOG_PROPOSAL
+        ) {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+          dirRows = await this.dataSource.query(
+            `SELECT ge.traffic_direction,
+                    COALESCE(ge.cardinal_direction, s.cardinal_direction) AS cardinal_direction
+             FROM new_sign_type_reports r
+             LEFT JOIN unverified_sign_candidates c ON c.id = r.candidate_id
+             LEFT JOIN candidate_geo_estimations ge ON ge.candidate_id = r.candidate_id
+             LEFT JOIN survey_submissions s ON s.id = c.submission_id
+             WHERE r.id = $1
+             LIMIT 1`,
+            [mc.targetEntityId],
+          );
+        } else if (entityType === 'revalidation_task') {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+          dirRows = await this.dataSource.query(
+            `SELECT vts.traffic_direction, vts.cardinal_direction
+             FROM revalidation_tasks rt
+             JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
+             WHERE rt.id = $1
+             LIMIT 1`,
+            [mc.targetEntityId],
+          );
+        } else if (entityType === 'verified_sign' || entityType === 'verified_traffic_sign' || entityType === 'sign') {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+          dirRows = await this.dataSource.query(
+            `SELECT traffic_direction, cardinal_direction
+             FROM verified_traffic_signs
+             WHERE id = $1
+             LIMIT 1`,
+            [mc.targetEntityId],
+          );
+        } else {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+          dirRows = await this.dataSource.query(
+            `SELECT ge.traffic_direction,
+                    COALESCE(ge.cardinal_direction, s.cardinal_direction) AS cardinal_direction
+             FROM unverified_sign_candidates c
+             LEFT JOIN candidate_geo_estimations ge ON ge.candidate_id = c.id
+             LEFT JOIN survey_submissions s ON s.id = c.submission_id
+             WHERE c.id = $1
+             LIMIT 1`,
+            [mc.targetEntityId],
+          );
+        }
+        if (dirRows[0]) {
+          const rawDir = dirRows[0].traffic_direction;
+          if (rawDir != null && Number.isFinite(Number(rawDir))) {
+            trafficDirection = Number(rawDir);
+          }
+          cardinalDirection =
+            normalizeCardinalDirection(dirRows[0].cardinal_direction) ??
+            bearingToCardinalDirection(trafficDirection);
+        }
+      } catch {}
+    }
+
     return {
       ...mc,
+      trafficDirection,
+      cardinalDirection,
       actions: acts,
       assignedStaff,
       recaptureRequest,
@@ -4068,6 +4155,9 @@ export class ModerationService {
             `SELECT c.id, c.predicted_sign_type_id, c.confidence_score, c.best_frame_url, c.sign_crop_url, c.status,
                     COALESCE(ST_X(ge.sign_location::geometry), ST_X(ge.vehicle_location::geometry)) AS longitude,
                     COALESCE(ST_Y(ge.sign_location::geometry), ST_Y(ge.vehicle_location::geometry)) AS latitude,
+                    ge.traffic_direction,
+                    ge.cardinal_direction,
+                    s.cardinal_direction AS submission_cardinal_direction,
                     s.note AS submission_note,
                     surv.id AS surveyor_id,
                     surv.full_name AS surveyor_name,
@@ -4104,6 +4194,9 @@ export class ModerationService {
               'c.status AS status',
               'COALESCE(ST_X(ge.sign_location::geometry), ST_X(ge.vehicle_location::geometry)) AS longitude',
               'COALESCE(ST_Y(ge.sign_location::geometry), ST_Y(ge.vehicle_location::geometry)) AS latitude',
+              'ge.trafficDirection AS traffic_direction',
+              'ge.cardinalDirection AS cardinal_direction',
+              's.cardinalDirection AS submission_cardinal_direction',
               's.note AS submission_note',
             ])
             .where('c.id IN (:...ids)', { ids })
@@ -4122,6 +4215,14 @@ export class ModerationService {
             lon = parseFloat(m[2]);
           }
         }
+        const trafficDirection =
+          row.traffic_direction != null && Number.isFinite(Number(row.traffic_direction))
+            ? Number(row.traffic_direction)
+            : null;
+        const cardinalDirection =
+          normalizeCardinalDirection(row.cardinal_direction) ??
+          normalizeCardinalDirection(row.submission_cardinal_direction) ??
+          bearingToCardinalDirection(trafficDirection);
         byId.set(row.id, {
           id: row.id,
           predictedSignTypeId: Number(row.predicted_sign_type_id),
@@ -4131,6 +4232,8 @@ export class ModerationService {
           status: row.status,
           longitude: lon,
           latitude: lat,
+          trafficDirection,
+          cardinalDirection,
           surveyor: row.surveyor_id
             ? {
                 id: row.surveyor_id,

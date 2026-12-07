@@ -1,6 +1,6 @@
 import { ForbiddenException } from '@nestjs/common';
 import { DataSource, Repository } from 'typeorm';
-import { ModerationCase } from '../infrastructure/persistence/moderation-case.entity';
+import { ModerationCase, ModerationStatus, ModerationType } from '../infrastructure/persistence/moderation-case.entity';
 import { ModerationAction } from '../infrastructure/persistence/moderation-action.entity';
 import { MissingSignTypeReport, MissingTypeStatus } from '../infrastructure/persistence/missing-sign-type-report.entity';
 import { SignCategory } from '../../catalog/sign-category.entity';
@@ -2325,6 +2325,93 @@ describe('ModerationService (Scenario #4: missing sign type)', () => {
         expect.stringContaining('INSERT INTO moderation_actions'),
         ['CASE-RAW-1', 'ADMIN-1', 'Banned via admin users page'],
       );
+    });
+  });
+
+  describe('sign direction in getCase and getNewSignReport', () => {
+    it('returns trafficDirection and cardinalDirection in getCase for a candidate-linked case', async () => {
+      const { service, cases, actions, dataSource } = buildService();
+      cases.findOne.mockResolvedValue({
+        id: 'CASE-DIR-1',
+        caseType: ModerationType.REVIEW_CONFLICT,
+        targetEntityType: 'candidate',
+        targetEntityId: 'CAND-DIR-1',
+        status: ModerationStatus.PENDING,
+        assignedStaffId: null,
+      });
+      actions.find.mockResolvedValue([]);
+      dataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM unverified_sign_candidates c') && sql.includes('candidate_geo_estimations')) {
+          return [{ traffic_direction: 90, cardinal_direction: 'E' }];
+        }
+        return [];
+      });
+
+      const result = await service.getCase('CASE-DIR-1');
+      expect(result.trafficDirection).toBe(90);
+      expect(result.cardinalDirection).toBe('E');
+    });
+
+    it('returns trafficDirection and derived cardinalDirection in getCase for a revalidation_task case', async () => {
+      const { service, cases, actions, dataSource } = buildService();
+      cases.findOne.mockResolvedValue({
+        id: 'CASE-DIR-2',
+        caseType: ModerationType.REVIEW_CONFLICT,
+        targetEntityType: 'revalidation_task',
+        targetEntityId: 'TASK-DIR-1',
+        status: ModerationStatus.PENDING,
+        assignedStaffId: null,
+      });
+      actions.find.mockResolvedValue([]);
+      dataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM revalidation_tasks rt') && sql.includes('verified_traffic_signs')) {
+          return [{ traffic_direction: 225, cardinal_direction: null }];
+        }
+        return [];
+      });
+
+      const result = await service.getCase('CASE-DIR-2');
+      expect(result.trafficDirection).toBe(225);
+      expect(result.cardinalDirection).toBe('SW');
+    });
+
+    it('enriches candidate and report detail with trafficDirection and cardinalDirection in getNewSignReport', async () => {
+      const { service, missing, dataSource } = buildService();
+      missing.findOne.mockResolvedValue({
+        id: 'REP-DIR-1',
+        candidateId: 'CAND-DIR-2',
+        reporterId: 'USER-1',
+        reviewedBy: null,
+        status: MissingTypeStatus.PENDING,
+      });
+      dataSource.query.mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM unverified_sign_candidates c') && sql.includes('candidate_geo_estimations')) {
+          return [
+            {
+              id: 'CAND-DIR-2',
+              predicted_sign_type_id: 10,
+              confidence_score: 0.91,
+              best_frame_url: 'https://cdn.example.com/frame.jpg',
+              sign_crop_url: 'https://cdn.example.com/crop.jpg',
+              status: CandidateStatus.NEW_TYPE_HOLD,
+              longitude: 106.7,
+              latitude: 10.77,
+              traffic_direction: 315,
+              cardinal_direction: 'NW',
+              submission_cardinal_direction: null,
+              submission_note: null,
+              surveyor_id: null,
+            },
+          ];
+        }
+        return [];
+      });
+
+      const result = await service.getNewSignReport('REP-DIR-1');
+      expect(result.trafficDirection).toBe(315);
+      expect(result.cardinalDirection).toBe('NW');
+      expect(result.candidate?.trafficDirection).toBe(315);
+      expect(result.candidate?.cardinalDirection).toBe('NW');
     });
   });
 });

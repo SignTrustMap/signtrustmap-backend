@@ -1205,6 +1205,74 @@ describe('RevalidationService', () => {
       expect(result.bounty).toBe(90);
       expect(result.location).toEqual({ lat: 10.772, lon: 106.698 });
     });
+
+    it('returns sign trafficDirection and cardinalDirection from verified_traffic_signs', async () => {
+      const task = {
+        id: 'task-dir-1',
+        verifiedSignId: 'sign-dir-1',
+        rewardCredits: 40,
+        urgency: 0.5,
+        status: TaskStatus.OPEN,
+      } as RevalidationTask;
+      const tasks = {
+        findOne: jest.fn().mockResolvedValue(task),
+      } as unknown as Repository<RevalidationTask>;
+      const query = jest.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM revalidation_evidences')) return [];
+        if (sql.includes('FROM verified_traffic_signs')) {
+          return [{ lat: 10.772, lon: 106.698, traffic_direction: 135, cardinal_direction: 'SE' }];
+        }
+        return [];
+      });
+
+      const service = new RevalidationService(
+        tasks,
+        {} as any,
+        {} as any,
+        { query } as unknown as DataSource,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const result = await service.getTask('task-dir-1');
+      expect(result.trafficDirection).toBe(135);
+      expect(result.cardinalDirection).toBe('SE');
+    });
+
+    it('derives cardinalDirection from trafficDirection when cardinal_direction is null', async () => {
+      const task = {
+        id: 'task-dir-2',
+        verifiedSignId: 'sign-dir-2',
+        rewardCredits: 40,
+        urgency: 0.5,
+        status: TaskStatus.OPEN,
+      } as RevalidationTask;
+      const tasks = {
+        findOne: jest.fn().mockResolvedValue(task),
+      } as unknown as Repository<RevalidationTask>;
+      const query = jest.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM revalidation_evidences')) return [];
+        if (sql.includes('FROM verified_traffic_signs')) {
+          return [{ lat: 10.772, lon: 106.698, traffic_direction: 270, cardinal_direction: null }];
+        }
+        return [];
+      });
+
+      const service = new RevalidationService(
+        tasks,
+        {} as any,
+        {} as any,
+        { query } as unknown as DataSource,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const result = await service.getTask('task-dir-2');
+      expect(result.trafficDirection).toBe(270);
+      expect(result.cardinalDirection).toBe('W');
+    });
   });
 
   describe('triggerEarlyClassification', () => {
