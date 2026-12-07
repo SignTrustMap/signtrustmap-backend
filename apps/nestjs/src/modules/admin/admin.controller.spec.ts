@@ -2,7 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
-import { UpdateConsensusConfigDto } from './dto/admin.dto';
+import { UpdateConsensusConfigDto, UpdateSignFreshnessDto } from './dto/admin.dto';
 import { WalletService } from '../wallet/application/wallet.service';
 
 describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () => {
@@ -21,6 +21,7 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
       updateUserStatus: jest.fn(),
       assignRole: jest.fn(),
       listAuditLogs: jest.fn(),
+      updateSignFreshness: jest.fn(),
       exportSigns: jest.fn(),
       listSignsNeedingRevalidation: jest.fn(),
       listBountyBoard: jest.fn(),
@@ -570,6 +571,46 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
         pageSize: 25,
       });
       expect(result).toBe(expected);
+    });
+
+    it('updateSignFreshness delegates to adminService with IP capture', async () => {
+      const dto = { freshnessScore: 0.35, reason: 'Manual decay override' };
+      const expected = {
+        id: '5d69460d-56b3-46e4-b911-8d0671ddf729',
+        previousFreshnessScore: 1,
+        freshnessScore: 0.35,
+        status: 'ACTIVE',
+      };
+      adminService.updateSignFreshness.mockResolvedValue(expected as any);
+
+      const result = await controller.updateSignFreshness(
+        '5d69460d-56b3-46e4-b911-8d0671ddf729',
+        dto,
+        mockAdmin,
+        mockReq,
+      );
+
+      expect(adminService.updateSignFreshness).toHaveBeenCalledWith(
+        '5d69460d-56b3-46e4-b911-8d0671ddf729',
+        dto,
+        mockAdmin.id,
+        '127.0.0.1',
+      );
+      expect(result).toBe(expected);
+    });
+
+    it('UpdateSignFreshnessDto accepts 0..1 and rejects out-of-range values', async () => {
+      const valid = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: 0.25, reason: 'Test' });
+      expect(await validate(valid)).toHaveLength(0);
+
+      const belowMin = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: -0.01 });
+      expect((await validate(belowMin)).length).toBeGreaterThan(0);
+
+      const aboveMax = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: 1.01 });
+      expect((await validate(aboveMax)).length).toBeGreaterThan(0);
+
+      const notANumber = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: 'abc' });
+      expect((await validate(notANumber)).length).toBeGreaterThan(0);
     });
   });
 });

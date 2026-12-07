@@ -471,6 +471,29 @@ export class DemoModeToggleDto {
   reason?: string;
 }
 
+export class UpdateSignFreshnessDto {
+  @ApiProperty({
+    description: 'New freshness score for the verified sign (0.0 = expired, 1.0 = completely fresh)',
+    example: 0.5,
+    minimum: 0,
+    maximum: 1,
+  })
+  @Type(() => Number)
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(1)
+  freshnessScore: number;
+
+  @ApiPropertyOptional({
+    description: 'Optional audit reason for manually adjusting the freshness score',
+    maxLength: 500,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
 export * from './user-statistics.dto';
 export * from './task-history.dto';
 

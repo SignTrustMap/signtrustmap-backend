@@ -10,10 +10,13 @@ import { ModelTrainingJob } from './model-training-job.entity';
 import { UserStatusHistory } from './user-status-history.entity';
 import { ConsensusConfig } from '../consensus/infrastructure/persistence/consensus-config.entity';
 import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshness-rule.entity';
+import { RouteClassification } from '../revalidation/infrastructure/persistence/route-classification.entity';
+import { TrafficSignType } from '../catalog/traffic-sign-type.entity';
 import { RewardRule } from '../rewards/infrastructure/persistence/reward-rule.entity';
 import { SystemParametersService } from '../system-parameters/system-parameters.service';
 import { ModerationService } from '../moderation/application/moderation.service';
 import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
+import { SignLifecycleEvent } from '../sign-map/infrastructure/persistence/sign-lifecycle-event.entity';
 import { GeocodingService } from '../geocoding/application/geocoding.service';
 import {
   bearingToCardinalDirection,
@@ -30,6 +33,7 @@ import {
   CreateFreshnessRuleDto,
   UpdateFreshnessRuleDto,
   UpdateRewardRuleDto,
+  UpdateSignFreshnessDto,
   UserStatisticsDto,
   UserDetailedStatisticsDto,
   PlatformUsersSummaryDto,
@@ -1316,6 +1320,154 @@ export class AdminService {
         newValues: { is_deleted: true },
         ipAddress: ip ?? null,
       });
+    });
+  }
+
+  private async resolveSignLifetimeDays(
+    manager: DataSource['manager'],
+    sign: Pick<VerifiedSignOrmEntity, 'signTypeId' | 'routeClassificationId' | 'roadName'>,
+  ): Promise<number> {
+    const defaultRouteLifetimes: Record<string, number> = {
+      URBAN: 30,
+      PROVINCIAL: 90,
+      HIGHWAY: 180,
+      TEMPORARY: 14,
+    };
+
+    const routeClasses = await manager.getRepository(RouteClassification).find();
+    const classesById = new Map<number, RouteClassification>();
+    const classesByType = new Map<string, RouteClassification>();
+    for (const rc of routeClasses) {
+      classesById.set(rc.id, rc);
+      if (rc.roadType) {
+        classesByType.set(rc.roadType.toUpperCase(), rc);
+      }
+    }
+
+    const signType = await manager.getRepository(TrafficSignType).findOne({
+      where: { id: sign.signTypeId },
+      relations: ['category'],
+    });
+    const signCode = (signType?.signCode ?? '').toUpperCase();
+    const categoryId = signType?.categoryId ?? null;
+    const categoryName = `${signType?.category?.nameEn ?? ''} ${signType?.category?.nameVi ?? ''}`.toLowerCase();
+    const roadName = (sign.roadName ?? '').trim().toUpperCase();
+
+    let routeLifetimeDays: number;
+    if (sign.routeClassificationId && classesById.has(sign.routeClassificationId)) {
+      routeLifetimeDays = classesById.get(sign.routeClassificationId)!.defaultLifetimeDays;
+    } else if (
+      ['temporary', 'thi công', 'tạm'].some((k) => categoryName.includes(k)) ||
+      signCode.startsWith('W.227')
+    ) {
+      routeLifetimeDays = classesByType.get('TEMPORARY')?.defaultLifetimeDays ?? defaultRouteLifetimes.TEMPORARY;
+    } else if (['CAO TỐC', 'CT', 'QL', 'HIGHWAY', 'EXPRESSWAY'].some((k) => roadName.includes(k))) {
+      routeLifetimeDays = classesByType.get('HIGHWAY')?.defaultLifetimeDays ?? defaultRouteLifetimes.HIGHWAY;
+    } else if (['ĐT', 'TL', 'ĐÈO', 'PASS', 'PROVINCIAL'].some((k) => roadName.includes(k))) {
+      routeLifetimeDays = classesByType.get('PROVINCIAL')?.defaultLifetimeDays ?? defaultRouteLifetimes.PROVINCIAL;
+    } else {
+      routeLifetimeDays = classesByType.get('URBAN')?.defaultLifetimeDays ?? defaultRouteLifetimes.URBAN;
+    }
+
+    const activeRules = await manager.getRepository(FreshnessRule).find({
+      where: { isActive: true },
+      order: { id: 'ASC' },
+    });
+    const categoryRule =
+      categoryId !== null
+        ? activeRules.find((rule) => rule.signCategoryId === categoryId)
+        : undefined;
+    const defaultRule = activeRules.find((rule) => rule.signCategoryId === null);
+    const matchedRule = categoryRule ?? defaultRule;
+    const rulePeriodDays = matchedRule?.freshnessPeriodDays;
+
+    if (rulePeriodDays && rulePeriodDays > 0) {
+      return Math.min(routeLifetimeDays, rulePeriodDays);
+    }
+    return routeLifetimeDays;
+  }
+
+  async updateSignFreshness(
+    id: string,
+    dto: UpdateSignFreshnessDto,
+    adminUserId: string,
+    ip?: string | null,
+  ) {
+    const nextScore = Math.round(dto.freshnessScore * 10000) / 10000;
+    const trimmedReason = dto.reason?.trim() || null;
+
+    return this.dataSource.transaction(async (manager) => {
+      const signs = manager.getRepository(VerifiedSignOrmEntity);
+      const sign = await signs.findOne({
+        where: { id, isDeleted: false },
+        select: [
+          'id',
+          'signTypeId',
+          'freshnessScore',
+          'status',
+          'lastVerifiedAt',
+          'routeClassificationId',
+          'roadName',
+          'updatedAt',
+        ],
+      });
+      if (!sign) {
+        throw new NotFoundException(`Verified sign ${id} was not found`);
+      }
+
+      const previousFreshnessScore = Number(sign.freshnessScore);
+      const previousLastVerifiedAt = sign.lastVerifiedAt;
+      const lifetimeDays = await this.resolveSignLifetimeDays(manager, sign);
+      const updatedAt = new Date();
+      const targetAgeMs = Math.round((1 - nextScore) * lifetimeDays * 86_400_000);
+      const nextLastVerifiedAt = new Date(updatedAt.getTime() - targetAgeMs);
+
+      await signs.update(
+        { id, isDeleted: false },
+        {
+          freshnessScore: nextScore,
+          lastVerifiedAt: nextLastVerifiedAt,
+          updatedAt,
+        },
+      );
+
+      await manager.save(SignLifecycleEvent, {
+        verifiedSignId: id,
+        eventType: 'FRESHNESS_ADJUSTED',
+        triggeredBy: adminUserId,
+        note: trimmedReason
+          ? `Admin adjusted freshness score from ${previousFreshnessScore} to ${nextScore} (lifetime=${lifetimeDays}d): ${trimmedReason}`
+          : `Admin adjusted freshness score from ${previousFreshnessScore} to ${nextScore} (lifetime=${lifetimeDays}d)`,
+      });
+
+      await manager.save(AuditLog, {
+        userId: adminUserId,
+        action: 'UPDATE_VERIFIED_SIGN_FRESHNESS',
+        resourceName: 'verified_traffic_signs',
+        resourceId: id,
+        oldValues: {
+          freshness_score: previousFreshnessScore,
+          last_verified_at: previousLastVerifiedAt,
+        },
+        newValues: {
+          freshness_score: nextScore,
+          last_verified_at: nextLastVerifiedAt,
+          lifetime_days: lifetimeDays,
+          ...(trimmedReason ? { reason: trimmedReason } : {}),
+        },
+        ipAddress: ip ?? null,
+      });
+
+      return {
+        id: sign.id,
+        previousFreshnessScore,
+        freshnessScore: nextScore,
+        previousLastVerifiedAt,
+        lastVerifiedAt: nextLastVerifiedAt,
+        lifetimeDays,
+        status: sign.status,
+        updatedAt,
+      };
     });
   }
 

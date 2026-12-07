@@ -3,6 +3,11 @@ import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { User } from '../auth/infrastructure/persistence/user.entity';
 import { AuditLog } from './audit-log.entity';
+import { SignLifecycleEvent } from '../sign-map/infrastructure/persistence/sign-lifecycle-event.entity';
+import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
+import { RouteClassification } from '../revalidation/infrastructure/persistence/route-classification.entity';
+import { TrafficSignType } from '../catalog/traffic-sign-type.entity';
+import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshness-rule.entity';
 
 describe('AdminService', () => {
   let service: AdminService;
@@ -271,6 +276,168 @@ describe('AdminService', () => {
       signs.existsBy.mockResolvedValue(false);
 
       await expect(service.deleteSign(signId, adminId)).rejects.toThrow(NotFoundException);
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateSignFreshness', () => {
+    const signId = '5d69460d-56b3-46e4-b911-8d0671ddf729';
+    const adminId = '7ac8ae58-8411-4d10-8dd4-5a8151a544b2';
+    const signs = { findOne: jest.fn(), update: jest.fn() };
+    const routeClasses = { find: jest.fn() };
+    const signTypes = { findOne: jest.fn() };
+    const freshnessRules = { find: jest.fn() };
+    const manager = {
+      getRepository: jest.fn((entity) => {
+        if (entity === VerifiedSignOrmEntity) return signs;
+        if (entity === RouteClassification) return routeClasses;
+        if (entity === TrafficSignType) return signTypes;
+        if (entity === FreshnessRule) return freshnessRules;
+        return signs;
+      }),
+      save: jest.fn(),
+    };
+
+    beforeEach(() => {
+      signs.findOne.mockReset();
+      signs.update.mockReset();
+      routeClasses.find.mockReset();
+      signTypes.findOne.mockReset();
+      freshnessRules.find.mockReset();
+      manager.save.mockReset();
+      dataSource.transaction = jest.fn((run) => run(manager));
+    });
+
+    it('updates freshness score, shifts lastVerifiedAt using resolved lifetime, and writes audit & lifecycle records', async () => {
+      const previousLastVerifiedAt = new Date('2026-10-01T00:00:00Z');
+      signs.findOne.mockResolvedValue({
+        id: signId,
+        signTypeId: 12,
+        freshnessScore: 0.9,
+        status: 'ACTIVE',
+        lastVerifiedAt: previousLastVerifiedAt,
+        routeClassificationId: null,
+        roadName: 'Nguyen Hue',
+        updatedAt: previousLastVerifiedAt,
+      });
+      routeClasses.find.mockResolvedValue([
+        { id: 1, roadType: 'URBAN', defaultLifetimeDays: 30 },
+        { id: 2, roadType: 'HIGHWAY', defaultLifetimeDays: 180 },
+      ]);
+      signTypes.findOne.mockResolvedValue({
+        id: 12,
+        signCode: 'P.102',
+        categoryId: 3,
+        category: { nameEn: 'Prohibitory', nameVi: 'Bien cam' },
+      });
+      freshnessRules.find.mockResolvedValue([
+        { id: 1, signCategoryId: 3, freshnessPeriodDays: 20, isActive: true },
+      ]);
+      signs.update.mockResolvedValue({ affected: 1 });
+
+      const result = await service.updateSignFreshness(
+        signId,
+        { freshnessScore: 0.25, reason: 'Force revalidation check' },
+        adminId,
+        '127.0.0.1',
+      );
+
+      // l_max = min(URBAN 30d, category rule 20d) = 20d; age = (1 - 0.25) * 20d = 15d
+      const expectedAgeMs = 15 * 86_400_000;
+      const actualAgeMs = result.updatedAt.getTime() - result.lastVerifiedAt.getTime();
+      expect(actualAgeMs).toBe(expectedAgeMs);
+
+      expect(signs.update).toHaveBeenCalledWith(
+        { id: signId, isDeleted: false },
+        {
+          freshnessScore: 0.25,
+          lastVerifiedAt: result.lastVerifiedAt,
+          updatedAt: result.updatedAt,
+        },
+      );
+      expect(manager.save).toHaveBeenCalledWith(
+        SignLifecycleEvent,
+        expect.objectContaining({
+          verifiedSignId: signId,
+          eventType: 'FRESHNESS_ADJUSTED',
+          triggeredBy: adminId,
+          note: 'Admin adjusted freshness score from 0.9 to 0.25 (lifetime=20d): Force revalidation check',
+        }),
+      );
+      expect(manager.save).toHaveBeenCalledWith(
+        AuditLog,
+        expect.objectContaining({
+          action: 'UPDATE_VERIFIED_SIGN_FRESHNESS',
+          resourceName: 'verified_traffic_signs',
+          resourceId: signId,
+          userId: adminId,
+          oldValues: {
+            freshness_score: 0.9,
+            last_verified_at: previousLastVerifiedAt,
+          },
+          newValues: {
+            freshness_score: 0.25,
+            last_verified_at: result.lastVerifiedAt,
+            lifetime_days: 20,
+            reason: 'Force revalidation check',
+          },
+          ipAddress: '127.0.0.1',
+        }),
+      );
+      expect(result).toEqual({
+        id: signId,
+        previousFreshnessScore: 0.9,
+        freshnessScore: 0.25,
+        previousLastVerifiedAt,
+        lastVerifiedAt: expect.any(Date),
+        lifetimeDays: 20,
+        status: 'ACTIVE',
+        updatedAt: expect.any(Date),
+      });
+    });
+
+    it('uses explicit routeClassificationId lifetime when present and no shorter freshness rule applies', async () => {
+      const previousLastVerifiedAt = new Date('2026-10-01T00:00:00Z');
+      signs.findOne.mockResolvedValue({
+        id: signId,
+        signTypeId: 12,
+        freshnessScore: 1,
+        status: 'ACTIVE',
+        lastVerifiedAt: previousLastVerifiedAt,
+        routeClassificationId: 2,
+        roadName: 'Local Road',
+        updatedAt: previousLastVerifiedAt,
+      });
+      routeClasses.find.mockResolvedValue([
+        { id: 1, roadType: 'URBAN', defaultLifetimeDays: 30 },
+        { id: 2, roadType: 'HIGHWAY', defaultLifetimeDays: 180 },
+      ]);
+      signTypes.findOne.mockResolvedValue({
+        id: 12,
+        signCode: 'P.102',
+        categoryId: 3,
+        category: { nameEn: 'Prohibitory', nameVi: 'Bien cam' },
+      });
+      freshnessRules.find.mockResolvedValue([]);
+      signs.update.mockResolvedValue({ affected: 1 });
+
+      const result = await service.updateSignFreshness(
+        signId,
+        { freshnessScore: 0.5 },
+        adminId,
+      );
+
+      expect(result.lifetimeDays).toBe(180);
+      expect(result.updatedAt.getTime() - result.lastVerifiedAt.getTime()).toBe(90 * 86_400_000);
+    });
+
+    it('throws NotFoundException when sign does not exist or is soft-deleted', async () => {
+      signs.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.updateSignFreshness(signId, { freshnessScore: 0.5 }, adminId),
+      ).rejects.toThrow(NotFoundException);
+      expect(signs.update).not.toHaveBeenCalled();
       expect(manager.save).not.toHaveBeenCalled();
     });
   });

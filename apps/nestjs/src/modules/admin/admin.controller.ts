@@ -32,6 +32,7 @@ import {
   CreateFreshnessRuleDto,
   UpdateFreshnessRuleDto,
   UpdateRewardRuleDto,
+  UpdateSignFreshnessDto,
   UpdateSystemFeatureFlagDto,
   DemoModeToggleDto,
   AdminTaskHistoryQueryDto,
@@ -296,6 +297,23 @@ export class AdminController {
       page: Number.isNaN(p) ? 1 : p,
       pageSize: Number.isNaN(ps) ? 20 : ps,
     });
+  }
+
+  @ApiOperation({
+    summary: 'Update freshness score of a verified sign',
+    description:
+      'Admin operation to manually set the freshness score (0.0 to 1.0) of a non-deleted verified sign and shift lastVerifiedAt accordingly so the score persists across freshness worker runs, with lifecycle event and audit logging.',
+  })
+  @ApiNotFoundResponse({ description: 'Verified sign ID does not exist or is soft-deleted' })
+  @Patch('signs/:id/freshness')
+  updateSignFreshness(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateSignFreshnessDto,
+    @CurrentUser() user: any,
+    @Req() req: any,
+  ) {
+    const ip = req.ip || req.headers?.['x-forwarded-for'] || null;
+    return this.svc.updateSignFreshness(id, dto, user.id, ip);
   }
 
   @ApiOperation({

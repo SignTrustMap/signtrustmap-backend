@@ -15,12 +15,16 @@ import { ModelTrainingJob } from './model-training-job.entity';
 import { UserStatusHistory } from './user-status-history.entity';
 import { ConsensusConfig } from '../consensus/infrastructure/persistence/consensus-config.entity';
 import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshness-rule.entity';
+import { RouteClassification } from '../revalidation/infrastructure/persistence/route-classification.entity';
+import { TrafficSignType } from '../catalog/traffic-sign-type.entity';
+import { SignCategory } from '../catalog/sign-category.entity';
 import { RewardRule } from '../rewards/infrastructure/persistence/reward-rule.entity';
 import { SystemFeatureFlag } from './system-feature-flag.entity';
 import { SystemSwitchModule } from './system-switch.module';
 import { SystemMetricsController } from './system-metrics.controller';
 import { SystemMetricsService } from './system-metrics.service';
 import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
+import { SignLifecycleEvent } from '../sign-map/infrastructure/persistence/sign-lifecycle-event.entity';
 import { GeocodingModule } from '../geocoding/geocoding.module';
 
 @Module({
@@ -39,9 +43,13 @@ import { GeocodingModule } from '../geocoding/geocoding.module';
       UserStatusHistory,
       ConsensusConfig,
       FreshnessRule,
+      RouteClassification,
+      TrafficSignType,
+      SignCategory,
       RewardRule,
       SystemFeatureFlag,
       VerifiedSignOrmEntity,
+      SignLifecycleEvent,
     ]),
   ],
   controllers: [AdminController, MlopsController, AdminAiopsProxyController, SystemMetricsController],
