@@ -1418,6 +1418,11 @@ describe('ReviewsService', () => {
       expect(service.normalizeStatusTag('in_consensus')).toBe('IN_CONSENSUS');
       expect(service.normalizeStatusTag('IN_CONSENSUS')).toBe('IN_CONSENSUS');
 
+      expect(service.normalizeStatusTag('Chờ GPS')).toBe('WAITING_FOR_GPS');
+      expect(service.normalizeStatusTag('cho_gps')).toBe('WAITING_FOR_GPS');
+      expect(service.normalizeStatusTag('waiting_for_gps')).toBe('WAITING_FOR_GPS');
+      expect(service.normalizeStatusTag('WAITING_FOR_GPS')).toBe('WAITING_FOR_GPS');
+
       expect(service.normalizeStatusTag('Đã giải quyết')).toBe('RESOLVED');
       expect(service.normalizeStatusTag('reviewed')).toBe('RESOLVED');
       expect(service.normalizeStatusTag('resolved')).toBe('RESOLVED');
@@ -1433,6 +1438,9 @@ describe('ReviewsService', () => {
 
       expect(service.getCandidateStatusTag(CandidateStatus.IN_CONSENSUS)).toBe('IN_CONSENSUS');
       expect(service.getCandidateStatusTagVi('IN_CONSENSUS')).toBe('Đang xem xét');
+
+      expect(service.getCandidateStatusTag(CandidateStatus.WAITING_FOR_GPS)).toBe('WAITING_FOR_GPS');
+      expect(service.getCandidateStatusTagVi('WAITING_FOR_GPS')).toBe('Chờ GPS');
 
       expect(service.getCandidateStatusTag(CandidateStatus.VERIFIED)).toBe('RESOLVED');
       expect(service.getCandidateStatusTag(CandidateStatus.REJECTED)).toBe('RESOLVED');
@@ -1536,10 +1544,16 @@ describe('ReviewsService', () => {
         nearbyRoad: null,
       });
 
+      // Verify IN_CONSENSUS filters strictly on IN_CONSENSUS (excluding WAITING_FOR_GPS)
+      expect(mainQb.andWhere).toHaveBeenCalledWith('c.status = :inConsensusStatus', {
+        inConsensusStatus: CandidateStatus.IN_CONSENSUS,
+      });
+
       // Verify counts with lifecycle status keys
       expect(res.counts.ALL).toBe(1);
       expect(res.counts.PENDING_REVIEW).toBe(0);
       expect(res.counts.IN_CONSENSUS).toBe(1);
+      expect(res.counts.WAITING_FOR_GPS).toBe(0);
       expect(res.counts.RESOLVED).toBe(0);
 
       // Verify categories format matches lifecycle status names and UI labels
@@ -1547,8 +1561,84 @@ describe('ReviewsService', () => {
         { id: 'ALL', label: 'Tất cả trạng thái', count: 1 },
         { id: 'PENDING_REVIEW', label: 'Chưa xử lý', count: 0 },
         { id: 'IN_CONSENSUS', label: 'Đang xem xét', count: 1 },
+        { id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: 0 },
         { id: 'RESOLVED', label: 'Đã giải quyết', count: 0 },
       ]);
+    });
+
+    it('filters strictly by WAITING_FOR_GPS and returns separate waitingForGps count and category', async () => {
+      const mockCandidate = {
+        id: 'cand-gps-1',
+        submissionId: 'sub-gps-1',
+        predictedSignTypeId: 102,
+        confidenceScore: 0.91,
+        status: CandidateStatus.WAITING_FOR_GPS,
+        createdAt: new Date('2026-11-01T10:00:00Z'),
+        submission: { id: 'sub-gps-1', surveyorId: 'surv-1' },
+      };
+
+      const mockReview: any = {
+        id: 'rev-gps-1',
+        candidateId: 'cand-gps-1',
+        reviewerId: 'reviewer-1',
+        vote: 1,
+        reviewedAt: new Date('2026-11-01T12:00:00Z'),
+        candidate: mockCandidate,
+      };
+
+      const mainQb: any = {
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([[mockReview], 1]),
+      };
+
+      const countQb: any = {
+        innerJoin: jest.fn().mockReturnThis(),
+        leftJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        getRawOne: jest.fn().mockResolvedValue({
+          all: '3',
+          pendingReview: '0',
+          inConsensus: '1',
+          waitingForGps: '2',
+          resolved: '0',
+        }),
+      };
+
+      let qbCallCount = 0;
+      const reviewRepo = {
+        createQueryBuilder: jest.fn().mockImplementation(() => {
+          qbCallCount++;
+          return qbCallCount === 1 ? countQb : mainQb;
+        }),
+      } as unknown as Repository<CandidateReview>;
+
+      const service = new ReviewsService(
+        { manager: { query: jest.fn().mockResolvedValue([]) } } as any,
+        reviewRepo,
+        {} as any,
+        {} as any,
+      );
+
+      const res = await service.getReviewedCandidates('reviewer-1', 1, 20, 'WAITING_FOR_GPS');
+
+      expect(mainQb.andWhere).toHaveBeenCalledWith('c.status = :waitingForGpsStatus', {
+        waitingForGpsStatus: CandidateStatus.WAITING_FOR_GPS,
+      });
+      expect(res.total).toBe(1);
+      expect(res.items[0].statusTag).toBe('WAITING_FOR_GPS');
+      expect(res.items[0].statusTagVi).toBe('Chờ GPS');
+      expect(res.counts.IN_CONSENSUS).toBe(1);
+      expect(res.counts.WAITING_FOR_GPS).toBe(2);
+      expect(res.counts.waitingForGps).toBe(2);
+      expect(res.categories).toContainEqual({ id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: 2 });
     });
 
     it('allows querying all candidates regardless of reviewer when reviewerId is undefined', async () => {

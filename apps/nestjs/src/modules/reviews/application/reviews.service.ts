@@ -1510,7 +1510,7 @@ export class ReviewsService {
     return { items: enrichedItems, total, page: p, pageSize: ps, totalPages: Math.ceil(total / ps) };
   }
 
-  normalizeStatusTag(raw?: string): 'ALL' | 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'RESOLVED' {
+  normalizeStatusTag(raw?: string): 'ALL' | 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'WAITING_FOR_GPS' | 'RESOLVED' {
     if (!raw) return 'ALL';
     const s = raw
       .trim()
@@ -1528,6 +1528,9 @@ export class ReviewsService {
     if (['unprocessed', 'chua_xu_ly', 'pending', 'pending_review'].includes(s)) {
       return 'PENDING_REVIEW';
     }
+    if (['waiting_for_gps', 'cho_gps', 'waiting_gps'].includes(s)) {
+      return 'WAITING_FOR_GPS';
+    }
     if (['in_review', 'in_consensus', 'under_review', 'dang_xem_xet'].includes(s)) {
       return 'IN_CONSENSUS';
     }
@@ -1537,8 +1540,13 @@ export class ReviewsService {
     return 'ALL';
   }
 
-  getCandidateStatusTag(status: CandidateStatus | string): 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'RESOLVED' {
-    if (status === CandidateStatus.IN_CONSENSUS || status === CandidateStatus.WAITING_FOR_GPS) {
+  getCandidateStatusTag(
+    status: CandidateStatus | string,
+  ): 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'WAITING_FOR_GPS' | 'RESOLVED' {
+    if (status === CandidateStatus.WAITING_FOR_GPS) {
+      return 'WAITING_FOR_GPS';
+    }
+    if (status === CandidateStatus.IN_CONSENSUS) {
       return 'IN_CONSENSUS';
     }
     if (
@@ -1551,7 +1559,7 @@ export class ReviewsService {
     return 'PENDING_REVIEW';
   }
 
-  getCandidateStatusTagVi(tag: 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'RESOLVED' | string): string {
+  getCandidateStatusTagVi(tag: 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'WAITING_FOR_GPS' | 'RESOLVED' | string): string {
     switch (tag) {
       case 'PENDING_REVIEW':
       case 'unprocessed':
@@ -1559,6 +1567,10 @@ export class ReviewsService {
       case 'IN_CONSENSUS':
       case 'in_review':
         return 'Đang xem xét';
+      case 'WAITING_FOR_GPS':
+      case 'waiting_for_gps':
+      case 'cho_gps':
+        return 'Chờ GPS';
       case 'RESOLVED':
       case 'reviewed':
         return 'Đã giải quyết';
@@ -1585,15 +1597,17 @@ export class ReviewsService {
     const safeSize = Math.min(Math.max(1, pageSize), 100);
     const normStatus = this.normalizeStatusTag(status);
 
-    // 1. Compute category counts for the 4 status tags
+    // 1. Compute category counts for the 5 status tags
     let counts = {
       ALL: 0,
       PENDING_REVIEW: 0,
       IN_CONSENSUS: 0,
+      WAITING_FOR_GPS: 0,
       RESOLVED: 0,
       all: 0,
       unprocessed: 0,
       inReview: 0,
+      waitingForGps: 0,
       reviewed: 0,
     };
 
@@ -1619,7 +1633,8 @@ export class ReviewsService {
           .select([
             'COUNT(*)::int AS "all"',
             `COUNT(CASE WHEN c.status = '${CandidateStatus.PENDING_REVIEW}' THEN 1 END)::int AS "pendingReview"`,
-            `COUNT(CASE WHEN c.status IN ('${CandidateStatus.IN_CONSENSUS}', '${CandidateStatus.WAITING_FOR_GPS}') THEN 1 END)::int AS "inConsensus"`,
+            `COUNT(CASE WHEN c.status = '${CandidateStatus.IN_CONSENSUS}' THEN 1 END)::int AS "inConsensus"`,
+            `COUNT(CASE WHEN c.status = '${CandidateStatus.WAITING_FOR_GPS}' THEN 1 END)::int AS "waitingForGps"`,
             `COUNT(CASE WHEN c.status IN ('${CandidateStatus.VERIFIED}', '${CandidateStatus.REJECTED}', '${CandidateStatus.ESCALATED_MODERATION}') THEN 1 END)::int AS "resolved"`,
           ])
           .getRawOne();
@@ -1628,16 +1643,19 @@ export class ReviewsService {
           const totalAll = Number(countResult.all) || 0;
           const pendingReview = Number(countResult.pendingReview) || 0;
           const inConsensus = Number(countResult.inConsensus) || 0;
+          const waitingForGps = Number(countResult.waitingForGps) || 0;
           const resolved = Number(countResult.resolved) || 0;
 
           counts = {
             ALL: totalAll,
             PENDING_REVIEW: pendingReview,
             IN_CONSENSUS: inConsensus,
+            WAITING_FOR_GPS: waitingForGps,
             RESOLVED: resolved,
             all: totalAll,
             unprocessed: pendingReview,
             inReview: inConsensus,
+            waitingForGps,
             reviewed: resolved,
           };
         }
@@ -1661,9 +1679,9 @@ export class ReviewsService {
     if (normStatus === 'PENDING_REVIEW') {
       qb.andWhere('c.status = :cStatus', { cStatus: CandidateStatus.PENDING_REVIEW });
     } else if (normStatus === 'IN_CONSENSUS') {
-      qb.andWhere('c.status IN (:...inConsensusStatuses)', {
-        inConsensusStatuses: [CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS],
-      });
+      qb.andWhere('c.status = :inConsensusStatus', { inConsensusStatus: CandidateStatus.IN_CONSENSUS });
+    } else if (normStatus === 'WAITING_FOR_GPS') {
+      qb.andWhere('c.status = :waitingForGpsStatus', { waitingForGpsStatus: CandidateStatus.WAITING_FOR_GPS });
     } else if (normStatus === 'RESOLVED') {
       qb.andWhere('c.status IN (:...resolvedStatuses)', {
         resolvedStatuses: [
@@ -1691,8 +1709,9 @@ export class ReviewsService {
         `CASE 
           WHEN c.status = '${CandidateStatus.PENDING_REVIEW}' THEN 1 
           WHEN c.status = '${CandidateStatus.IN_CONSENSUS}' THEN 2 
-          WHEN c.status IN ('${CandidateStatus.VERIFIED}', '${CandidateStatus.REJECTED}', '${CandidateStatus.ESCALATED_MODERATION}') THEN 3 
-          ELSE 4 END`,
+          WHEN c.status = '${CandidateStatus.WAITING_FOR_GPS}' THEN 3 
+          WHEN c.status IN ('${CandidateStatus.VERIFIED}', '${CandidateStatus.REJECTED}', '${CandidateStatus.ESCALATED_MODERATION}') THEN 4 
+          ELSE 5 END`,
         safeOrder,
       );
     } else {
@@ -1718,6 +1737,7 @@ export class ReviewsService {
           { id: 'ALL', label: 'Tất cả trạng thái', count: counts.ALL },
           { id: 'PENDING_REVIEW', label: 'Chưa xử lý', count: counts.PENDING_REVIEW },
           { id: 'IN_CONSENSUS', label: 'Đang xem xét', count: counts.IN_CONSENSUS },
+          { id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: counts.WAITING_FOR_GPS },
           { id: 'RESOLVED', label: 'Đã giải quyết', count: counts.RESOLVED },
         ],
       };
@@ -1885,6 +1905,7 @@ export class ReviewsService {
       { id: 'ALL', label: 'Tất cả trạng thái', count: counts.ALL },
       { id: 'PENDING_REVIEW', label: 'Chưa xử lý', count: counts.PENDING_REVIEW },
       { id: 'IN_CONSENSUS', label: 'Đang xem xét', count: counts.IN_CONSENSUS },
+      { id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: counts.WAITING_FOR_GPS },
       { id: 'RESOLVED', label: 'Đã giải quyết', count: counts.RESOLVED },
     ];
 
