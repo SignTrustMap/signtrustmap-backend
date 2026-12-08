@@ -79,6 +79,7 @@ class VerifiedTrafficSign(Base):
     status: Mapped[str] = mapped_column(SIGN_LIFECYCLE_STATUS_ENUM, default="ACTIVE")
     is_deleted: Mapped[bool] = mapped_column(server_default=false())
     freshness_score: Mapped[float] = mapped_column(default=1.0)
+    effective_lifetime_days: Mapped[int | None] = mapped_column(nullable=True)
     route_classification_id: Mapped[int | None] = mapped_column(nullable=True)
     road_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_verified_at: Mapped[datetime] = mapped_column(server_default=func.now())

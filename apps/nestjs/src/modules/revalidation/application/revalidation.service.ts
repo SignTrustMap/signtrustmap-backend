@@ -2795,7 +2795,21 @@ export class RevalidationService {
     photoUrl?: string,
     location?: { latitude: number; longitude: number },
     _note?: string,
+    options?: {
+      priority?: TaskPriority;
+      urgency?: number;
+      rewardCredits?: number;
+    },
   ): Promise<RevalidationTask> {
+    const targetPriority = options?.priority ?? TaskPriority.HIGH;
+    const targetRewardCredits = options?.rewardCredits ?? 15;
+    const targetUrgency = options?.urgency;
+    const priorityRank: Record<TaskPriority, number> = {
+      [TaskPriority.LOW]: 1,
+      [TaskPriority.MEDIUM]: 2,
+      [TaskPriority.HIGH]: 3,
+    };
+
     let task = await this.tasks.findOne({
       where: {
         verifiedSignId: signId,
@@ -2804,14 +2818,20 @@ export class RevalidationService {
     });
 
     if (task) {
-      task.priority = TaskPriority.HIGH;
-      task.rewardCredits = Math.max(task.rewardCredits, 15);
+      if ((priorityRank[targetPriority] ?? 0) > (priorityRank[task.priority] ?? 0)) {
+        task.priority = targetPriority;
+      }
+      task.rewardCredits = Math.max(task.rewardCredits, targetRewardCredits);
+      if (targetUrgency !== undefined) {
+        task.urgency = Math.max(Number(task.urgency ?? 0), targetUrgency);
+      }
       task = await this.tasks.save(task);
     } else {
       task = this.tasks.create({
         verifiedSignId: signId,
-        priority: TaskPriority.HIGH,
-        rewardCredits: 15,
+        priority: targetPriority,
+        rewardCredits: targetRewardCredits,
+        ...(targetUrgency !== undefined ? { urgency: targetUrgency } : {}),
         status: TaskStatus.OPEN,
       });
       task = await this.tasks.save(task);

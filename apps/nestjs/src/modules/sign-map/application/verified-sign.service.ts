@@ -31,7 +31,9 @@ import {
 import { WalletService } from '../../wallet/application/wallet.service';
 import { TransactionType } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { RevalidationService } from '../../revalidation/application/revalidation.service';
+import { TaskPriority } from '../../revalidation/infrastructure/persistence/revalidation-task.entity';
 import { SpatialAdminService } from '../../spatial-admin/application/spatial-admin.service';
+import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { SignConfirmationEntity } from '../infrastructure/persistence/sign-confirmation.entity';
 import { SignLifecycleEvent } from '../infrastructure/persistence/sign-lifecycle-event.entity';
 import { VerifiedSignOrmEntity } from '../infrastructure/persistence/verified-sign.orm-entity';
@@ -66,6 +68,8 @@ export class VerifiedSignService {
     @Optional()
     @InjectRepository(VerifiedSignOrmEntity)
     private readonly verifiedSignOrmRepo?: Repository<VerifiedSignOrmEntity>,
+    @Optional()
+    private readonly paramService?: SystemParametersService,
   ) {}
 
   async create(request: CreateVerifiedSignRequest): Promise<VerifiedSign> {
@@ -305,6 +309,10 @@ export class VerifiedSignService {
               signId,
               userId,
               isPresent: true,
+              navigationSessionId: request.navigationSessionId ?? null,
+              latitude: request.latitude ?? null,
+              longitude: request.longitude ?? null,
+              note: request.note ?? null,
               creditsAwarded,
             }),
           );
@@ -312,18 +320,34 @@ export class VerifiedSignService {
           if (typeof this.dataSource?.query === 'function') {
             // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
             await this.dataSource.query(
-              `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, credits_awarded, created_at)
-               VALUES (gen_random_uuid(), $1, $2, TRUE, $3, NOW())`,
-              [signId, userId, creditsAwarded],
+              `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, navigation_session_id, latitude, longitude, note, credits_awarded, created_at)
+               VALUES (gen_random_uuid(), $1, $2, TRUE, $3, $4, $5, $6, $7, NOW())`,
+              [
+                signId,
+                userId,
+                request.navigationSessionId ?? null,
+                request.latitude ?? null,
+                request.longitude ?? null,
+                request.note ?? null,
+                creditsAwarded,
+              ],
             );
           }
         }
       } else if (typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         await this.dataSource.query(
-          `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, credits_awarded, created_at)
-           VALUES (gen_random_uuid(), $1, $2, TRUE, $3, NOW())`,
-          [signId, userId, creditsAwarded],
+          `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, navigation_session_id, latitude, longitude, note, credits_awarded, created_at)
+           VALUES (gen_random_uuid(), $1, $2, TRUE, $3, $4, $5, $6, $7, NOW())`,
+          [
+            signId,
+            userId,
+            request.navigationSessionId ?? null,
+            request.latitude ?? null,
+            request.longitude ?? null,
+            request.note ?? null,
+            creditsAwarded,
+          ],
         );
       }
 
@@ -378,7 +402,8 @@ export class VerifiedSignService {
           : `Sign confirmed. Awarded ${creditsAwarded} credits.`,
       };
     } else {
-      // isPresent === false: report missing / dispute
+      // isPresent === false: record discrepancy report with sign, navigation session, GPS coordinates, and timestamp
+      const reportType = request.reportType ?? 'MISSING';
       if (this.confirmationRepo && typeof this.confirmationRepo.save === 'function') {
         try {
           await this.confirmationRepo.save(
@@ -386,6 +411,11 @@ export class VerifiedSignService {
               signId,
               userId,
               isPresent: false,
+              navigationSessionId: request.navigationSessionId ?? null,
+              latitude: request.latitude ?? null,
+              longitude: request.longitude ?? null,
+              reportType,
+              note: request.note ?? null,
               creditsAwarded: 0,
             }),
           );
@@ -393,23 +423,38 @@ export class VerifiedSignService {
           if (typeof this.dataSource?.query === 'function') {
             // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
             await this.dataSource.query(
-              `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, credits_awarded, created_at)
-               VALUES (gen_random_uuid(), $1, $2, FALSE, 0, NOW())`,
-              [signId, userId],
+              `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, navigation_session_id, latitude, longitude, report_type, note, credits_awarded, created_at)
+               VALUES (gen_random_uuid(), $1, $2, FALSE, $3, $4, $5, $6, $7, 0, NOW())`,
+              [
+                signId,
+                userId,
+                request.navigationSessionId ?? null,
+                request.latitude ?? null,
+                request.longitude ?? null,
+                reportType,
+                request.note ?? null,
+              ],
             );
           }
         }
       } else if (typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         await this.dataSource.query(
-          `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, credits_awarded, created_at)
-           VALUES (gen_random_uuid(), $1, $2, FALSE, 0, NOW())`,
-          [signId, userId],
+          `INSERT INTO sign_confirmations (id, sign_id, user_id, is_present, navigation_session_id, latitude, longitude, report_type, note, credits_awarded, created_at)
+           VALUES (gen_random_uuid(), $1, $2, FALSE, $3, $4, $5, $6, $7, 0, NOW())`,
+          [
+            signId,
+            userId,
+            request.navigationSessionId ?? null,
+            request.latitude ?? null,
+            request.longitude ?? null,
+            reportType,
+            request.note ?? null,
+          ],
         );
       }
 
       // Log sign lifecycle dispute event
-      const reportType = request.reportType ?? 'MISSING';
       const disputeNote = request.reportType
         ? (request.note ? `[${request.reportType}] ${request.note}` : `Sign reported ${request.reportType.toLowerCase()} by user confirmation`)
         : (request.note ?? 'Sign reported missing by user confirmation');
@@ -435,21 +480,116 @@ export class VerifiedSignService {
         this.logger.warn(`Lifecycle event logging failed: ${e?.message}`);
       }
 
-      let revalidationTaskId: string | undefined;
-      if (this.revalidationService) {
-        const location =
-          request.latitude !== undefined && request.longitude !== undefined
-            ? { latitude: request.latitude, longitude: request.longitude }
-            : undefined;
+      // Aggregate distinct driver discrepancy reports against the configured consensus threshold
+      const rawThreshold = this.paramService
+        ? await this.paramService.getNumber('consensus.driver_discrepancy_threshold', 3)
+        : 3;
+      const discrepancyThreshold = Math.max(1, Math.round(rawThreshold));
+      const cycleStart = sign.lastVerifiedAt
+        ? new Date(sign.lastVerifiedAt)
+        : sign.createdAt
+          ? new Date(sign.createdAt)
+          : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
-        const task = await this.revalidationService.createOrEscalateDisputeTask(
-          signId,
-          userId,
-          request.photoEvidenceUrl,
-          location,
-          disputeNote,
-        );
-        revalidationTaskId = task.id;
+      let discrepancyCount = 1;
+      if (typeof this.dataSource?.query === 'function') {
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+          const countRows: any[] = await this.dataSource.query(
+            `SELECT COUNT(DISTINCT user_id)::int AS cnt
+             FROM sign_confirmations
+             WHERE sign_id = $1
+               AND is_present = FALSE
+               AND created_at >= $2`,
+            [signId, cycleStart],
+          );
+          if (Array.isArray(countRows) && countRows.length > 0 && countRows[0]?.cnt != null) {
+            discrepancyCount = Math.max(1, Number(countRows[0].cnt));
+          }
+        } catch (e: any) {
+          this.logger.warn(`Failed to aggregate driver discrepancy reports for sign ${signId}: ${e?.message}`);
+        }
+      }
+
+      const thresholdReached = discrepancyCount >= discrepancyThreshold;
+      let revalidationTaskId: string | undefined;
+
+      if (thresholdReached) {
+        // Immediately drop sign lifetime (freshness_score = 0, effective_lifetime_days = 0, status = STALE)
+        try {
+          if (this.verifiedSignOrmRepo && typeof this.verifiedSignOrmRepo.createQueryBuilder === 'function') {
+            await this.verifiedSignOrmRepo
+              .createQueryBuilder()
+              .update(VerifiedSignOrmEntity)
+              .set({
+                freshnessScore: 0,
+                effectiveLifetimeDays: 0,
+                status: 'STALE',
+                updatedAt: new Date(),
+              })
+              .where('id = :signId', { signId })
+              .execute();
+          } else if (typeof this.dataSource?.query === 'function') {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+            await this.dataSource.query(
+              `UPDATE verified_traffic_signs
+               SET freshness_score = 0,
+                   effective_lifetime_days = 0,
+                   status = 'STALE',
+                   updated_at = NOW()
+               WHERE id = $1`,
+              [signId],
+            );
+          }
+        } catch (e: any) {
+          this.logger.warn(`Failed to drop lifetime for sign ${signId}: ${e?.message}`);
+        }
+
+        // Create normal-urgency revalidation quest
+        if (this.revalidationService) {
+          const location =
+            request.latitude !== undefined && request.longitude !== undefined
+              ? { latitude: request.latitude, longitude: request.longitude }
+              : undefined;
+
+          const task = await this.revalidationService.createOrEscalateDisputeTask(
+            signId,
+            userId,
+            request.photoEvidenceUrl,
+            location,
+            disputeNote,
+            {
+              priority: TaskPriority.MEDIUM,
+              urgency: 0.5,
+              rewardCredits: 10,
+            },
+          );
+          revalidationTaskId = task.id;
+        }
+
+        // Log lifecycle event for consensus-triggered lifetime drop
+        const consensusNote = `Driver discrepancy consensus reached (${discrepancyCount}/${discrepancyThreshold}). Sign lifetime dropped and normal-urgency revalidation quest created${revalidationTaskId ? ` (task=${revalidationTaskId})` : ''}.`;
+        try {
+          if (this.lifecycleRepo && typeof this.lifecycleRepo.save === 'function') {
+            await this.lifecycleRepo.save(
+              this.lifecycleRepo.create({
+                verifiedSignId: signId,
+                eventType: 'MARKED_STALE',
+                triggeredBy: userId,
+                note: consensusNote,
+              }),
+            );
+          } else if (typeof this.dataSource?.query === 'function') {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+            await this.dataSource.query(
+              `INSERT INTO sign_lifecycle_events (verified_sign_id, event_type, triggered_by, note)
+               VALUES ($1, 'MARKED_STALE', $2, $3)`,
+              [signId, userId, consensusNote],
+            );
+          }
+        } catch (e: any) {
+          this.logger.warn(`Consensus lifecycle event logging failed: ${e?.message}`);
+        }
       }
 
       return {
@@ -460,7 +600,12 @@ export class VerifiedSignService {
         creditsAwarded: 0,
         cooldownActive: false,
         revalidationTaskId,
-        message: 'Sign reported as missing/outdated. High-priority revalidation task created.',
+        discrepancyCount,
+        discrepancyThreshold,
+        thresholdReached,
+        message: thresholdReached
+          ? `Driver discrepancy consensus reached (${discrepancyCount}/${discrepancyThreshold}). Sign lifetime dropped and normal-urgency revalidation task created.`
+          : `Discrepancy report recorded (${discrepancyCount}/${discrepancyThreshold} driver votes toward revalidation threshold).`,
       };
     }
   }

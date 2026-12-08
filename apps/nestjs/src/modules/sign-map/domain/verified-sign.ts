@@ -122,6 +122,7 @@ export interface NearbySignCandidate {
 export interface ConfirmSignRequest {
   isPresent: boolean;
   reportType?: 'MISSING' | 'OUTDATED' | 'WRONG_INFO';
+  navigationSessionId?: string;
   latitude?: number;
   longitude?: number;
   photoEvidenceUrl?: string;
@@ -136,5 +137,8 @@ export interface ConfirmSignResponse {
   creditsAwarded: number;
   cooldownActive: boolean;
   revalidationTaskId?: string;
+  discrepancyCount?: number;
+  discrepancyThreshold?: number;
+  thresholdReached?: boolean;
   message: string;
 }

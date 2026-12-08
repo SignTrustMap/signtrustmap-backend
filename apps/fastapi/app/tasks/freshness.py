@@ -135,6 +135,7 @@ _ACTIVE_SIGNS_SQL = (
         VerifiedTrafficSign.last_verified_at,
         VerifiedTrafficSign.status,
         VerifiedTrafficSign.freshness_score,
+        VerifiedTrafficSign.effective_lifetime_days,
         VerifiedTrafficSign.route_classification_id,
         VerifiedTrafficSign.road_name,
         TrafficSignType.sign_code,
@@ -348,6 +349,9 @@ def task_check_freshness_and_spawn_revalidations(self) -> dict[str, Any]:  # typ
                     else None
                 )
                 l_max = min(route_l_max, rule_period_days) if (rule_period_days and rule_period_days > 0) else route_l_max
+                eff_lifetime = row.get("effective_lifetime_days")
+                if eff_lifetime is not None:
+                    l_max = min(l_max, max(0, int(eff_lifetime)))
                 t_reval = max(1, min(route_t_reval, l_max - 1)) if l_max > 1 else 1
                 rule_default_priority = freshness_rule.get("default_priority") if freshness_rule else None
 
