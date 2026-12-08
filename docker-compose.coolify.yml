@@ -217,9 +217,11 @@ services:
           - stm-celery-beat
 
   # ---------------------------------------------------------------------------
-  # AUTOMATED ENDPOINT FAILURE SENTINEL (Schemathesis)
+  # AUTOMATED ENDPOINT FAILURE SENTINEL (Schemathesis) — opt-in via --profile testing
   # ---------------------------------------------------------------------------
   schemathesis:
+    profiles:
+      - testing
     build:
       context: ./infra/schemathesis
       dockerfile: Dockerfile
