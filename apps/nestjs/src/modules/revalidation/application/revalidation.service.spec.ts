@@ -2042,4 +2042,183 @@ describe('RevalidationService', () => {
       ).rejects.toThrow('accepted a quest for');
     });
   });
+
+  describe('surveyor reliability score updates', () => {
+    it('adds 0.2 to aligned surveyor and deducts 0.1 from contradicting surveyor when revalidation reaches verified consensus', async () => {
+      const profiles: Record<string, any> = {
+        'surveyor-good': { userId: 'surveyor-good', reliabilityScore: 0.7 },
+        'surveyor-wrong': { userId: 'surveyor-wrong', reliabilityScore: 0.8 },
+      };
+      const surveyorProfiles = {
+        findOne: jest.fn(async ({ where }: any) => profiles[where.userId] ?? null),
+        save: jest.fn(async (p: any) => {
+          profiles[p.userId] = p;
+          return p;
+        }),
+      } as any;
+      const surveyorReputationRepo = {
+        create: jest.fn((v: any) => v),
+        save: jest.fn(async (v: any) => v),
+      } as any;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT verified_sign_id') && sql.includes('FROM revalidation_tasks')) {
+          return [{ verified_sign_id: 'sign-1' }];
+        }
+        if (sql.includes('FROM verified_traffic_signs') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'sign-1' }];
+        }
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'task-reval-1', verified_sign_id: 'sign-1', reward_credits: 10, status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('FROM revalidation_evidences')) {
+          return [
+            { id: 'ev-1', user_id: 'surveyor-good', evidence_type: 'STILL_ACTIVE' },
+            { id: 'ev-2', user_id: 'surveyor-wrong', evidence_type: 'REMOVED' },
+          ];
+        }
+        if (sql.includes('SELECT decision, reviewer_id, evidence_id')) {
+          return [
+            { decision: 'STILL_ACTIVE', reviewer_id: 'rev-1', evidence_id: 'ev-1', suggested_sign_type_id: null },
+            { decision: 'STILL_ACTIVE', reviewer_id: 'rev-2', evidence_id: 'ev-1', suggested_sign_type_id: null },
+            { decision: 'STILL_ACTIVE', reviewer_id: 'rev-3', evidence_id: 'ev-1', suggested_sign_type_id: null },
+          ];
+        }
+        return [];
+      });
+      const dataSource = {
+        query,
+        transaction: jest.fn((cb: any) => cb({ query })),
+      } as unknown as DataSource;
+
+      const service = new RevalidationService(
+        {} as any,
+        {} as any,
+        {} as any,
+        dataSource,
+        {} as MinioStorageService,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(10), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorProfiles,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorReputationRepo,
+      );
+
+      const res = await service.evaluateRevalidationConsensus('task-reval-1');
+
+      expect(res.reason).toBe('CONSENSUS_REACHED');
+      expect(profiles['surveyor-good'].reliabilityScore).toBe(0.9);
+      expect(profiles['surveyor-wrong'].reliabilityScore).toBe(0.7);
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-good',
+          previousScore: 0.7,
+          newScore: 0.9,
+          delta: 0.2,
+          changeReason: 'REVALIDATION_SIGN_VERIFIED',
+          referenceEntityType: 'revalidation_tasks',
+          referenceEntityId: 'task-reval-1',
+        }),
+      );
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-wrong',
+          previousScore: 0.8,
+          newScore: 0.7,
+          delta: -0.1,
+          changeReason: 'REVALIDATION_EVIDENCE_REJECTED',
+          referenceEntityType: 'revalidation_tasks',
+          referenceEntityId: 'task-reval-1',
+        }),
+      );
+    });
+
+    it('deducts 0.1 from surveyor reliability score when 3 reviewers reject revalidation evidence as INVALID', async () => {
+      const profile = { userId: 'surveyor-bad', reliabilityScore: 0.6 };
+      const surveyorProfiles = {
+        findOne: jest.fn().mockResolvedValue(profile),
+        save: jest.fn(async (p: any) => p),
+      } as any;
+      const surveyorReputationRepo = {
+        create: jest.fn((v: any) => v),
+        save: jest.fn(async (v: any) => v),
+      } as any;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT verified_sign_id') && sql.includes('FROM revalidation_tasks')) {
+          return [{ verified_sign_id: 'sign-2' }];
+        }
+        if (sql.includes('FROM verified_traffic_signs') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'sign-2' }];
+        }
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'task-reval-reject', verified_sign_id: 'sign-2', reward_credits: 10, status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('FROM revalidation_evidences')) {
+          return [{ id: 'ev-bad', user_id: 'surveyor-bad', evidence_type: 'STILL_ACTIVE' }];
+        }
+        if (sql.includes('SELECT decision, reviewer_id, evidence_id')) {
+          return [
+            { decision: 'INVALID', reviewer_id: 'rev-1', evidence_id: 'ev-bad', suggested_sign_type_id: null },
+            { decision: 'INVALID', reviewer_id: 'rev-2', evidence_id: 'ev-bad', suggested_sign_type_id: null },
+            { decision: 'INVALID', reviewer_id: 'rev-3', evidence_id: 'ev-bad', suggested_sign_type_id: null },
+          ];
+        }
+        return [];
+      });
+      const dataSource = {
+        query,
+        transaction: jest.fn((cb: any) => cb({ query })),
+      } as unknown as DataSource;
+
+      const service = new RevalidationService(
+        {} as any,
+        {} as any,
+        {} as any,
+        dataSource,
+        {} as MinioStorageService,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(10), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorProfiles,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorReputationRepo,
+      );
+
+      const res = await service.evaluateRevalidationConsensus('task-reval-reject');
+
+      expect(res.escalatedToModeration).toBe(true);
+      expect(profile.reliabilityScore).toBe(0.5);
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-bad',
+          previousScore: 0.6,
+          newScore: 0.5,
+          delta: -0.1,
+          changeReason: 'REVALIDATION_EVIDENCE_REJECTED',
+          referenceEntityType: 'revalidation_tasks',
+          referenceEntityId: 'task-reval-reject',
+        }),
+      );
+    });
+  });
 });

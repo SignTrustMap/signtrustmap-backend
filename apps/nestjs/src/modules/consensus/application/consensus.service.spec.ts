@@ -1230,4 +1230,226 @@ describe('ConsensusService', () => {
       );
     });
   });
+
+  describe('surveyor reliability score updates', () => {
+    it('deducts 0.1 from surveyor reliability score when a sign candidate is rejected by 3 reviewers', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 3,
+          alphaSmoothingFactor: 0.1,
+          weightCorrect: 1.0,
+          penaltyFalse: 2.0,
+          minSampleBaseline: 5,
+          minReliabilityThreshold: 50.0,
+          consecutiveErrorLimit: 3,
+          suspensionCooldownDays: 7,
+          provisionalVoteWeight: 1.0,
+        }),
+      } as unknown as Repository<ConsensusConfig>;
+      const logRepo = {
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 'log-reject-3' })),
+      } as unknown as Repository<ConsensusLog>;
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-reject-3',
+          status: CandidateStatus.PENDING_REVIEW,
+          predictedSignTypeId: 10,
+          reviewRound: 1,
+          bountyCredits: 10,
+          signCropUrl: 'sign.jpg',
+          submissionId: 'sub-surveyor-1',
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Repository<UnverifiedSignCandidate>;
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { reviewerId: 'rev-1', vote: -1, reviewRound: 1, suggestedSignTypeId: null },
+          { reviewerId: 'rev-2', vote: -1, reviewRound: 1, suggestedSignTypeId: null },
+          { reviewerId: 'rev-3', vote: -1, reviewRound: 1, suggestedSignTypeId: null },
+        ]),
+      } as unknown as Repository<CandidateReview>;
+      const submissionRepo = {
+        findOne: jest.fn().mockResolvedValue({ surveyorId: 'surveyor-1' }),
+      } as any;
+      const surveyorProfile = {
+        userId: 'surveyor-1',
+        reliabilityScore: 0.8,
+        totalVerifiedSigns: 2,
+      };
+      const surveyorProfileRepo = {
+        findOne: jest.fn().mockResolvedValue(surveyorProfile),
+        save: jest.fn(async (p) => p),
+      } as any;
+      const surveyorReputationRepo = {
+        create: jest.fn((v) => v),
+        save: jest.fn(async (v) => v),
+      } as any;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT reliability_score')) {
+          return [{ reliability_score: 100, is_provisional: false, total_correct_votes: 10, total_false_votes: 0 }];
+        }
+        return [];
+      });
+
+      const service = new ConsensusService(
+        configRepo,
+        logRepo,
+        candidateRepo,
+        reviewRepo,
+        { query } as unknown as DataSource,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(3), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        submissionRepo,
+        surveyorProfileRepo,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorReputationRepo,
+      );
+
+      await service.evaluate('cand-reject-3');
+
+      expect(surveyorProfile.reliabilityScore).toBe(0.7);
+      expect(surveyorProfileRepo.save).toHaveBeenCalledWith(expect.objectContaining({ userId: 'surveyor-1', reliabilityScore: 0.7 }));
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-1',
+          previousScore: 0.8,
+          newScore: 0.7,
+          delta: -0.1,
+          changeReason: 'VALIDATION_SIGN_REJECTED',
+          referenceEntityType: 'unverified_sign_candidates',
+          referenceEntityId: 'cand-reject-3',
+        }),
+      );
+    });
+
+    it('adds 0.2 (clamped at 1.0) to surveyor reliability score when a sign candidate is verified by reviewers', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 3,
+          alphaSmoothingFactor: 0.1,
+          weightCorrect: 1.0,
+          penaltyFalse: 2.0,
+          minSampleBaseline: 5,
+          minReliabilityThreshold: 50.0,
+          consecutiveErrorLimit: 3,
+          suspensionCooldownDays: 7,
+          provisionalVoteWeight: 1.0,
+        }),
+      } as unknown as Repository<ConsensusConfig>;
+      const logRepo = {
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 'log-approve-3' })),
+      } as unknown as Repository<ConsensusLog>;
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-approve-3',
+          status: CandidateStatus.PENDING_REVIEW,
+          predictedSignTypeId: 10,
+          reviewRound: 1,
+          bountyCredits: 10,
+          signCropUrl: 'sign.jpg',
+          submissionId: 'sub-surveyor-2',
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Repository<UnverifiedSignCandidate>;
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { reviewerId: 'rev-1', vote: 1, reviewRound: 1, suggestedSignTypeId: null },
+          { reviewerId: 'rev-2', vote: 1, reviewRound: 1, suggestedSignTypeId: null },
+          { reviewerId: 'rev-3', vote: 1, reviewRound: 1, suggestedSignTypeId: null },
+        ]),
+      } as unknown as Repository<CandidateReview>;
+      const submissionRepo = {
+        findOne: jest.fn().mockResolvedValue({ surveyorId: 'surveyor-2' }),
+      } as any;
+      const surveyorProfile = {
+        userId: 'surveyor-2',
+        reliabilityScore: 0.75,
+        totalVerifiedSigns: 4,
+      };
+      const surveyorProfileRepo = {
+        findOne: jest.fn().mockResolvedValue(surveyorProfile),
+        save: jest.fn(async (p) => p),
+      } as any;
+      const surveyorReputationRepo = {
+        create: jest.fn((v) => v),
+        save: jest.fn(async (v) => v),
+      } as any;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT reliability_score')) {
+          return [{ reliability_score: 100, is_provisional: false, total_correct_votes: 10, total_false_votes: 0 }];
+        }
+        if (sql.includes('candidate_geo_estimations')) {
+          return [{ sign_wkt: 'POINT(106.80 10.85)', traffic_direction: 90 }];
+        }
+        if (sql.includes('SELECT id FROM verified_traffic_signs')) {
+          return [{ id: 'verified-sign-2' }];
+        }
+        return [];
+      });
+
+      const service = new ConsensusService(
+        configRepo,
+        logRepo,
+        candidateRepo,
+        reviewRepo,
+        { query } as unknown as DataSource,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(5), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        submissionRepo,
+        surveyorProfileRepo,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorReputationRepo,
+      );
+
+      await service.evaluate('cand-approve-3');
+
+      expect(surveyorProfile.reliabilityScore).toBe(0.95);
+      expect(surveyorProfile.totalVerifiedSigns).toBe(5);
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-2',
+          previousScore: 0.75,
+          newScore: 0.95,
+          delta: 0.2,
+          changeReason: 'VALIDATION_SIGN_VERIFIED',
+          referenceEntityType: 'unverified_sign_candidates',
+          referenceEntityId: 'cand-approve-3',
+        }),
+      );
+    });
+  });
 });

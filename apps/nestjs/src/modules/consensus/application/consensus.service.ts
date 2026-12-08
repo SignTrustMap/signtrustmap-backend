@@ -26,6 +26,7 @@ import { VerifiedSignHistory } from '../../sign-map/infrastructure/persistence/v
 import { CandidateGeoEstimation } from '../../survey/infrastructure/persistence/candidate-geo-estimation.entity';
 import { SurveySubmission } from '../../survey/infrastructure/persistence/survey-submission.entity';
 import { SurveyorProfile } from '../../survey/infrastructure/persistence/surveyor-profile.entity';
+import { SurveyorReputationHistory } from '../../survey/infrastructure/persistence/surveyor-reputation-history.entity';
 import { ModerationCase } from '../../moderation/infrastructure/persistence/moderation-case.entity';
 import { RevalidationTask, TaskStatus } from '../../revalidation/infrastructure/persistence/revalidation-task.entity';
 import { SystemSwitchService } from '../../admin/system-switch.service';
@@ -65,6 +66,7 @@ export class ConsensusService {
     @Optional() private readonly paramService?: SystemParametersService,
     @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaimRepo?: Repository<ReviewerQuestClaim>,
     @Optional() @Inject(forwardRef(() => ModerationService)) private readonly moderationService?: ModerationService,
+    @Optional() @InjectRepository(SurveyorReputationHistory) private readonly surveyorReputationRepo?: Repository<SurveyorReputationHistory>,
   ) {}
 
   async evaluate(candidateId: string): Promise<ConsensusLog | null> {
@@ -778,46 +780,20 @@ export class ConsensusService {
     );
 
     await this.notifyVoters(candidate, voterDetails, winningVote, 'APPROVED', log.id);
-    try {
-      let surveyorId: string | null = null;
-      if (this.submissionRepo && typeof this.submissionRepo.findOne === 'function') {
-        const sub = await this.submissionRepo.findOne({
-          where: { id: candidate.submissionId },
-          select: ['surveyorId'],
-        });
-        if (sub) surveyorId = sub.surveyorId;
-      }
-      if (!surveyorId && typeof this.dataSource?.query === 'function') {
-        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-        const subRows: any[] = await this.dataSource.query('SELECT surveyor_id FROM survey_submissions WHERE id=$1', [
-          candidate.submissionId,
-        ]);
-        if (subRows.length > 0 && subRows[0].surveyor_id) surveyorId = subRows[0].surveyor_id;
-      }
-
-      if (surveyorId) {
-        if (this.surveyorProfileRepo && typeof this.surveyorProfileRepo.createQueryBuilder === 'function') {
-          await this.surveyorProfileRepo
-            .createQueryBuilder()
-            .insert()
-            .into(SurveyorProfile)
-            .values({
-              userId: surveyorId,
-              totalSubmissions: 0,
-              totalVerifiedSigns: 1,
-              totalCreditsEarned: 0,
-            })
-            .onConflict('(user_id) DO UPDATE SET total_verified_signs = surveyor_profiles.total_verified_signs + 1')
-            .execute();
-        } else if (typeof this.dataSource?.query === 'function') {
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          await this.dataSource.query(
-            'INSERT INTO surveyor_profiles (user_id, total_submissions, total_verified_signs, total_credits_earned) VALUES ($1, 0, 1, 0) ON CONFLICT (user_id) DO UPDATE SET total_verified_signs = surveyor_profiles.total_verified_signs + 1',
-            [surveyorId],
-          );
-        }
-      }
-    } catch {}
+    const surveyorId = await this.resolveSurveyorId(candidate.submissionId);
+    if (surveyorId) {
+      const repBoost = this.paramService
+        ? await this.paramService.getNumber('survey.validation_verified_reputation_boost', 0.2)
+        : 0.2;
+      await this.adjustSurveyorReliability(
+        surveyorId,
+        repBoost,
+        'VALIDATION_SIGN_VERIFIED',
+        'unverified_sign_candidates',
+        candidate.id,
+        true,
+      );
+    }
   }
 
   private async handleRejected(
@@ -882,6 +858,151 @@ export class ConsensusService {
       'Review reward (consensus REJECTED)',
     );
     await this.notifyVoters(candidate, voterDetails, winningVote, 'REJECTED', log.id);
+    const surveyorId = await this.resolveSurveyorId(candidate.submissionId);
+    if (surveyorId) {
+      const repDrop = this.paramService
+        ? await this.paramService.getNumber('survey.validation_rejected_reputation_drop', 0.1)
+        : 0.1;
+      await this.adjustSurveyorReliability(
+        surveyorId,
+        -repDrop,
+        'VALIDATION_SIGN_REJECTED',
+        'unverified_sign_candidates',
+        candidate.id,
+        false,
+      );
+    }
+  }
+
+  private async resolveSurveyorId(submissionId?: string | null): Promise<string | null> {
+    if (!submissionId) return null;
+    try {
+      if (this.submissionRepo && typeof this.submissionRepo.findOne === 'function') {
+        const sub = await this.submissionRepo.findOne({
+          where: { id: submissionId },
+          select: ['surveyorId'],
+        });
+        if (sub?.surveyorId) return sub.surveyorId;
+      }
+      if (typeof this.dataSource?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        const subRows: any[] = await this.dataSource.query('SELECT surveyor_id FROM survey_submissions WHERE id=$1', [
+          submissionId,
+        ]);
+        if (subRows?.length > 0 && subRows[0].surveyor_id) return subRows[0].surveyor_id;
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to resolve surveyor for submission ${submissionId}: ${e?.message}`);
+    }
+    return null;
+  }
+
+  private async adjustSurveyorReliability(
+    surveyorId: string,
+    delta: number,
+    changeReason: string,
+    referenceEntityType: string,
+    referenceEntityId: string,
+    incrementVerifiedSigns: boolean,
+  ): Promise<void> {
+    try {
+      let prevScore = 1.0;
+      let newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+
+      if (
+        this.surveyorProfileRepo &&
+        typeof this.surveyorProfileRepo.findOne === 'function' &&
+        typeof this.surveyorProfileRepo.save === 'function'
+      ) {
+        let profile = await this.surveyorProfileRepo.findOne({ where: { userId: surveyorId } });
+        if (!profile) {
+          const base = {
+            userId: surveyorId,
+            totalSubmissions: 0,
+            totalVerifiedSigns: 0,
+            totalCreditsEarned: 0,
+            reliabilityScore: 1.0,
+          };
+          profile =
+            typeof this.surveyorProfileRepo.create === 'function'
+              ? this.surveyorProfileRepo.create(base)
+              : (base as SurveyorProfile);
+        }
+        prevScore = Number(profile.reliabilityScore ?? 1.0);
+        newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+        profile.reliabilityScore = newScore;
+        if (incrementVerifiedSigns) {
+          profile.totalVerifiedSigns = (Number(profile.totalVerifiedSigns) || 0) + 1;
+        }
+        await this.surveyorProfileRepo.save(profile);
+      } else if (typeof this.dataSource?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: ensure surveyor profile exists before reliability adjustment
+        await this.dataSource.query(
+          `INSERT INTO surveyor_profiles (user_id, total_submissions, total_verified_signs, total_credits_earned, reliability_score)
+           VALUES ($1, 0, 0, 0, 1.0)
+           ON CONFLICT (user_id) DO NOTHING`,
+          [surveyorId],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: load surveyor reliability score
+        const rows: any[] = await this.dataSource.query(
+          `SELECT sp.reliability_score FROM surveyor_profiles sp WHERE sp.user_id = $1`,
+          [surveyorId],
+        );
+        prevScore = rows?.[0]?.reliability_score != null ? Number(rows[0].reliability_score) : 1.0;
+        newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+        if (incrementVerifiedSigns) {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: update surveyor verified count and reliability score
+          await this.dataSource.query(
+            `UPDATE surveyor_profiles
+             SET reliability_score = $1,
+                 total_verified_signs = total_verified_signs + 1,
+                 updated_at = NOW()
+             WHERE user_id = $2`,
+            [newScore, surveyorId],
+          );
+        } else {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: update surveyor reliability score
+          await this.dataSource.query(
+            `UPDATE surveyor_profiles
+             SET reliability_score = $1,
+                 updated_at = NOW()
+             WHERE user_id = $2`,
+            [newScore, surveyorId],
+          );
+        }
+      } else {
+        return;
+      }
+
+      if (
+        this.surveyorReputationRepo &&
+        typeof this.surveyorReputationRepo.create === 'function' &&
+        typeof this.surveyorReputationRepo.save === 'function'
+      ) {
+        await this.surveyorReputationRepo.save(
+          this.surveyorReputationRepo.create({
+            surveyorId,
+            previousScore: prevScore,
+            newScore,
+            delta,
+            changeReason,
+            referenceEntityType,
+            referenceEntityId,
+          }),
+        );
+      } else if (typeof this.dataSource?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: record surveyor reputation history
+        await this.dataSource.query(
+          `INSERT INTO surveyor_reputation_history (
+             surveyor_id, previous_score, new_score, delta, change_reason,
+             reference_entity_type, reference_entity_id, created_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+          [surveyorId, prevScore, newScore, delta, changeReason, referenceEntityType, referenceEntityId],
+        );
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to adjust surveyor reliability for ${surveyorId}: ${e?.message}`);
+    }
   }
 
   private async rewardAndScoreVoters(

@@ -12,6 +12,7 @@ import { SignLifecycleEvent } from '../sign-map/infrastructure/persistence/sign-
 import { VerifiedSignHistory } from '../sign-map/infrastructure/persistence/verified-sign-history.entity';
 import { ModerationCase } from '../moderation/infrastructure/persistence/moderation-case.entity';
 import { SurveyorProfile } from '../survey/infrastructure/persistence/surveyor-profile.entity';
+import { SurveyorReputationHistory } from '../survey/infrastructure/persistence/surveyor-reputation-history.entity';
 import { TrafficSignType } from '../catalog/traffic-sign-type.entity';
 import { ConsensusConfig } from '../consensus/infrastructure/persistence/consensus-config.entity';
 import { ReviewerQuestClaim } from '../reviews/infrastructure/persistence/reviewer-quest-claim.entity';
@@ -34,6 +35,7 @@ import { GeocodingModule } from '../geocoding/geocoding.module';
       VerifiedSignHistory,
       ModerationCase,
       SurveyorProfile,
+      SurveyorReputationHistory,
       TrafficSignType,
       ConsensusConfig,
       ReviewerQuestClaim,

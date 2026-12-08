@@ -17,6 +17,7 @@ import { SignLifecycleEvent } from '../../sign-map/infrastructure/persistence/si
 import { VerifiedSignHistory } from '../../sign-map/infrastructure/persistence/verified-sign-history.entity';
 import { ModerationCase } from '../../moderation/infrastructure/persistence/moderation-case.entity';
 import { SurveyorProfile } from '../../survey/infrastructure/persistence/surveyor-profile.entity';
+import { SurveyorReputationHistory } from '../../survey/infrastructure/persistence/surveyor-reputation-history.entity';
 import { TrafficSignType } from '../../catalog/traffic-sign-type.entity';
 import { ConsensusConfig } from '../../consensus/infrastructure/persistence/consensus-config.entity';
 import { ReviewerQuestClaim, QuestClaimStatus, QuestTargetType } from '../../reviews/infrastructure/persistence/reviewer-quest-claim.entity';
@@ -118,6 +119,7 @@ export class RevalidationService {
     @Optional() private readonly paramService?: SystemParametersService,
     @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaims?: Repository<ReviewerQuestClaim>,
     @Optional() private readonly geocodingService?: GeocodingService,
+    @Optional() @InjectRepository(SurveyorReputationHistory) private readonly surveyorReputationRepo?: Repository<SurveyorReputationHistory>,
   ) {}
   async listTasks(
     page = 1,
@@ -1871,6 +1873,7 @@ export class RevalidationService {
           `UPDATE revalidation_tasks SET status = 'OPEN' WHERE id = $1`,
           [task.id],
         );
+        await this.penalizeRejectedRevalidationSubmitters(task, evidenceRows, manager, true);
         return {
           evaluated: true,
           reason: 'EVIDENCE_REJECTED_REOPENED',
@@ -1896,6 +1899,7 @@ export class RevalidationService {
         manager,
       );
       const rewards = await this.creditRewards(task, decisions, evidenceRows, decision);
+      await this.applyRevalidationSurveyorReliability(task, evidenceRows, decision, manager);
 
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: mark resolved task COMPLETED
       await manager.query(
@@ -2071,8 +2075,9 @@ export class RevalidationService {
     let suggestedSignTypeId: number | null = null;
 
     if (activeCount === 0 && removedCount === 0 && changedCount === 0) {
-      // every decision was UNCLEAR / INVALID — staff must arbitrate
+      // every decision was UNCLEAR / INVALID — staff must arbitrate and surveyor evidence is rejected
       await this.escalateToModeration(task, 'No meaningful decision reached (all votes UNCLEAR/INVALID)', manager);
+      await this.penalizeRejectedRevalidationSubmitters(task, evidenceRows, manager, false);
       return { evaluated: true, reason: 'CONFLICT', totalVotes: decisionRows.length, minVotesRequired: minVotes, voteCounts, escalatedToModeration: true, taskId: task.id };
     }
 
@@ -2106,6 +2111,9 @@ export class RevalidationService {
         `Revalidation consensus conflict: UNCLEAR/INVALID votes (${unclearInvalidCount}) outweigh or tie leading decision ${top.name} (${top.count})`,
         manager,
       );
+      if (unclearInvalidCount > top.count) {
+        await this.penalizeRejectedRevalidationSubmitters(task, evidenceRows, manager, false);
+      }
       return { evaluated: true, reason: 'CONFLICT', totalVotes: decisionRows.length, minVotesRequired: minVotes, voteCounts, escalatedToModeration: true, taskId: task.id };
     }
     if (second && top.count === second.count) {
@@ -2203,6 +2211,7 @@ export class RevalidationService {
       manager,
     );
     const rewards = await this.creditRewards(task, decisionRows, evidenceRows, winningDecision);
+    await this.applyRevalidationSurveyorReliability(task, evidenceRows, winningDecision, manager);
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     await manager.query(
       `UPDATE revalidation_tasks
@@ -2558,6 +2567,226 @@ export class RevalidationService {
       const notifs = uniqueSubmitters.map(uid => ({ userId: uid, type: 'REVALIDATION_CLOSED', title: 'Đã hoàn tất kiểm tra lại biển báo', message: 'Nhiệm vụ ' + taskId.slice(0,8) + ' đã hoàn tất với kết quả: ' + decisionLabel + ' (+' + rewardAmount + ' credits).', relatedEntityType: 'revalidation_task', relatedEntityId: taskId }));
       if (notifs.length) await this.notificationsService.createBulk(notifs as any);
     } catch {}
+  }
+
+  private async applyRevalidationSurveyorReliability(
+    task: RevalidationTask,
+    evidenceRows: EvidenceRow[],
+    winningDecision: RevalDecision,
+    manager?: EntityManager,
+  ): Promise<void> {
+    if (!evidenceRows.length) return;
+    const isDecommission = winningDecision === RevalDecision.MISSING || winningDecision === RevalDecision.REMOVED;
+    const isChanged = winningDecision === RevalDecision.CHANGED;
+    const alignedTypes = isChanged
+      ? ['CHANGED']
+      : isDecommission
+        ? ['REMOVED', 'MISSING']
+        : ['STILL_ACTIVE', 'UNCHANGED'];
+
+    const hasExplicitlyAligned = evidenceRows.some((e) =>
+      alignedTypes.includes(String(e.evidence_type ?? '').toUpperCase()),
+    );
+
+    const alignedSubmitters = new Set<string>();
+    const allSubmitters = new Set<string>();
+    for (const ev of evidenceRows) {
+      if (!ev.user_id) continue;
+      allSubmitters.add(ev.user_id);
+      const evType = String(ev.evidence_type ?? '').toUpperCase();
+      if (alignedTypes.includes(evType) || (!hasExplicitlyAligned && !evType)) {
+        alignedSubmitters.add(ev.user_id);
+      }
+    }
+
+    const repBoost = this.paramService
+      ? await this.paramService.getNumber('survey.revalidation_verified_reputation_boost', 0.2)
+      : 0.2;
+    const repDrop = this.paramService
+      ? await this.paramService.getNumber('survey.revalidation_rejected_reputation_drop', 0.1)
+      : 0.1;
+
+    for (const surveyorId of allSubmitters) {
+      if (alignedSubmitters.has(surveyorId)) {
+        await this.adjustSurveyorReliability(
+          surveyorId,
+          repBoost,
+          'REVALIDATION_SIGN_VERIFIED',
+          'revalidation_tasks',
+          task.id,
+          manager,
+        );
+      } else {
+        await this.adjustSurveyorReliability(
+          surveyorId,
+          -repDrop,
+          'REVALIDATION_EVIDENCE_REJECTED',
+          'revalidation_tasks',
+          task.id,
+          manager,
+        );
+      }
+    }
+  }
+
+  private async penalizeRejectedRevalidationSubmitters(
+    task: RevalidationTask,
+    evidenceRows: EvidenceRow[],
+    manager: EntityManager | undefined,
+    skipIfAlreadyPenalized: boolean,
+  ): Promise<void> {
+    if (!evidenceRows.length) return;
+    const repDrop = this.paramService
+      ? await this.paramService.getNumber('survey.revalidation_rejected_reputation_drop', 0.1)
+      : 0.1;
+
+    const latestByUser = new Map<string, EvidenceRow>();
+    for (const ev of evidenceRows) {
+      if (!ev.user_id) continue;
+      if (!latestByUser.has(ev.user_id)) {
+        latestByUser.set(ev.user_id, ev);
+      }
+    }
+
+    const queryRunner = manager && typeof manager.query === 'function' ? manager : this.dataSource;
+
+    for (const [surveyorId, latestEv] of latestByUser.entries()) {
+      if (skipIfAlreadyPenalized && typeof queryRunner?.query === 'function') {
+        try {
+          let existingRows: any[];
+          if (latestEv.submitted_at) {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: prevent double surveyor reliability deduction on escalated revalidation task
+            existingRows = await queryRunner.query(
+              `SELECT id FROM surveyor_reputation_history
+               WHERE surveyor_id = $1
+                 AND reference_entity_type = 'revalidation_tasks'
+                 AND reference_entity_id = $2
+                 AND change_reason = 'REVALIDATION_EVIDENCE_REJECTED'
+                 AND created_at >= $3
+               LIMIT 1`,
+              [surveyorId, task.id, latestEv.submitted_at],
+            );
+          } else {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: prevent double surveyor reliability deduction on escalated revalidation task
+            existingRows = await queryRunner.query(
+              `SELECT id FROM surveyor_reputation_history
+               WHERE surveyor_id = $1
+                 AND reference_entity_type = 'revalidation_tasks'
+                 AND reference_entity_id = $2
+                 AND change_reason = 'REVALIDATION_EVIDENCE_REJECTED'
+               LIMIT 1`,
+              [surveyorId, task.id],
+            );
+          }
+          if (Array.isArray(existingRows) && existingRows.length > 0) {
+            continue;
+          }
+        } catch {}
+      }
+
+      await this.adjustSurveyorReliability(
+        surveyorId,
+        -repDrop,
+        'REVALIDATION_EVIDENCE_REJECTED',
+        'revalidation_tasks',
+        task.id,
+        manager,
+      );
+    }
+  }
+
+  private async adjustSurveyorReliability(
+    surveyorId: string,
+    delta: number,
+    changeReason: string,
+    referenceEntityType: string,
+    referenceEntityId: string,
+    manager?: EntityManager,
+  ): Promise<void> {
+    try {
+      let prevScore = 1.0;
+      let newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+      const queryRunner = manager && typeof manager.query === 'function' ? manager : this.dataSource;
+
+      if (
+        this.surveyorProfiles &&
+        typeof this.surveyorProfiles.findOne === 'function' &&
+        typeof this.surveyorProfiles.save === 'function'
+      ) {
+        let profile = await this.surveyorProfiles.findOne({ where: { userId: surveyorId } });
+        if (!profile) {
+          const base = {
+            userId: surveyorId,
+            totalSubmissions: 0,
+            totalVerifiedSigns: 0,
+            totalCreditsEarned: 0,
+            reliabilityScore: 1.0,
+          };
+          profile =
+            typeof this.surveyorProfiles.create === 'function'
+              ? this.surveyorProfiles.create(base)
+              : (base as SurveyorProfile);
+        }
+        prevScore = Number(profile.reliabilityScore ?? 1.0);
+        newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+        profile.reliabilityScore = newScore;
+        await this.surveyorProfiles.save(profile);
+      } else if (typeof queryRunner?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: ensure surveyor profile exists before reliability adjustment
+        await queryRunner.query(
+          `INSERT INTO surveyor_profiles (user_id, total_submissions, total_verified_signs, total_credits_earned, reliability_score)
+           VALUES ($1, 0, 0, 0, 1.0)
+           ON CONFLICT (user_id) DO NOTHING`,
+          [surveyorId],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: load surveyor reliability score
+        const rows: any[] = await queryRunner.query(
+          `SELECT sp.reliability_score FROM surveyor_profiles sp WHERE sp.user_id = $1`,
+          [surveyorId],
+        );
+        prevScore = rows?.[0]?.reliability_score != null ? Number(rows[0].reliability_score) : 1.0;
+        newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: update surveyor reliability score
+        await queryRunner.query(
+          `UPDATE surveyor_profiles
+           SET reliability_score = $1,
+               updated_at = NOW()
+           WHERE user_id = $2`,
+          [newScore, surveyorId],
+        );
+      } else {
+        return;
+      }
+
+      if (
+        this.surveyorReputationRepo &&
+        typeof this.surveyorReputationRepo.create === 'function' &&
+        typeof this.surveyorReputationRepo.save === 'function'
+      ) {
+        await this.surveyorReputationRepo.save(
+          this.surveyorReputationRepo.create({
+            surveyorId,
+            previousScore: prevScore,
+            newScore,
+            delta,
+            changeReason,
+            referenceEntityType,
+            referenceEntityId,
+          }),
+        );
+      } else if (typeof queryRunner?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: record surveyor reputation history
+        await queryRunner.query(
+          `INSERT INTO surveyor_reputation_history (
+             surveyor_id, previous_score, new_score, delta, change_reason,
+             reference_entity_type, reference_entity_id, created_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+          [surveyorId, prevScore, newScore, delta, changeReason, referenceEntityType, referenceEntityId],
+        );
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to adjust surveyor reliability for ${surveyorId}: ${e?.message}`);
+    }
   }
 
   async createOrEscalateDisputeTask(

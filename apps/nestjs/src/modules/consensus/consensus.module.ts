@@ -14,6 +14,7 @@ import { VerifiedSignHistory } from '../sign-map/infrastructure/persistence/veri
 import { CandidateGeoEstimation } from '../survey/infrastructure/persistence/candidate-geo-estimation.entity';
 import { SurveySubmission } from '../survey/infrastructure/persistence/survey-submission.entity';
 import { SurveyorProfile } from '../survey/infrastructure/persistence/surveyor-profile.entity';
+import { SurveyorReputationHistory } from '../survey/infrastructure/persistence/surveyor-reputation-history.entity';
 import { ModerationCase } from '../moderation/infrastructure/persistence/moderation-case.entity';
 import { RevalidationTask } from '../revalidation/infrastructure/persistence/revalidation-task.entity';
 import { WalletModule } from '../wallet/wallet.module';
@@ -38,6 +39,7 @@ import { ModerationModule } from '../moderation/moderation.module';
       CandidateGeoEstimation,
       SurveySubmission,
       SurveyorProfile,
+      SurveyorReputationHistory,
       ModerationCase,
       RevalidationTask,
     ]),
