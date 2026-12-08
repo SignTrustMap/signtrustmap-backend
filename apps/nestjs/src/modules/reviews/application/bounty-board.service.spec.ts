@@ -205,6 +205,11 @@ describe('BountyBoardService', () => {
       paramService.getNumber.mockImplementation(async (key: string, defaultValue: number) =>
         key === 'reviewer.quest_time_limit_minutes' ? 180 : defaultValue,
       );
+      const candidateCreatedAt = new Date('2026-12-08T09:05:00.000Z');
+      const candidateSubmittedAt = new Date('2026-12-08T09:00:00.000Z');
+      const taskCreatedAt = new Date('2026-12-07T14:00:00.000Z');
+      const taskSubmittedAt = new Date('2026-12-08T08:30:00.000Z');
+
       dataSource.query
         .mockResolvedValueOnce([
           {
@@ -217,6 +222,8 @@ describe('BountyBoardService', () => {
             bounty_credits: 15,
             votes_count: 1,
             is_promoted: true,
+            created_at: candidateCreatedAt,
+            submitted_at: candidateSubmittedAt,
             sign_type_id: 12,
             sign_code: 'P.102',
             sign_name: 'Cấm đi ngược chiều',
@@ -231,6 +238,8 @@ describe('BountyBoardService', () => {
             priority: 'HIGH',
             votes_count: 0,
             is_promoted: false,
+            created_at: taskCreatedAt,
+            submitted_at: taskSubmittedAt,
             verified_sign_id: 'sign-1',
             sign_crop_url: 'crops/s1.jpg',
             road_name: 'Đồng Khởi',
@@ -249,6 +258,8 @@ describe('BountyBoardService', () => {
         targetType: QuestTargetType.CANDIDATE_VALIDATION,
         targetId: 'cand-avail-1',
         timeLimitMinutes: 180,
+        createdAt: candidateCreatedAt,
+        submittedAt: candidateSubmittedAt,
         roadName: 'Đường Lê Lợi',
         displayAddress: 'Đường Lê Lợi, Phường Bến Thành, TP. Hồ Chí Minh',
         nearestLocation: 'Đường Lê Lợi, Phường Bến Thành, TP. Hồ Chí Minh',
@@ -257,10 +268,32 @@ describe('BountyBoardService', () => {
         targetType: QuestTargetType.REVALIDATION_TASK,
         targetId: 'task-eval-avail-1',
         timeLimitMinutes: 180,
+        createdAt: taskCreatedAt,
+        submittedAt: taskSubmittedAt,
         displayAddress: 'Đồng Khởi, Phường Sài Gòn, TP. Hồ Chí Minh',
         nearestLocation: 'Đồng Khởi, Phường Sài Gòn, TP. Hồ Chí Minh',
       });
       expect(spatialAdminService.resolveLocation).toHaveBeenCalledTimes(1);
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('c.created_at'),
+        ['reviewer-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('s.created_at AS submitted_at'),
+        ['reviewer-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('rt.created_at'),
+        ['reviewer-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('MAX(ev.submitted_at)'),
+        ['reviewer-1'],
+      );
       expect(dataSource.query).toHaveBeenNthCalledWith(
         2,
         expect.stringContaining("rt.status IN ('OPEN', 'EVALUATING')"),

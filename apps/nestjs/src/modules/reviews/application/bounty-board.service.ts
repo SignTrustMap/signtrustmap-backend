@@ -248,6 +248,8 @@ export class BountyBoardService {
           c.bounty_credits,
           c.votes_count,
           c.is_promoted,
+          c.created_at,
+          s.created_at AS submitted_at,
           COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id) AS sign_type_id,
           t.sign_code AS sign_code,
           t.name_vi AS sign_name,
@@ -337,6 +339,8 @@ export class BountyBoardService {
           distanceMeters: this.toFiniteNumber(row.distance_meters),
           votesCount: n,
           isPromoted: row.is_promoted,
+          createdAt: row.created_at ?? null,
+          submittedAt: row.submitted_at ?? row.created_at ?? null,
           baseRewardCredits: baseReward,
           escalatedBonusCredits: escalatedBonus,
           totalRewardCredits: baseReward + escalatedBonus,
@@ -354,6 +358,13 @@ export class BountyBoardService {
           rt.priority,
           rt.votes_count,
           rt.is_promoted,
+          rt.created_at,
+          (
+            SELECT MAX(ev.submitted_at)
+            FROM revalidation_evidences ev
+            WHERE ev.task_id = rt.id
+              AND ev.submission_id IS NULL
+          ) AS submitted_at,
           v.id AS verified_sign_id,
           v.sign_crop_url,
           v.road_name,
@@ -416,6 +427,8 @@ export class BountyBoardService {
           distanceMeters: this.toFiniteNumber(row.distance_meters),
           votesCount: Number(row.votes_count ?? 0),
           isPromoted: Boolean(row.is_promoted ?? false),
+          createdAt: row.created_at ?? null,
+          submittedAt: row.submitted_at ?? row.created_at ?? null,
           baseRewardCredits: row.reward_credits || 10,
           escalatedBonusCredits: 0,
           totalRewardCredits: row.reward_credits || 10,
