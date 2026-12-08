@@ -530,11 +530,35 @@ describe('AuthService (Registration and Role Assignment)', () => {
       await expect(serviceWithMinio.uploadAvatar('user-1', file)).rejects.toThrow(BadRequestException);
     });
 
-    it('rejects files larger than 5 MB', async () => {
+    it('accepts files up to 20 MB', async () => {
+      const user = {
+        id: 'user-1',
+        email: 'driver@test.dev',
+        fullName: 'Test Driver',
+        phone: null,
+        address: null,
+        avatarUrl: null as string | null,
+        status: UserStatus.ACTIVE,
+      };
+      mockUserRepo.findOne.mockResolvedValue(user);
+      mockUserRepo.save.mockResolvedValue(user);
+      mockUserRoleRepo.find.mockResolvedValue([{ role: { code: 'DRIVER' }, isActive: true }]);
+
       const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
       const file = {
         mimetype: 'image/png',
-        size: 5 * 1024 * 1024 + 1,
+        size: 20 * 1024 * 1024,
+        buffer: pngHeader,
+      } as Express.Multer.File;
+      const res = await serviceWithMinio.uploadAvatar('user-1', file);
+      expect(res.avatarUrl).toMatch(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/avatars\/user-1-[0-9a-f-]+\.png$/);
+    });
+
+    it('rejects files larger than 20 MB', async () => {
+      const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const file = {
+        mimetype: 'image/png',
+        size: 20 * 1024 * 1024 + 1,
         buffer: pngHeader,
       } as Express.Multer.File;
       await expect(serviceWithMinio.uploadAvatar('user-1', file)).rejects.toThrow(BadRequestException);

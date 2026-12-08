@@ -21,7 +21,7 @@ import { MinioStorageService, STM_BUCKETS } from '../../../integrations/minio/mi
 import { validateFileSignature } from '../../survey/domain/media-validator';
 import { MediaFileType } from '../../survey/domain/submission-contract';
 
-const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const MAX_AVATAR_BYTES = 20 * 1024 * 1024;
 const AVATAR_MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -423,7 +423,7 @@ export class AuthService {
     }
     const sizeBytes = file.size ?? file.buffer.length;
     if (sizeBytes > MAX_AVATAR_BYTES || file.buffer.length > MAX_AVATAR_BYTES) {
-      throw new BadRequestException('Avatar image exceeds 5 MB limit');
+      throw new BadRequestException('Avatar image exceeds 20 MB limit');
     }
     const signature = validateFileSignature(MediaFileType.IMAGE, file.buffer);
     if (!signature.valid) {

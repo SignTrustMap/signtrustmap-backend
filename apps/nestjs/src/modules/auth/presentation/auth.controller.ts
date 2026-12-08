@@ -113,17 +113,17 @@ export class AuthController {
     schema: {
       type: 'object',
       properties: {
-        file: { type: 'string', format: 'binary', description: 'Avatar image file (JPEG, PNG, WebP, GIF, HEIC, HEIF, max 5 MB)' },
+        file: { type: 'string', format: 'binary', description: 'Avatar image file (JPEG, PNG, WebP, GIF, HEIC, HEIF, max 20 MB)' },
       },
       required: ['file'],
     },
   })
   @ApiOperation({
     summary: 'Upload current user avatar',
-    description: 'Upload a profile avatar image to public storage (max 5 MB) and update the authenticated user profile',
+    description: 'Upload a profile avatar image to public storage (max 20 MB) and update the authenticated user profile',
   })
   @Post('me/avatar')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }))
   async uploadAvatar(@CurrentUser() user: any, @UploadedFile() file: Express.Multer.File) {
     return this.authService.uploadAvatar(user.id, file);
   }
