@@ -382,17 +382,23 @@ export class CatalogService {
     if (!file || !file.buffer) {
       throw new BadRequestException('File is missing or empty');
     }
-    if (!['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(file.mimetype)) {
-      throw new BadRequestException('Representative image must be JPEG, PNG, WebP, or HEIF');
+    const normalizedMimeType = file.mimetype?.split(';')[0].trim().toLowerCase();
+    if (
+      !['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/svg+xml'].includes(
+        normalizedMimeType,
+      )
+    ) {
+      throw new BadRequestException('Representative image must be JPEG, PNG, WebP, HEIF, or SVG');
     }
     if (file.size > 50 * 1024 * 1024) throw new BadRequestException('Representative image exceeds 50 MB');
     const signature = validateFileSignature(MediaFileType.IMAGE, file.buffer);
     if (!signature.valid) throw new BadRequestException(signature.error);
     const cleanCode = signCode ? signCode.toUpperCase().replace(/[^A-Z0-9._-]/g, '') : 'SIGN';
-    const filename = (file.originalname || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '');
+    const defaultFilename = normalizedMimeType === 'image/svg+xml' ? 'image.svg' : 'image.png';
+    const filename = (file.originalname || defaultFilename).replace(/[^a-zA-Z0-9._-]/g, '');
     const key = `catalog/representative/${cleanCode}-${randomUUID()}-${filename}`;
     if (this.minioStorageService) {
-      await this.minioStorageService.putObject('stm-sign-crops', key, file.buffer, file.mimetype);
+      await this.minioStorageService.putObject('stm-sign-crops', key, file.buffer, normalizedMimeType);
       return this.minioStorageService.getPublicUrl('stm-sign-crops', key);
     }
     return `https://s3.signmap.site/stm-sign-crops/${key}`;
@@ -1259,19 +1265,25 @@ export class CatalogService {
     if (!this.minioStorageService) throw new BadRequestException('Catalog image storage is not configured');
     await this.ensureCatalogSignTypeExists(signTypeId);
     if (!file?.buffer?.length) throw new BadRequestException('Representative image file is required');
-    if (!['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(file.mimetype)) {
-      throw new BadRequestException('Representative image must be JPEG, PNG, WebP, or HEIF');
+    const normalizedMimeType = file.mimetype?.split(';')[0].trim().toLowerCase();
+    if (
+      !['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/svg+xml'].includes(
+        normalizedMimeType,
+      )
+    ) {
+      throw new BadRequestException('Representative image must be JPEG, PNG, WebP, HEIF, or SVG');
     }
     if (file.size > 50 * 1024 * 1024) throw new BadRequestException('Representative image exceeds 50 MB');
     const signature = validateFileSignature(MediaFileType.IMAGE, file.buffer);
     if (!signature.valid) throw new BadRequestException(signature.error);
 
+    const ext = normalizedMimeType === 'image/svg+xml' ? '.svg' : '';
     const reference = {
       bucket: STM_BUCKETS.IMAGE,
-      objectName: `catalog/representative/${signTypeId}/${createHash('sha256').update(file.buffer).digest('hex').slice(0, 24)}-${randomUUID()}`,
+      objectName: `catalog/representative/${signTypeId}/${createHash('sha256').update(file.buffer).digest('hex').slice(0, 24)}-${randomUUID()}${ext}`,
     };
     try {
-      await this.minioStorageService.putObject(reference.bucket, reference.objectName, file.buffer, file.mimetype);
+      await this.minioStorageService.putObject(reference.bucket, reference.objectName, file.buffer, normalizedMimeType);
       await this.dataSource.transaction(async (manager) => {
         const images = manager.getRepository(SignTypeImage);
         await images.update({ signTypeId, imageType: 'REPRESENTATIVE', isPrimary: true }, { isPrimary: false });

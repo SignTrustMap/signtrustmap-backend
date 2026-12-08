@@ -902,6 +902,132 @@ describe('CatalogService', () => {
       expect(storage.removeObject).toHaveBeenCalledTimes(1);
       expect(storage.removeObject.mock.calls[0][0].bucket).toBe('stm-sign-crops');
     });
+
+    it('accepts and stores an SVG representative image via direct upload', async () => {
+      const storage = {
+        putObject: jest.fn().mockResolvedValue(undefined),
+        getPublicUrl: jest.fn().mockImplementation((bucket: string, key: string) => `https://s3.test/${bucket}/${key}`),
+      } as any;
+      const uploadService = new CatalogService(
+        categories,
+        signTypes,
+        parameters,
+        aiPrompts,
+        osmMappings,
+        images,
+        dataSource,
+        undefined,
+        storage,
+      );
+      const svgBuffer = Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30"/></svg>',
+        'utf8',
+      );
+      const url = await uploadService.uploadRepresentativeImage(
+        {
+          buffer: svgBuffer,
+          size: svgBuffer.length,
+          mimetype: 'image/svg+xml; charset=utf-8',
+          originalname: 'P.102.svg',
+        } as Express.Multer.File,
+        'P.102',
+      );
+
+      expect(storage.putObject).toHaveBeenCalledWith(
+        'stm-sign-crops',
+        expect.stringMatching(/^catalog\/representative\/P\.102-.*-P\.102\.svg$/),
+        svgBuffer,
+        'image/svg+xml',
+      );
+      expect(url).toMatch(/^https:\/\/s3\.test\/stm-sign-crops\/catalog\/representative\/P\.102-.*\.svg$/);
+    });
+
+    it('accepts an SVG when replacing representative image for an existing sign type', async () => {
+      const storage = {
+        putObject: jest.fn().mockResolvedValue(undefined),
+        removeObject: jest.fn().mockResolvedValue(undefined),
+        getPublicUrl: jest.fn().mockImplementation((bucket: string, key: string) => `https://s3.test/${bucket}/${key}`),
+      } as any;
+      const txImages = {
+        update: jest.fn().mockResolvedValue(undefined),
+        create: jest.fn().mockImplementation((x) => x),
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+      const uploadDataSource = {
+        transaction: jest.fn().mockImplementation(async (cb: any) =>
+          cb({ getRepository: () => txImages }),
+        ),
+      } as any;
+      const uploadService = new CatalogService(
+        categories,
+        signTypes,
+        parameters,
+        aiPrompts,
+        osmMappings,
+        images,
+        uploadDataSource,
+        undefined,
+        storage,
+      );
+      signTypes.existsBy.mockResolvedValue(true);
+      const getSignTypeSpy = jest.spyOn(uploadService, 'getSignType').mockResolvedValue({
+        id: 12,
+        representativeImageKey: 'https://s3.test/stm-sign-crops/catalog/representative/12/mock.svg',
+      } as any);
+
+      const svgBuffer = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>', 'utf8');
+      const result = await uploadService.uploadRepresentativeImage(12, {
+        buffer: svgBuffer,
+        size: svgBuffer.length,
+        mimetype: 'image/svg+xml',
+        originalname: 'sign.svg',
+      } as Express.Multer.File);
+
+      expect(storage.putObject).toHaveBeenCalledWith(
+        'stm-sign-crops',
+        expect.stringMatching(/^catalog\/representative\/12\/.*\.svg$/),
+        svgBuffer,
+        'image/svg+xml',
+      );
+      expect(txImages.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          signTypeId: 12,
+          imageUrl: expect.stringMatching(/\.svg$/),
+          imageType: 'REPRESENTATIVE',
+          isPrimary: true,
+        }),
+      );
+      expect(getSignTypeSpy).toHaveBeenCalledWith(12);
+      expect(result.representativeImageKey).toMatch(/\.svg$/);
+    });
+
+    it('rejects a spoofed image/svg+xml file with invalid SVG content', async () => {
+      const storage = {
+        putObject: jest.fn(),
+        removeObject: jest.fn(),
+      } as any;
+      const uploadService = new CatalogService(
+        categories,
+        signTypes,
+        parameters,
+        aiPrompts,
+        osmMappings,
+        images,
+        dataSource,
+        undefined,
+        storage,
+      );
+
+      await expect(
+        uploadService.uploadRepresentativeImage({
+          buffer: Buffer.from('not really an svg', 'utf8'),
+          size: 17,
+          mimetype: 'image/svg+xml',
+          originalname: 'fake.svg',
+        } as Express.Multer.File),
+      ).rejects.toThrow('does not match any accepted image signature');
+      expect(storage.putObject).not.toHaveBeenCalled();
+    });
     it('listCategories excludes mock traffic sign categories', async () => {
       categories.find.mockResolvedValueOnce([
         entity<SignCategory>({ id: 2, code: 'WARNING', nameVi: 'Cảnh báo' }),

@@ -91,6 +91,27 @@ describe('MinioStorageService', () => {
         'Bucket not found',
       );
     });
+
+    it('detects image/svg+xml content type from SVG buffer or .svg extension', async () => {
+      const svgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>', 'utf8');
+      await service.putObject('stm-sign-crops', 'catalog/representative/12/hash-uuid', svgBuf, 'application/octet-stream');
+      expect(mockMinioClient.putObject).toHaveBeenCalledWith(
+        'stm-sign-crops',
+        'catalog/representative/12/hash-uuid',
+        svgBuf,
+        svgBuf.length,
+        { 'Content-Type': 'image/svg+xml' },
+      );
+
+      await service.putObject('stm-sign-crops', 'catalog/representative/P.102.svg', Buffer.from('fallback'), undefined);
+      expect(mockMinioClient.putObject).toHaveBeenLastCalledWith(
+        'stm-sign-crops',
+        'catalog/representative/P.102.svg',
+        expect.any(Buffer),
+        8,
+        { 'Content-Type': 'image/svg+xml' },
+      );
+    });
   });
 
   describe('assembleObjects', () => {

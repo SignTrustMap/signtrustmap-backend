@@ -66,6 +66,43 @@ describe('MediaValidator (Domain Logic)', () => {
       expect(res.detectedFormat).toBe('HEIF');
     });
 
+    it('detects SVG format with or without XML declaration and comments', () => {
+      const simpleSvg = Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg>',
+        'utf8',
+      );
+      expect(validateFileSignature(MediaFileType.IMAGE, simpleSvg)).toEqual({
+        valid: true,
+        detectedFormat: 'SVG',
+      });
+
+      const xmlSvg = Buffer.from(
+        '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- sign icon -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64"/></svg>',
+        'utf8',
+      );
+      expect(validateFileSignature(MediaFileType.IMAGE, xmlSvg)).toEqual({
+        valid: true,
+        detectedFormat: 'SVG',
+      });
+
+      const selfClosingSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" />', 'utf8');
+      expect(validateFileSignature(MediaFileType.IMAGE, selfClosingSvg)).toEqual({
+        valid: true,
+        detectedFormat: 'SVG',
+      });
+    });
+
+    it('rejects non-SVG XML and invalid SVG buffers', () => {
+      const htmlWithSvg = Buffer.from('<?xml version="1.0"?><html><body><svg></svg></body></html>', 'utf8');
+      expect(validateFileSignature(MediaFileType.IMAGE, htmlWithSvg).valid).toBe(false);
+
+      const unclosedSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle/>', 'utf8');
+      expect(validateFileSignature(MediaFileType.IMAGE, unclosedSvg).valid).toBe(false);
+
+      const binaryWithSvg = Buffer.concat([Buffer.from([0x00, 0x00]), Buffer.from('<svg></svg>', 'utf8')]);
+      expect(validateFileSignature(MediaFileType.IMAGE, binaryWithSvg).valid).toBe(false);
+    });
+
     it('rejects unsupported image format', () => {
       const buf = Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04]);
       const res = validateFileSignature(MediaFileType.IMAGE, buf);

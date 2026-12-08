@@ -3306,9 +3306,17 @@ export class ModerationService {
     return `${prefix}.${number}${suffix}`;
   }
   private async uploadNewSignRepresentativeImage(file: Express.Multer.File, signCode: string) {
-    const supportedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
-    if (!supportedTypes.includes(file.mimetype)) {
-      throw new BadRequestException('Representative image must be JPEG, PNG, WebP, or HEIF');
+    const supportedTypes = [
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'image/heic',
+      'image/heif',
+      'image/svg+xml',
+    ];
+    const normalizedMimeType = file.mimetype?.split(';')[0].trim().toLowerCase();
+    if (!supportedTypes.includes(normalizedMimeType)) {
+      throw new BadRequestException('Representative image must be JPEG, PNG, WebP, HEIF, or SVG');
     }
     if (file.size > 20 * 1024 * 1024) {
       throw new BadRequestException('Representative image exceeds 20 MB');
@@ -3317,7 +3325,8 @@ export class ModerationService {
     if (!signature.valid) throw new BadRequestException(signature.error);
 
     const cleanCode = signCode.replace(/[^A-Za-z0-9._-]/g, '');
-    const filename = (file.originalname || 'image.png').replace(/[^a-zA-Z0-9._-]/g, '');
+    const defaultFilename = normalizedMimeType === 'image/svg+xml' ? 'image.svg' : 'image.png';
+    const filename = (file.originalname || defaultFilename).replace(/[^a-zA-Z0-9._-]/g, '');
     const reference = {
       bucket: STM_BUCKETS.IMAGE,
       objectName: `catalog/representative/${cleanCode}-${randomUUID()}-${filename}`,
@@ -3326,7 +3335,7 @@ export class ModerationService {
       reference.bucket,
       reference.objectName,
       file.buffer,
-      file.mimetype,
+      normalizedMimeType,
     );
     return {
       ...reference,
