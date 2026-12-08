@@ -15,6 +15,7 @@ describe('AuthController', () => {
     googleLogin: jest.Mock;
     getProfile: jest.Mock;
     updateProfile: jest.Mock;
+    uploadAvatar: jest.Mock;
     toggleRole: jest.Mock;
   };
 
@@ -32,6 +33,7 @@ describe('AuthController', () => {
       googleLogin: jest.fn().mockResolvedValue({ accessToken: 'jwt-token', token: 'jwt-token' }),
       getProfile: jest.fn().mockResolvedValue({ id: 'u-123', email: 'test@example.com' }),
       updateProfile: jest.fn().mockResolvedValue({ id: 'u-123', fullName: 'Updated' }),
+      uploadAvatar: jest.fn().mockResolvedValue({ id: 'u-123', avatarUrl: 'https://s3.signmap.site/stm-sign-crops/avatars/u-123-uuid.png' }),
       toggleRole: jest.fn().mockResolvedValue({ user: { id: 'u-123', roles: ['DRIVER', 'SURVEYOR'] }, accessToken: 'new-token' }),
     };
 
@@ -144,6 +146,13 @@ describe('AuthController', () => {
     const res = await controller.updateMe(mockUser, dto);
     expect(res).toEqual({ id: 'u-123', fullName: 'Updated' });
     expect(service.updateProfile).toHaveBeenCalledWith(mockUser.id, dto);
+  });
+
+  it('uploadAvatar delegates to authService.uploadAvatar', async () => {
+    const file = { originalname: 'avatar.png', mimetype: 'image/png', buffer: Buffer.from('png') } as any;
+    const res = await controller.uploadAvatar(mockUser, file);
+    expect(res).toEqual({ id: 'u-123', avatarUrl: 'https://s3.signmap.site/stm-sign-crops/avatars/u-123-uuid.png' });
+    expect(service.uploadAvatar).toHaveBeenCalledWith(mockUser.id, file);
   });
 
   it('toggleRole delegates to authService.toggleRole', async () => {

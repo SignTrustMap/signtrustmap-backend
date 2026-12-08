@@ -43,6 +43,18 @@ describe('MediaValidator (Domain Logic)', () => {
       expect(res.detectedFormat).toBe('WEBP');
     });
 
+    it('detects GIF87a and GIF89a formats', () => {
+      const gif87a = Buffer.from('GIF87a\x01\x00\x01\x00', 'ascii');
+      const res87a = validateFileSignature(MediaFileType.IMAGE, gif87a);
+      expect(res87a.valid).toBe(true);
+      expect(res87a.detectedFormat).toBe('GIF');
+
+      const gif89a = Buffer.from('GIF89a\x01\x00\x01\x00', 'ascii');
+      const res89a = validateFileSignature(MediaFileType.IMAGE, gif89a);
+      expect(res89a.valid).toBe(true);
+      expect(res89a.detectedFormat).toBe('GIF');
+    });
+
     it('detects HEIF format', () => {
       const buf = Buffer.concat([
         Buffer.from([0x00, 0x00, 0x00, 0x20]),

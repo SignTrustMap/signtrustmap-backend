@@ -1,6 +1,7 @@
-import { Controller, Post, Get, Patch, Body, UseGuards, Req, Res } from '@nestjs/common';
+import { Controller, Post, Get, Patch, Body, UseGuards, Req, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthGuard } from '@nestjs/passport';
-import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { AuthService } from '../application/auth.service';
 import { RegisterDto, LoginDto, UpdateProfileDto, ForgotPasswordDto, VerifyOtpDto, ResetPasswordDto, ResendOtpDto, ToggleRoleDto } from './dto/auth.dto';
 import { GoogleLoginDto } from './dto/google-login.dto';
@@ -104,6 +105,27 @@ export class AuthController {
   @Patch('me')
   async updateMe(@CurrentUser() user: any, @Body() dto: UpdateProfileDto) {
     return this.authService.updateProfile(user.id, dto);
+  }
+
+  @ApiBearerAuth()
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', format: 'binary', description: 'Avatar image file (JPEG, PNG, WebP, GIF, HEIC, HEIF, max 5 MB)' },
+      },
+      required: ['file'],
+    },
+  })
+  @ApiOperation({
+    summary: 'Upload current user avatar',
+    description: 'Upload a profile avatar image to public storage (max 5 MB) and update the authenticated user profile',
+  })
+  @Post('me/avatar')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  async uploadAvatar(@CurrentUser() user: any, @UploadedFile() file: Express.Multer.File) {
+    return this.authService.uploadAvatar(user.id, file);
   }
 
   @ApiBearerAuth()

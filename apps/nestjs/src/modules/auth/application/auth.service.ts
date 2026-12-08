@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
-import { randomInt } from 'crypto';
+import { randomInt, randomUUID } from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import { User, UserStatus } from '../infrastructure/persistence/user.entity';
 import { UserRole } from '../infrastructure/persistence/user-role.entity';
@@ -17,6 +17,19 @@ import { OAuthAccount } from '../infrastructure/persistence/oauth-account.entity
 import { AuthOtpToken } from '../infrastructure/persistence/auth-otp-token.entity';
 import { RegisterDto, LoginDto, UpdateProfileDto } from '../presentation/dto/auth.dto';
 import { JwtPayload } from '../domain/auth.types';
+import { MinioStorageService, STM_BUCKETS } from '../../../integrations/minio/minio-storage.service';
+import { validateFileSignature } from '../../survey/domain/media-validator';
+import { MediaFileType } from '../../survey/domain/submission-contract';
+
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const AVATAR_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+};
 
 type GoogleUserProfile = {
   email: string;
@@ -41,6 +54,7 @@ export class AuthService {
     @Optional() @InjectRepository(ReviewerProfile) private readonly reviewerProfileRepo?: Repository<ReviewerProfile>,
     @Optional() @InjectRepository(OAuthAccount) private readonly oauthAccountRepo?: Repository<OAuthAccount>,
     @Optional() @InjectRepository(AuthOtpToken) private readonly authOtpTokenRepo?: Repository<AuthOtpToken>,
+    @Optional() private readonly minioStorageService?: MinioStorageService,
   ) {}
 
   private async getRolesForUser(userId: string): Promise<string[]> {
@@ -127,7 +141,7 @@ export class AuthService {
       }
 
       const roles = role ? [role.code] : [];
-      return { user: { id: savedUser.id, email: savedUser.email, fullName: savedUser.fullName, roles }, accessToken: this.signToken(savedUser, roles) };
+      return { user: { id: savedUser.id, email: savedUser.email, fullName: savedUser.fullName, avatarUrl: savedUser.avatarUrl ?? null, roles }, accessToken: this.signToken(savedUser, roles) };
     });
   }
 
@@ -138,7 +152,7 @@ export class AuthService {
     const valid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!valid) throw new UnauthorizedException('Invalid credentials');
     const roles = await this.getRolesForUser(user.id);
-    return { user: { id: user.id, email: user.email, fullName: user.fullName, roles }, accessToken: this.signToken(user, roles) };
+    return { user: { id: user.id, email: user.email, fullName: user.fullName, avatarUrl: user.avatarUrl ?? null, roles }, accessToken: this.signToken(user, roles) };
   }
 
   async googleTokenLogin(token: string) {
@@ -203,7 +217,7 @@ export class AuthService {
       if (!linkedUser) throw new ConflictException('Google identity is linked to a missing account');
       if (linkedUser.status !== UserStatus.ACTIVE) throw new UnauthorizedException(`Account is ${linkedUser.status}`);
       const roles = await this.getRolesForUser(linkedUser.id);
-      return { user: { id: linkedUser.id, email: linkedUser.email, fullName: linkedUser.fullName, roles }, accessToken: this.signToken(linkedUser, roles) };
+      return { user: { id: linkedUser.id, email: linkedUser.email, fullName: linkedUser.fullName, avatarUrl: linkedUser.avatarUrl ?? null, roles }, accessToken: this.signToken(linkedUser, roles) };
     }
     if (googleUser.emailVerified !== true) throw new UnauthorizedException('Google email is not verified');
     const user = await this.userRepo.findOne({ where: { email: googleUser.email } });
@@ -265,7 +279,7 @@ export class AuthService {
         }
         await manager.save(manager.create(Wallet, { userId: saved.id, balance: '0' }));
         const roles = defaultRole ? [defaultRole.code] : [];
-        return { user: { id: saved.id, email: saved.email, fullName: saved.fullName, roles }, accessToken: this.signToken(saved, roles) };
+        return { user: { id: saved.id, email: saved.email, fullName: saved.fullName, avatarUrl: saved.avatarUrl ?? null, roles }, accessToken: this.signToken(saved, roles) };
       });
     }
     if (user.status !== UserStatus.ACTIVE) {
@@ -310,7 +324,7 @@ export class AuthService {
     const exists = await this.walletRepo.findOne({ where: { userId: user.id } });
     if (!exists) await this.walletRepo.save(this.walletRepo.create({ userId: user.id, balance: '0' }));
     const roles = await this.getRolesForUser(user.id);
-    return { user: { id: user.id, email: user.email, fullName: user.fullName, roles }, accessToken: this.signToken(user, roles) };
+    return { user: { id: user.id, email: user.email, fullName: user.fullName, avatarUrl: user.avatarUrl ?? null, roles }, accessToken: this.signToken(user, roles) };
   }
 
   private async buildProfileResponse(user: User) {
@@ -398,6 +412,41 @@ export class AuthService {
     return this.buildProfileResponse(user);
   }
 
+  async uploadAvatar(userId: string, file?: Express.Multer.File) {
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      throw new BadRequestException('Avatar file is missing or empty');
+    }
+    const mimetype = (file.mimetype || '').toLowerCase();
+    const ext = AVATAR_MIME_TO_EXT[mimetype];
+    if (!ext) {
+      throw new BadRequestException('Avatar image must be JPEG, PNG, WebP, GIF, HEIC, or HEIF');
+    }
+    const sizeBytes = file.size ?? file.buffer.length;
+    if (sizeBytes > MAX_AVATAR_BYTES || file.buffer.length > MAX_AVATAR_BYTES) {
+      throw new BadRequestException('Avatar image exceeds 5 MB limit');
+    }
+    const signature = validateFileSignature(MediaFileType.IMAGE, file.buffer);
+    if (!signature.valid) {
+      throw new BadRequestException(signature.error);
+    }
+
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('User not found');
+
+    const key = `avatars/${userId}-${randomUUID()}.${ext}`;
+    let avatarUrl: string;
+    if (this.minioStorageService) {
+      await this.minioStorageService.putObject(STM_BUCKETS.IMAGE, key, file.buffer, mimetype);
+      avatarUrl = this.minioStorageService.getPublicUrl(STM_BUCKETS.IMAGE, key);
+    } else {
+      avatarUrl = `https://s3.signmap.site/${STM_BUCKETS.IMAGE}/${key}`;
+    }
+
+    user.avatarUrl = avatarUrl;
+    await this.userRepo.save(user);
+    return this.buildProfileResponse(user);
+  }
+
   async toggleRole(userId: string, roleCode: string, enabled = true) {
     const normalized = roleCode.toUpperCase();
     const ALLOWED_COMMUNITY_ROLES = ['SURVEYOR', 'REVIEWER'];
@@ -455,7 +504,7 @@ export class AuthService {
     const registeredRoles = await this.getRegisteredRolesForUser(userId);
 
     return {
-      user: { id: user.id, email: user.email, fullName: user.fullName, roles: currentRoles, registeredRoles },
+      user: { id: user.id, email: user.email, fullName: user.fullName, avatarUrl: user.avatarUrl ?? null, roles: currentRoles, registeredRoles },
       accessToken: this.signToken(user, currentRoles),
     };
   }

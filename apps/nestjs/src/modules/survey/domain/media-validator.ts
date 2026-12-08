@@ -69,7 +69,15 @@ export function validateFileSignature(
     ) {
       return { valid: true, detectedFormat: 'WEBP' };
     }
-    // 4. HEIC / HEIF / AVIF: offset 4 'ftyp'
+    // 4. GIF: GIF87a or GIF89a
+    if (
+      buffer.length >= 6 &&
+      (buffer.toString('ascii', 0, 6) === 'GIF87a' ||
+        buffer.toString('ascii', 0, 6) === 'GIF89a')
+    ) {
+      return { valid: true, detectedFormat: 'GIF' };
+    }
+    // 5. HEIC / HEIF / AVIF: offset 4 'ftyp'
     if (buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp') {
       const brand = buffer.toString('ascii', 8, 12).toLowerCase();
       if (['heic', 'heix', 'mif1', 'msf1', 'hevc', 'avif'].some((b) => brand.includes(b))) {
@@ -78,7 +86,7 @@ export function validateFileSignature(
     }
     return {
       valid: false,
-      error: 'File does not match any accepted image signature (JPEG, PNG, WebP, HEIF)',
+      error: 'File does not match any accepted image signature (JPEG, PNG, WebP, GIF, HEIF)',
     };
   }
 

@@ -121,11 +121,20 @@ export class MinioStorageService {
         buffer.toString('ascii', 8, 12) === 'WEBP'
       ) {
         resolvedContentType = 'image/webp';
+      } else if (
+        buffer.length >= 6 &&
+        (buffer.toString('ascii', 0, 6) === 'GIF87a' ||
+          buffer.toString('ascii', 0, 6) === 'GIF89a')
+      ) {
+        resolvedContentType = 'image/gif';
       } else {
         const ext = objectName.split('.').pop()?.toLowerCase();
         if (ext === 'jpg' || ext === 'jpeg') resolvedContentType = 'image/jpeg';
         else if (ext === 'png') resolvedContentType = 'image/png';
         else if (ext === 'webp') resolvedContentType = 'image/webp';
+        else if (ext === 'gif') resolvedContentType = 'image/gif';
+        else if (ext === 'heic') resolvedContentType = 'image/heic';
+        else if (ext === 'heif') resolvedContentType = 'image/heif';
         else if (ext === 'mp4') resolvedContentType = 'video/mp4';
         else if (ext === 'gpx') resolvedContentType = 'application/gpx+xml';
       }
