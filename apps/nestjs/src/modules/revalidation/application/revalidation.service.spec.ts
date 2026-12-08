@@ -523,6 +523,7 @@ describe('RevalidationService', () => {
       const result = await service.submitEvidence('task-id', 'surveyor-id', {
         latitude: 21.02851,
         longitude: 105.83419,
+        capturedAt: '2026-12-08T04:00:00.000Z',
         headingDegrees: 90,
         mediaUrl: 'revalidation/task-id/changed-sign.jpg',
         evidenceType: 'CHANGED',
@@ -536,8 +537,9 @@ describe('RevalidationService', () => {
       expect(submissionCall![0]).toContain("'QUEUED'::submission_status");
       expect(submissionCall![1][0]).toBe(result.submissionId);
       expect(submissionCall![1][1]).toBe('surveyor-id');
-      expect(submissionCall![1][2]).toBe('E');
-      expect(submissionCall![1][3]).toContain('GPS: 21.02851, 105.83419');
+      expect(submissionCall![1][2]).toEqual(new Date('2026-12-08T04:00:00.000Z'));
+      expect(submissionCall![1][3]).toBe('E');
+      expect(submissionCall![1][4]).toContain('GPS: 21.02851, 105.83419');
 
       const mediaCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO submission_media_files'));
       expect(mediaCall).toBeDefined();
@@ -590,6 +592,50 @@ describe('RevalidationService', () => {
       expect(result.evidenceType).toBe('STILL_ACTIVE');
       expect(result.submissionId).toBeNull();
       expect(txQuery.mock.calls.some(([sql]) => sql.includes('INSERT INTO survey_submissions'))).toBe(false);
+    });
+
+    it('rejects direct voteOnEvidence for CHANGED evidence already routed through the AI pipeline', async () => {
+      const evidences = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'ev-changed-ai',
+          taskId: 'task-id',
+          userId: 'surveyor-id',
+          evidenceType: 'CHANGED',
+          submissionId: 'sub-ai-1',
+        }),
+      } as unknown as Repository<RevalidationEvidence>;
+      const service = new RevalidationService(
+        {} as Repository<RevalidationTask>,
+        evidences,
+        {} as Repository<RevalidationDecision>,
+        { query: jest.fn() } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+
+      await expect(
+        service.voteOnEvidence('ev-changed-ai', 'reviewer-1', { decision: 'CHANGED', suggestedSignTypeId: 12 }),
+      ).rejects.toThrow('This CHANGED evidence has been queued into the AI pipeline and must be reviewed through the candidate review queue');
+    });
+
+    it('excludes AI-routed CHANGED evidences (submission_id IS NOT NULL) from listEvidenceQueue', async () => {
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('COUNT(*)::int AS cnt')) return [{ cnt: 0 }];
+        return [];
+      });
+      const service = new RevalidationService(
+        {} as Repository<RevalidationTask>,
+        {} as Repository<RevalidationEvidence>,
+        {} as Repository<RevalidationDecision>,
+        { query } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+
+      await service.listEvidenceQueue('reviewer-1', 1, 20);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('ev.submission_id IS NULL'), ['reviewer-1']);
     });
   });
 

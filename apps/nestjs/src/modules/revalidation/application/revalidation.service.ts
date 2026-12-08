@@ -359,9 +359,11 @@ export class RevalidationService {
         evs = await this.dataSource.query(
           `SELECT ev.id, ev.task_id, ev.user_id, u.full_name AS surveyor_name, u.email AS surveyor_email,
                   ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees,
+                  ev.submission_id, ss.status AS submission_status,
                   ev.submitted_at, ST_AsText(ev.location) AS location_wkt
            FROM revalidation_evidences ev
            LEFT JOIN users u ON u.id = ev.user_id
+           LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
            WHERE ev.task_id = $1
            ORDER BY ev.submitted_at ASC`,
           [id],
@@ -458,6 +460,10 @@ export class RevalidationService {
         surveyor_email: surveyorEmail,
         surveyor: surveyorObj,
         user: surveyorObj,
+        submissionId: e.submission_id ?? e.submissionId ?? null,
+        submission_id: e.submission_id ?? e.submissionId ?? null,
+        submissionStatus: e.submission_status ?? e.submissionStatus ?? null,
+        submission_status: e.submission_status ?? e.submissionStatus ?? null,
         media_url: this.toS3Url(e.media_url, e.task_id),
         mediaUrl: this.toS3Url(e.media_url, e.task_id),
         decisions,
@@ -696,6 +702,7 @@ export class RevalidationService {
       mediaUrl?: string;
       latitude: number;
       longitude: number;
+      capturedAt?: string;
       evidenceType?: string;
       isLiveCapture?: boolean;
       accuracyMeters?: number;
@@ -794,14 +801,26 @@ export class RevalidationService {
       throw new HttpException(`Daily submission limit of ${dailySubmissionLimit} evidences per task exceeded (last 24h: ${recentCount})`, HttpStatus.TOO_MANY_REQUESTS);
     }
 
-    // ---- Duplicate submission guard for same surveyor on same task (unless previous evidence was marked UNCLEAR/INVALID) ----
+    // ---- Duplicate submission guard for same surveyor on same task (unless previous evidence was marked UNCLEAR/INVALID or its AI submission failed/found no sign/was rejected) ----
     if (typeof this.dataSource?.query === 'function') {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
       const dupRows: any[] = await this.dataSource.query(
         `SELECT ev.id
          FROM revalidation_evidences ev
+         LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
          WHERE ev.task_id = $1
            AND ev.user_id = $2
+           AND (ev.submission_id IS NULL OR ss.status IS NULL OR ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+           AND (
+             ev.submission_id IS NULL
+             OR NOT EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc WHERE usc.submission_id = ev.submission_id
+             )
+             OR EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc
+               WHERE usc.submission_id = ev.submission_id AND usc.status != 'REJECTED'
+             )
+           )
            AND NOT EXISTS (
              SELECT 1 FROM revalidation_decisions rd
              WHERE rd.evidence_id = ev.id AND rd.decision IN ('UNCLEAR', 'INVALID')
@@ -893,8 +912,20 @@ export class RevalidationService {
       const lockedDupRows: any[] = await manager.query(
         `SELECT ev.id
          FROM revalidation_evidences ev
+         LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
          WHERE ev.task_id = $1
            AND ev.user_id = $2
+           AND (ev.submission_id IS NULL OR ss.status IS NULL OR ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+           AND (
+             ev.submission_id IS NULL
+             OR NOT EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc WHERE usc.submission_id = ev.submission_id
+             )
+             OR EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc
+               WHERE usc.submission_id = ev.submission_id AND usc.status != 'REJECTED'
+             )
+           )
            AND NOT EXISTS (
              SELECT 1 FROM revalidation_decisions rd
              WHERE rd.evidence_id = ev.id AND rd.decision IN ('UNCLEAR', 'INVALID')
@@ -911,13 +942,18 @@ export class RevalidationService {
         const cardinalDirection = bearingToCardinalDirection(
           dto.headingDegrees != null ? Number(dto.headingDegrees) : null,
         );
+        const parsedCapturedAt = dto.capturedAt ? new Date(dto.capturedAt) : null;
+        const capturedAt =
+          parsedCapturedAt && !Number.isNaN(parsedCapturedAt.getTime())
+            ? parsedCapturedAt
+            : new Date();
         const submissionNote = `Revalidation CHANGED evidence (task=${taskId}, sign=${task.verifiedSignId}, evidence=${id}) GPS: ${lat}, ${lon}`;
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         await manager.query(
           `INSERT INTO survey_submissions
              (id, surveyor_id, submission_type, status, captured_at, coordinate_source, cardinal_direction, note)
-           VALUES ($1, $2, 'SINGLE_IMAGE'::submission_type, 'QUEUED'::submission_status, now(), 'DEVICE_GPS'::coordinate_source, $3, $4)`,
-          [submissionId, userId, cardinalDirection, submissionNote],
+           VALUES ($1, $2, 'SINGLE_IMAGE'::submission_type, 'QUEUED'::submission_status, $3, 'DEVICE_GPS'::coordinate_source, $4, $5)`,
+          [submissionId, userId, capturedAt, cardinalDirection, submissionNote],
         );
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         await manager.query(
@@ -1116,9 +1152,11 @@ export class RevalidationService {
         rows = await this.dataSource.query(
           `SELECT ev.id, ev.task_id, ev.user_id, u.full_name AS surveyor_name, u.email AS surveyor_email,
                   ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees,
+                  ev.submission_id, ss.status AS submission_status,
                   ev.submitted_at, ST_AsText(ev.location) as location_wkt
            FROM revalidation_evidences ev
            LEFT JOIN users u ON u.id = ev.user_id
+           LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
            WHERE ev.task_id = $1
            ORDER BY ev.submitted_at ASC`,
           [taskId],
@@ -1126,7 +1164,7 @@ export class RevalidationService {
       } catch {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         rows = await this.dataSource.query(
-          'SELECT id, task_id, user_id, media_url, evidence_type, is_live_capture, accuracy_meters, heading_degrees, submitted_at, ST_AsText(location) as location_wkt FROM revalidation_evidences WHERE task_id=$1 ORDER BY submitted_at ASC',
+          'SELECT id, task_id, user_id, media_url, evidence_type, is_live_capture, accuracy_meters, heading_degrees, submission_id, submitted_at, ST_AsText(location) as location_wkt FROM revalidation_evidences WHERE task_id=$1 ORDER BY submitted_at ASC',
           [taskId],
         ).catch(() => []);
       }
@@ -1188,6 +1226,10 @@ export class RevalidationService {
         isLiveCapture: Boolean(r.is_live_capture),
         accuracyMeters: r.accuracy_meters != null ? Number(r.accuracy_meters) : null,
         headingDegrees: r.heading_degrees != null ? Number(r.heading_degrees) : null,
+        submissionId: r.submission_id ?? null,
+        submission_id: r.submission_id ?? null,
+        submissionStatus: r.submission_status ?? null,
+        submission_status: r.submission_status ?? null,
         media_url: this.toS3Url(r.media_url, r.task_id),
         mediaUrl: this.toS3Url(r.media_url, r.task_id),
         decisions: decisionsMap.get(r.id) || [],
@@ -1205,10 +1247,12 @@ export class RevalidationService {
         rows = await this.dataSource.query(
           `SELECT ev.id, ev.task_id, ev.user_id, u.full_name AS surveyor_name, u.email AS surveyor_email,
                   ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees,
+                  ev.submission_id, ss.status AS submission_status,
                   ev.submitted_at, ST_AsText(ev.location) as location_wkt
            FROM revalidation_evidences ev
            JOIN revalidation_tasks rt ON rt.id = ev.task_id
            LEFT JOIN users u ON u.id = ev.user_id
+           LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
            WHERE rt.verified_sign_id = $1
            ORDER BY ev.submitted_at DESC`,
           [signId],
@@ -1216,7 +1260,7 @@ export class RevalidationService {
       } catch {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         rows = await this.dataSource.query(
-          `SELECT ev.id, ev.task_id, ev.user_id, ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees, ev.submitted_at, ST_AsText(ev.location) as location_wkt
+          `SELECT ev.id, ev.task_id, ev.user_id, ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees, ev.submission_id, ev.submitted_at, ST_AsText(ev.location) as location_wkt
            FROM revalidation_evidences ev
            JOIN revalidation_tasks rt ON rt.id = ev.task_id
            WHERE rt.verified_sign_id = $1
@@ -1245,6 +1289,10 @@ export class RevalidationService {
         isLiveCapture: Boolean(r.is_live_capture),
         accuracyMeters: r.accuracy_meters != null ? Number(r.accuracy_meters) : null,
         headingDegrees: r.heading_degrees != null ? Number(r.heading_degrees) : null,
+        submissionId: r.submission_id ?? null,
+        submission_id: r.submission_id ?? null,
+        submissionStatus: r.submission_status ?? null,
+        submission_status: r.submission_status ?? null,
         media_url: this.toS3Url(r.media_url, r.task_id),
         mediaUrl: this.toS3Url(r.media_url, r.task_id),
       };
@@ -1272,6 +1320,7 @@ export class RevalidationService {
     )`;
     const whereParts = [
       `rt.status IN ('OPEN', 'EVALUATING')`,
+      `ev.submission_id IS NULL`,
       notVotedClause,
       claimedByMeClause,
       `(ev.user_id IS NULL OR ev.user_id != $1)`,
@@ -1374,6 +1423,11 @@ export class RevalidationService {
   ) {
     const ev = await this.evidences.findOne({ where: { id: evidenceId } });
     if (!ev) throw new NotFoundException('RevalidationEvidence ' + evidenceId + ' not found');
+    if (ev.submissionId) {
+      throw new BadRequestException(
+        'This CHANGED evidence has been queued into the AI pipeline and must be reviewed through the candidate review queue',
+      );
+    }
     if (ev.userId === reviewerId) {
       throw new ForbiddenException('You cannot vote on your own submitted evidence');
     }
@@ -1476,6 +1530,11 @@ export class RevalidationService {
   async requestEvidenceRecapture(evidenceId: string, reviewerId: string, dto: { reason: string; note?: string }) {
     const ev = await this.evidences.findOne({ where: { id: evidenceId } });
     if (!ev) throw new NotFoundException('RevalidationEvidence ' + evidenceId + ' not found');
+    if (ev.submissionId) {
+      throw new BadRequestException(
+        'This CHANGED evidence has been queued into the AI pipeline and must be reviewed through the candidate review queue',
+      );
+    }
     if (ev.userId === reviewerId) {
       throw new ForbiddenException('You cannot request recapture on your own submitted evidence');
     }

@@ -98,7 +98,8 @@ export class BountyBoardService {
         .leftJoin(TrafficSignType, 'signType', 'signType.id = sign.signTypeId')
         .where('quest.status IN (:...statuses)', { statuses: [TaskStatus.OPEN, TaskStatus.EVALUATING] })
         .andWhere((qb) => `EXISTS ${qb.subQuery().select('1').from(RevalidationEvidence, 'evidence')
-          .where('evidence.taskId = quest.id').getQuery()}`);
+          .where('evidence.taskId = quest.id')
+          .andWhere('evidence.submissionId IS NULL').getQuery()}`);
 
     const total = await board.getCount();
     const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
@@ -369,6 +370,7 @@ export class BountyBoardService {
           AND EXISTS (
             SELECT 1 FROM revalidation_evidences ev
             WHERE ev.task_id = rt.id
+              AND ev.submission_id IS NULL
               AND (ev.user_id IS NULL OR ev.user_id != $${taskUserParamIdx})
               AND NOT EXISTS (
                 SELECT 1 FROM revalidation_decisions rd
@@ -1006,6 +1008,7 @@ export class BountyBoardService {
         `SELECT ev.id
          FROM revalidation_evidences ev
          WHERE ev.task_id = $1
+           AND ev.submission_id IS NULL
            AND (ev.user_id IS NULL OR ev.user_id != $2)
            AND NOT EXISTS (
              SELECT 1 FROM revalidation_decisions rd

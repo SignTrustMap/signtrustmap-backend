@@ -1073,4 +1073,161 @@ describe('ConsensusService', () => {
       );
     });
   });
+
+  describe('revalidation CHANGED AI-pipeline linkage', () => {
+    it('decommissions the linked expired revalidation sign and completes its revalidation task when replacement candidate is approved', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 1,
+          alphaSmoothingFactor: 0.1,
+        }),
+      } as unknown as Repository<ConsensusConfig>;
+      const logRepo = {
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 'log-reval-approve' })),
+      } as unknown as Repository<ConsensusLog>;
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-reval-1',
+          status: CandidateStatus.PENDING_REVIEW,
+          predictedSignTypeId: 42,
+          reviewRound: 1,
+          bountyCredits: 10,
+          signCropUrl: 'stm-sign-crops/revalidation/task-1/new-sign.jpg',
+          submissionId: 'sub-reval-changed-1',
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Repository<UnverifiedSignCandidate>;
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { reviewerId: 'rev-1', vote: 1, reviewRound: 1, suggestedSignTypeId: 42 },
+        ]),
+      } as unknown as Repository<CandidateReview>;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT reliability_score')) {
+          return [{ reliability_score: 100, is_provisional: false, total_correct_votes: 10, total_false_votes: 0 }];
+        }
+        if (sql.includes('FROM candidate_geo_estimations')) {
+          return [{ sign_wkt: 'POINT(106.7009 10.77689)', traffic_direction: 90, cardinal_direction: 'E' }];
+        }
+        if (sql.includes('SELECT id FROM verified_traffic_signs WHERE origin_candidate_id=$1')) {
+          return [{ id: 'new-vsign-1' }];
+        }
+        if (sql.includes('FROM revalidation_evidences ev') && sql.includes('ev.submission_id = $1')) {
+          return [{ id: 'old-expired-sign-1', task_id: 'reval-task-1' }];
+        }
+        return [];
+      });
+      const questClaimRepo = {
+        find: jest.fn().mockResolvedValue([]),
+        update: jest.fn().mockResolvedValue(undefined),
+      };
+
+      const service = new ConsensusService(
+        configRepo,
+        logRepo,
+        candidateRepo,
+        reviewRepo,
+        { query } as unknown as DataSource,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(5), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaimRepo as any,
+      );
+
+      const res = await service.evaluate('cand-reval-1');
+
+      expect(res).toMatchObject({ id: 'log-reval-approve', finalOutcome: 'APPROVED' });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining("UPDATE verified_traffic_signs SET status = 'DECOMMISSIONED', freshness_score = 0"),
+        ['old-expired-sign-1'],
+      );
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining("INSERT INTO sign_lifecycle_events (verified_sign_id, event_type, note) VALUES ($1, 'DECOMMISSIONED', $2)"),
+        ['old-expired-sign-1', 'Revalidation CHANGED via AI pipeline: superseded by verified sign #new-vsign-1'],
+      );
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO verified_sign_history'),
+        ['old-expired-sign-1', 'REVALIDATION_CHANGED_SUPERSEDED'],
+      );
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining("UPDATE revalidation_tasks SET status = 'COMPLETED' WHERE verified_sign_id = $1"),
+        ['old-expired-sign-1'],
+      );
+      expect(questClaimRepo.update).toHaveBeenCalled();
+    });
+
+    it('reopens linked EVALUATING revalidation task back to OPEN when candidate is rejected', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 1,
+          alphaSmoothingFactor: 0.1,
+        }),
+      } as unknown as Repository<ConsensusConfig>;
+      const logRepo = {
+        create: jest.fn((value) => value),
+        save: jest.fn(async (value) => ({ ...value, id: 'log-reval-reject' })),
+      } as unknown as Repository<ConsensusLog>;
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-reval-reject-1',
+          status: CandidateStatus.PENDING_REVIEW,
+          predictedSignTypeId: 42,
+          reviewRound: 1,
+          bountyCredits: 10,
+          signCropUrl: 'stm-sign-crops/revalidation/task-1/bad-sign.jpg',
+          submissionId: 'sub-reval-rejected-1',
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as unknown as Repository<UnverifiedSignCandidate>;
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { reviewerId: 'rev-1', vote: -1, reviewRound: 1, suggestedSignTypeId: null },
+        ]),
+      } as unknown as Repository<CandidateReview>;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT reliability_score')) {
+          return [{ reliability_score: 100, is_provisional: false, total_correct_votes: 10, total_false_votes: 0 }];
+        }
+        return [];
+      });
+
+      const service = new ConsensusService(
+        configRepo,
+        logRepo,
+        candidateRepo,
+        reviewRepo,
+        { query } as unknown as DataSource,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(3), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+      );
+
+      const res = await service.evaluate('cand-reval-reject-1');
+
+      expect(res).toMatchObject({ id: 'log-reval-reject', finalOutcome: 'REJECTED' });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining("UPDATE revalidation_tasks rt"),
+        ['sub-reval-rejected-1'],
+      );
+    });
+  });
 });

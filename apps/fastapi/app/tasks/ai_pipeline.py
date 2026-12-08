@@ -302,6 +302,40 @@ def _claim_submission(submission_id: str) -> str | None:
         return old_status
 
 
+def _reopen_revalidation_task_if_needed(submission_id: str) -> None:
+    """Reopen an EVALUATING revalidation task if its CHANGED AI submission failed or detected no signs."""
+    try:
+        with get_sync_db() as db:
+            db.execute(
+                text(
+                    """
+                    UPDATE revalidation_tasks rt
+                    SET status = 'OPEN'
+                    WHERE rt.status = 'EVALUATING'
+                      AND EXISTS (
+                        SELECT 1 FROM revalidation_evidences ev
+                        WHERE ev.task_id = rt.id AND ev.submission_id = :submission_id
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM revalidation_evidences other_ev
+                        LEFT JOIN survey_submissions other_ss ON other_ss.id = other_ev.submission_id
+                        WHERE other_ev.task_id = rt.id
+                          AND (other_ev.submission_id IS NULL OR other_ev.submission_id != :submission_id)
+                          AND (other_ev.submission_id IS NULL OR other_ss.status IS NULL OR other_ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+                          AND NOT EXISTS (
+                            SELECT 1 FROM revalidation_decisions rd
+                            WHERE rd.evidence_id = other_ev.id AND rd.decision IN ('UNCLEAR', 'INVALID')
+                          )
+                      )
+                    """
+                ),
+                {"submission_id": submission_id},
+            )
+            db.commit()
+    except Exception:
+        logger.debug("[ai] could not reopen revalidation task for submission %s", submission_id, exc_info=True)
+
+
 def _mark_failed(submission_id: str, reason: str) -> None:
     """Record FAILED terminal status with failure_reason."""
     reason = reason[:2000]
@@ -315,6 +349,7 @@ def _mark_failed(submission_id: str, reason: str) -> None:
                     .values(failure_reason=reason, updated_at=func.now())
                 )
                 db.commit()
+            _reopen_revalidation_task_if_needed(submission_id)
     except Exception:
         logger.exception("[ai] could not mark submission %s as FAILED", submission_id)
 
@@ -838,6 +873,7 @@ def task_process_submission_pipeline(
                     )
                 )
                 db.commit()
+            _reopen_revalidation_task_if_needed(submission_id)
             try:
                 _notify_no_signs(submission_id, note)
             except Exception as exc:

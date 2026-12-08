@@ -14,7 +14,11 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import { SpatialAdminService } from '../../spatial-admin/application/spatial-admin.service';
 import { ReviewerProfile } from '../../reviews/infrastructure/persistence/reviewer-profile.entity';
 import { ReviewerReliabilityHistory } from '../../reviews/infrastructure/persistence/reviewer-reliability-history.entity';
-import { ReviewerQuestClaim } from '../../reviews/infrastructure/persistence/reviewer-quest-claim.entity';
+import {
+  QuestClaimStatus,
+  QuestTargetType,
+  ReviewerQuestClaim,
+} from '../../reviews/infrastructure/persistence/reviewer-quest-claim.entity';
 import { DailyTasksService } from '../../daily-tasks/daily-tasks.service';
 import { VerifiedSignOrmEntity } from '../../sign-map/infrastructure/persistence/verified-sign.orm-entity';
 import { SignLifecycleEvent } from '../../sign-map/infrastructure/persistence/sign-lifecycle-event.entity';
@@ -587,6 +591,7 @@ export class ConsensusService {
         } catch {}
 
         // Decommission and supersede any existing older sign in the exact same spot (within 5 meters)
+        // as well as the exact target sign of any revalidation task whose CHANGED evidence queued this submission.
         try {
           let oldSigns: any[] = [];
           if (this.verifiedSignRepo && typeof this.verifiedSignRepo.createQueryBuilder === 'function') {
@@ -594,7 +599,8 @@ export class ConsensusService {
               .createQueryBuilder('s')
               .select('s.id', 'id')
               .where('s.id != :newSignId', { newSignId })
-              .andWhere("s.status = 'ACTIVE'")
+              .andWhere("s.status IN ('ACTIVE', 'STALE', 'REVALIDATION_REQUIRED', 'INACTIVE')")
+              .andWhere('s.isDeleted = FALSE')
               .andWhere(
                 'ST_DWithin(s.location::geography, ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography, 5)',
                 { lon, lat },
@@ -605,7 +611,7 @@ export class ConsensusService {
             oldSigns = await this.dataSource.query(
               `SELECT id FROM verified_traffic_signs
                WHERE id != $1
-                 AND status = 'ACTIVE'
+                 AND status IN ('ACTIVE', 'STALE', 'REVALIDATION_REQUIRED', 'INACTIVE')
                  AND is_deleted = FALSE
                  AND ST_DWithin(
                    location::geography,
@@ -616,16 +622,63 @@ export class ConsensusService {
             );
           }
 
+          const linkedRevalSignIds = new Set<string>();
+          const linkedTaskIds = new Set<string>();
+          if (candidate.submissionId && typeof this.dataSource?.query === 'function') {
+            try {
+              // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: resolve revalidation target sign linked via CHANGED AI submission
+              const linkedRows: any[] = await this.dataSource.query(
+                `SELECT DISTINCT rt.verified_sign_id AS id, rt.id AS task_id
+                 FROM revalidation_evidences ev
+                 JOIN revalidation_tasks rt ON rt.id = ev.task_id
+                 JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
+                 WHERE ev.submission_id = $1
+                   AND rt.verified_sign_id != $2
+                   AND vts.is_deleted = FALSE`,
+                [candidate.submissionId, newSignId],
+              );
+              for (const row of linkedRows) {
+                if (row?.id) linkedRevalSignIds.add(String(row.id));
+                if (row?.task_id) linkedTaskIds.add(String(row.task_id));
+              }
+            } catch (linkErr: any) {
+              this.logger.warn(
+                `Failed to lookup linked revalidation evidence for submission ${candidate.submissionId}: ${linkErr?.message}`,
+              );
+            }
+          }
+
+          const oldSignMap = new Map<string, { id: string; isLinkedRevalidation: boolean }>();
           for (const oldSign of oldSigns) {
+            if (oldSign?.id) {
+              const sid = String(oldSign.id);
+              oldSignMap.set(sid, { id: sid, isLinkedRevalidation: linkedRevalSignIds.has(sid) });
+            }
+          }
+          for (const sid of linkedRevalSignIds) {
+            if (!oldSignMap.has(sid)) {
+              oldSignMap.set(sid, { id: sid, isLinkedRevalidation: true });
+            }
+          }
+
+          for (const oldSign of oldSignMap.values()) {
+            const decommissionNote = oldSign.isLinkedRevalidation
+              ? `Revalidation CHANGED via AI pipeline: superseded by verified sign #${newSignId}`
+              : `Superseded by verified sign #${newSignId}`;
+            const changeReason = oldSign.isLinkedRevalidation
+              ? 'REVALIDATION_CHANGED_SUPERSEDED'
+              : `Superseded by verified sign #${newSignId}`;
+
             if (this.verifiedSignRepo && typeof this.verifiedSignRepo.update === 'function') {
               await this.verifiedSignRepo.update(oldSign.id, {
                 status: 'DECOMMISSIONED',
+                freshnessScore: 0,
                 updatedAt: new Date(),
               });
             } else if (typeof this.dataSource?.query === 'function') {
               // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
               await this.dataSource.query(
-                "UPDATE verified_traffic_signs SET status = 'DECOMMISSIONED', updated_at = NOW() WHERE id = $1",
+                "UPDATE verified_traffic_signs SET status = 'DECOMMISSIONED', freshness_score = 0, updated_at = NOW() WHERE id = $1",
                 [oldSign.id],
               );
             }
@@ -635,14 +688,14 @@ export class ConsensusService {
                 this.lifecycleRepo.create({
                   verifiedSignId: oldSign.id,
                   eventType: 'DECOMMISSIONED',
-                  note: `Superseded by verified sign #${newSignId}`,
+                  note: decommissionNote,
                 }),
               );
             } else if (typeof this.dataSource?.query === 'function') {
               // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
               await this.dataSource.query(
                 "INSERT INTO sign_lifecycle_events (verified_sign_id, event_type, note) VALUES ($1, 'DECOMMISSIONED', $2)",
-                [oldSign.id, `Superseded by verified sign #${newSignId}`],
+                [oldSign.id, decommissionNote],
               );
             }
 
@@ -651,14 +704,14 @@ export class ConsensusService {
                 await this.signHistoryRepo.save(
                   this.signHistoryRepo.create({
                     verifiedSignId: oldSign.id,
-                    changeReason: `Superseded by verified sign #${newSignId}`,
+                    changeReason,
                   }),
                 );
               } else if (typeof this.dataSource?.query === 'function') {
                 // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
                 await this.dataSource.query(
                   "INSERT INTO verified_sign_history (verified_sign_id, change_reason) VALUES ($1, $2)",
-                  [oldSign.id, `Superseded by verified sign #${newSignId}`],
+                  [oldSign.id, changeReason],
                 );
               }
             } catch {}
@@ -678,6 +731,23 @@ export class ConsensusService {
                 [oldSign.id],
               );
             }
+          }
+
+          if (linkedTaskIds.size > 0 && this.questClaimRepo && typeof this.questClaimRepo.update === 'function') {
+            try {
+              await this.questClaimRepo.update(
+                {
+                  targetType: QuestTargetType.REVALIDATION_TASK,
+                  targetId: In(Array.from(linkedTaskIds)),
+                  status: QuestClaimStatus.CLAIMED,
+                },
+                {
+                  status: QuestClaimStatus.ABANDONED,
+                  penaltyApplied: false,
+                  penaltyNotes: 'Quest closed after replacement sign was verified via AI pipeline.',
+                },
+              );
+            } catch {}
           }
         } catch (e: any) {
           this.logger.warn(`Failed to supersede older signs near (${lat}, ${lon}): ${e?.message}`);
@@ -764,6 +834,44 @@ export class ConsensusService {
     log: ConsensusLog,
   ) {
     await this.candidateRepo.update(candidate.id, { status: CandidateStatus.REJECTED });
+
+    // If this rejected candidate came from a revalidation CHANGED submission and no active
+    // candidates remain for that submission, reopen the linked revalidation task so it is not stuck.
+    if (candidate.submissionId && typeof this.dataSource?.query === 'function') {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: reopen linked revalidation task when all AI candidates are rejected
+        await this.dataSource.query(
+          `UPDATE revalidation_tasks rt
+           SET status = 'OPEN'
+           WHERE rt.status = 'EVALUATING'
+             AND EXISTS (
+               SELECT 1 FROM revalidation_evidences ev
+               WHERE ev.task_id = rt.id AND ev.submission_id = $1
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc
+               WHERE usc.submission_id = $1 AND usc.status != 'REJECTED'
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM revalidation_evidences other_ev
+               LEFT JOIN survey_submissions other_ss ON other_ss.id = other_ev.submission_id
+               WHERE other_ev.task_id = rt.id
+                 AND (other_ev.submission_id IS NULL OR other_ev.submission_id != $1)
+                 AND (other_ev.submission_id IS NULL OR other_ss.status IS NULL OR other_ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+                 AND NOT EXISTS (
+                   SELECT 1 FROM revalidation_decisions rd
+                   WHERE rd.evidence_id = other_ev.id AND rd.decision IN ('UNCLEAR', 'INVALID')
+                 )
+             )`,
+          [candidate.submissionId],
+        );
+      } catch (e: any) {
+        this.logger.warn(
+          `Failed to reopen linked revalidation task after rejecting candidate ${candidate.id}: ${e?.message}`,
+        );
+      }
+    }
+
     await this.rewardAndScoreVoters(
       candidate,
       voterDetails,
