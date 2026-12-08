@@ -637,6 +637,43 @@ describe('RevalidationService', () => {
       await service.listEvidenceQueue('reviewer-1', 1, 20);
       expect(query).toHaveBeenCalledWith(expect.stringContaining('ev.submission_id IS NULL'), ['reviewer-1']);
     });
+
+    it('excludes AI-pipeline-handed-off EVALUATING tasks from default listTasks and listTasksInBbox', async () => {
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('COUNT(*)::int AS cnt')) return [{ cnt: 0 }];
+        return [];
+      });
+      const service = new RevalidationService(
+        {} as Repository<RevalidationTask>,
+        {} as Repository<RevalidationEvidence>,
+        {} as Repository<RevalidationDecision>,
+        { query } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+
+      await service.listTasks(1, 20);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('ev.submission_id IS NOT NULL'), []);
+
+      query.mockClear();
+      await service.listTasks(1, 20, undefined, 'distance', { lat: 10.83, lon: 106.81, radiusMeters: 15000 });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('ev.submission_id IS NOT NULL'),
+        [106.81, 10.83, 15000],
+      );
+
+      query.mockClear();
+      await service.listTasksInBbox({ minLat: 10.8, minLon: 106.8, maxLat: 10.9, maxLon: 106.9 });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('ev.submission_id IS NOT NULL'),
+        [106.8, 10.8, 106.9, 10.9],
+      );
+
+      query.mockClear();
+      await service.listTasks(1, 20, 'EVALUATING');
+      expect(query).not.toHaveBeenCalledWith(expect.stringContaining('ev.submission_id IS NOT NULL'), expect.anything());
+    });
   });
 
   describe('checkInEligibility (GPS Check-in pre-flight guardrail)', () => {

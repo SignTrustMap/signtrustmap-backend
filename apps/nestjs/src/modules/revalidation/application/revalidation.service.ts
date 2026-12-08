@@ -34,6 +34,31 @@ const DEFAULT_MIN_VOTES_REQUIRED = 1;
 const DEFAULT_MAX_PROXIMITY_METERS = 50;
 const DEFAULT_DAILY_SUBMISSION_LIMIT = 3;
 
+const AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE = `NOT (
+  rt.status = 'EVALUATING'
+  AND EXISTS (
+    SELECT 1 FROM revalidation_evidences ev
+    LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
+    WHERE ev.task_id = rt.id
+      AND ev.submission_id IS NOT NULL
+      AND (ss.status IS NULL OR ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM unverified_sign_candidates usc WHERE usc.submission_id = ev.submission_id
+        )
+        OR EXISTS (
+          SELECT 1 FROM unverified_sign_candidates usc
+          WHERE usc.submission_id = ev.submission_id AND usc.status != 'REJECTED'
+        )
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM revalidation_evidences manual_ev
+    WHERE manual_ev.task_id = rt.id
+      AND manual_ev.submission_id IS NULL
+  )
+)`;
+
 interface RevalDecisionRow {
   decision: string;
   reviewer_id: string;
@@ -123,6 +148,7 @@ export class RevalidationService {
         params.push(normStatus);
       } else if (!status) {
         conditions.push(`rt.status IN ('OPEN', 'EVALUATING')`);
+        conditions.push(AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE);
       }
 
       const whereClause = 'WHERE ' + conditions.join(' AND ');
@@ -205,6 +231,7 @@ export class RevalidationService {
       params.push(normStatus);
     } else if (!status) {
       conditions.push(`rt.status IN ('OPEN', 'EVALUATING')`);
+      conditions.push(AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE);
     }
     const whereClause = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
@@ -265,6 +292,7 @@ export class RevalidationService {
       params.push(q.status);
     } else if (!q.status) {
       conditions.push(`rt.status IN ('OPEN', 'EVALUATING')`);
+      conditions.push(AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE);
     }
     if (q.priority) {
       conditions.push(`rt.priority = $${idx++}::task_priority`);
