@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, In, ILike } from 'typeorm';
+import { Repository, DataSource, In, ILike, Not } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { NewSignTypeReport, MissingSignTypeReport, MissingTypeStatus } from '../infrastructure/persistence/missing-sign-type-report.entity';
 import { ModerationAction } from '../infrastructure/persistence/moderation-action.entity';
@@ -2120,7 +2120,9 @@ export class ModerationService {
     sortOrder?: string,
   ) {
     const p = Math.max(1, page), ps = Math.min(Math.max(1, pageSize), 100);
-    const where: any = {};
+    const where: any = {
+      caseType: Not(ModerationType.MANUAL_SURVEY_ANNOTATION),
+    };
     if (status) {
       const normStatus = status.trim().toUpperCase();
       if (normStatus === 'OPEN') {
@@ -2142,6 +2144,10 @@ export class ModerationService {
         if (typeof qb.leftJoin === 'function') {
           qb.leftJoin(User, 'staff', 'staff.id = mc.assigned_staff_id');
         }
+
+        qb.andWhere('mc.case_type != :excludedCaseType', {
+          excludedCaseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
+        });
 
         if (where.status) {
           qb.andWhere('mc.status = :status', { status: where.status });
@@ -4366,6 +4372,266 @@ export class ModerationService {
     } catch (e) { this.logger.warn('reporter notification failed: ' + (e as any)?.message); }
   }
 
+  async listManualAnnotationCases(
+    status?: string,
+    page = 1,
+    pageSize = 20,
+    search?: string,
+    sortBy?: string,
+    sortOrder?: string,
+  ) {
+    const p = Math.max(1, page);
+    const ps = Math.min(Math.max(1, pageSize), 100);
+    const where: any = {
+      caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
+    };
+    if (status) {
+      const normStatus = status.trim().toUpperCase();
+      if (normStatus === 'OPEN') {
+        where.status = ModerationStatus.PENDING;
+      } else if (Object.values(ModerationStatus).includes(normStatus as any)) {
+        where.status = normStatus as ModerationStatus;
+      }
+    }
+
+    const sort = this.parseCaseSort(sortBy, sortOrder);
+    const normalizedSearch = search?.trim().replace(/^#+/, '').trim() || '';
+    let items: ModerationCase[] = [];
+    let total = 0;
+
+    if (normalizedSearch && typeof this.cases?.createQueryBuilder === 'function') {
+      const pattern = `%${normalizedSearch.replace(/[%_\\]/g, '\\$&')}%`;
+      const executeQuery = async (useUnaccent: boolean) => {
+        const qb = this.cases.createQueryBuilder('mc');
+        if (typeof qb.leftJoin === 'function') {
+          qb.leftJoin(User, 'staff', 'staff.id = mc.assigned_staff_id');
+        }
+        qb.andWhere('mc.case_type = :caseType', {
+          caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
+        });
+        if (where.status) {
+          qb.andWhere('mc.status = :status', { status: where.status });
+        }
+
+        const unaccentFn = (expr: string) => (useUnaccent ? `unaccent(${expr})` : expr);
+        qb.andWhere(
+          `(
+            ${unaccentFn("COALESCE(staff.full_name, '')")} ILIKE ${unaccentFn(':pattern')}
+            OR ${unaccentFn("COALESCE(staff.email, '')")} ILIKE ${unaccentFn(':pattern')}
+            OR ${unaccentFn("COALESCE(mc.resolution_note, '')")} ILIKE ${unaccentFn(':pattern')}
+            OR CAST(mc.id AS text) ILIKE :pattern ESCAPE '\\'
+            OR CAST(mc.target_entity_id AS text) ILIKE :pattern ESCAPE '\\'
+            OR EXISTS (
+              SELECT 1 FROM unverified_sign_candidates c
+              LEFT JOIN traffic_sign_types tst ON tst.id = COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id)
+              LEFT JOIN users surveyor ON surveyor.id = c.manual_annotation_by
+              WHERE c.id = mc.target_entity_id
+                AND (
+                  ${unaccentFn("COALESCE(tst.name_vi, '')")} ILIKE ${unaccentFn(':pattern')}
+                  OR ${unaccentFn("COALESCE(tst.name_en, '')")} ILIKE ${unaccentFn(':pattern')}
+                  OR tst.sign_code ILIKE :pattern
+                  OR ${unaccentFn("COALESCE(c.manual_annotation_notes, '')")} ILIKE ${unaccentFn(':pattern')}
+                  OR ${unaccentFn("COALESCE(surveyor.full_name, '')")} ILIKE ${unaccentFn(':pattern')}
+                  OR ${unaccentFn("COALESCE(surveyor.email, '')")} ILIKE ${unaccentFn(':pattern')}
+                  OR CAST(surveyor.id AS text) ILIKE :pattern ESCAPE '\\'
+                )
+            )
+          )`,
+          { pattern },
+        );
+
+        const qbField = sort.field === 'status' ? 'mc.status' : 'mc.createdAt';
+        qb.orderBy(qbField, sort.direction);
+        if (typeof qb.addOrderBy === 'function') {
+          qb.addOrderBy('mc.id', 'ASC');
+        }
+        qb.skip((p - 1) * ps).take(ps);
+        return qb.getManyAndCount();
+      };
+
+      try {
+        [items, total] = await executeQuery(true);
+      } catch (err: any) {
+        if (err?.message?.includes('unaccent') || err?.code === '42883') {
+          [items, total] = await executeQuery(false);
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      const order: Record<string, 'ASC' | 'DESC'> = { [sort.field]: sort.direction };
+      [items, total] = await this.cases.findAndCount({ where, order, skip: (p - 1) * ps, take: ps });
+    }
+
+    let enrichedItems: any[] = items;
+    if (items.length > 0 && typeof this.dataSource?.query === 'function') {
+      const candidateIds = Array.from(new Set(items.map((mc) => mc.targetEntityId).filter(Boolean)));
+      if (candidateIds.length > 0) {
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: batch enrich manual annotation cases with candidate & image details
+          const candRows: any[] = await this.dataSource.query(
+            `SELECT c.id, c.submission_id, c.status AS candidate_status,
+                    c.best_frame_url, c.sign_crop_url, c.manual_bounding_box,
+                    c.manual_annotation_notes, c.manual_annotation_by,
+                    c.predicted_sign_type_id, tst.sign_code, tst.name_vi, tst.name_en,
+                    u.full_name AS surveyor_name, u.email AS surveyor_email, u.avatar_url AS surveyor_avatar
+             FROM unverified_sign_candidates c
+             LEFT JOIN traffic_sign_types tst ON tst.id = COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id)
+             LEFT JOIN users u ON u.id = c.manual_annotation_by
+             WHERE c.id = ANY($1::uuid[])`,
+            [candidateIds],
+          );
+          const byId = new Map<string, any>();
+          for (const row of candRows) {
+            byId.set(row.id, row);
+          }
+          enrichedItems = items.map((mc) => {
+            const c = byId.get(mc.targetEntityId);
+            if (!c) return mc;
+            const title = c.name_vi ? `${c.sign_code ? c.sign_code + ' - ' : ''}${c.name_vi}` : null;
+            return {
+              ...mc,
+              targetTitle: title,
+              candidateId: c.id,
+              submissionId: c.submission_id ?? null,
+              candidateStatus: c.candidate_status ?? null,
+              bestFrameUrl: c.best_frame_url ?? null,
+              signCropUrl: c.sign_crop_url ?? null,
+              manualBoundingBox: c.manual_bounding_box ?? null,
+              manualAnnotationNotes: c.manual_annotation_notes ?? null,
+              predictedSignType: c.predicted_sign_type_id != null
+                ? {
+                    id: Number(c.predicted_sign_type_id),
+                    signCode: c.sign_code ?? null,
+                    nameVi: c.name_vi ?? null,
+                    nameEn: c.name_en ?? null,
+                  }
+                : null,
+              surveyor: c.manual_annotation_by
+                ? {
+                    id: c.manual_annotation_by,
+                    fullName: c.surveyor_name ?? null,
+                    email: c.surveyor_email ?? null,
+                    avatarUrl: c.surveyor_avatar ?? null,
+                  }
+                : null,
+            };
+          });
+        } catch {}
+      }
+
+      const staffIds = Array.from(new Set(enrichedItems.map((mc) => mc.assignedStaffId).filter(Boolean)));
+      if (staffIds.length > 0) {
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: batch enrich assigned staff details
+          const staffRows: any[] = await this.dataSource.query(
+            `SELECT id, full_name, email FROM users WHERE id = ANY($1::uuid[])`,
+            [staffIds],
+          );
+          const staffById = new Map<string, any>();
+          for (const s of staffRows) {
+            staffById.set(s.id, s);
+          }
+          enrichedItems = enrichedItems.map((mc) => {
+            const s = mc.assignedStaffId ? staffById.get(mc.assignedStaffId) : null;
+            if (!s) return mc;
+            return {
+              ...mc,
+              assignedStaff: { id: s.id, fullName: s.full_name, email: s.email },
+            };
+          });
+        } catch {}
+      }
+    }
+
+    return { items: enrichedItems, total, page: p, pageSize: ps };
+  }
+
+  async getManualAnnotationCase(id: string) {
+    const mc = await this.cases.findOne({ where: { id } });
+    if (!mc || mc.caseType !== ModerationType.MANUAL_SURVEY_ANNOTATION) {
+      throw new NotFoundException('Manual annotation case ' + id + ' not found');
+    }
+    const acts = await this.actions.find({ where: { caseId: id }, order: { performedAt: 'ASC' } });
+
+    let assignedStaff: any = null;
+    if (mc.assignedStaffId && typeof this.dataSource?.query === 'function') {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: load assigned staff for manual annotation case
+        const staffRows: any[] = await this.dataSource.query(
+          `SELECT id, full_name, email, avatar_url FROM users WHERE id = $1`,
+          [mc.assignedStaffId],
+        );
+        if (staffRows[0]) {
+          assignedStaff = {
+            id: staffRows[0].id,
+            fullName: staffRows[0].full_name,
+            email: staffRows[0].email,
+            avatarUrl: staffRows[0].avatar_url,
+          };
+        }
+      } catch {}
+    }
+
+    let candidateDetail: any = null;
+    let surveyor: any = null;
+    if (mc.targetEntityId && typeof this.dataSource?.query === 'function') {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: load candidate image & bounding box details for manual annotation case
+        const candRows: any[] = await this.dataSource.query(
+          `SELECT c.id, c.submission_id, c.status, c.best_frame_url, c.sign_crop_url,
+                  c.is_manual_annotation, c.manual_annotation_by, c.manual_bounding_box,
+                  c.manual_annotation_notes, c.predicted_sign_type_id,
+                  tst.sign_code, tst.name_vi, tst.name_en,
+                  u.full_name AS surveyor_name, u.email AS surveyor_email, u.avatar_url AS surveyor_avatar
+           FROM unverified_sign_candidates c
+           LEFT JOIN traffic_sign_types tst ON tst.id = COALESCE(c.selected_sign_type_id, c.predicted_sign_type_id)
+           LEFT JOIN users u ON u.id = c.manual_annotation_by
+           WHERE c.id = $1`,
+          [mc.targetEntityId],
+        );
+        if (candRows[0]) {
+          const c = candRows[0];
+          candidateDetail = {
+            id: c.id,
+            submissionId: c.submission_id ?? null,
+            status: c.status,
+            bestFrameUrl: c.best_frame_url ?? null,
+            signCropUrl: c.sign_crop_url ?? null,
+            isManualAnnotation: Boolean(c.is_manual_annotation),
+            manualAnnotationBy: c.manual_annotation_by ?? null,
+            manualBoundingBox: c.manual_bounding_box ?? null,
+            manualAnnotationNotes: c.manual_annotation_notes ?? null,
+            predictedSignType: c.predicted_sign_type_id != null
+              ? {
+                  id: Number(c.predicted_sign_type_id),
+                  signCode: c.sign_code ?? null,
+                  nameVi: c.name_vi ?? null,
+                  nameEn: c.name_en ?? null,
+                }
+              : null,
+          };
+          if (c.manual_annotation_by) {
+            surveyor = {
+              id: c.manual_annotation_by,
+              fullName: c.surveyor_name ?? null,
+              email: c.surveyor_email ?? null,
+              avatarUrl: c.surveyor_avatar ?? null,
+            };
+          }
+        }
+      } catch {}
+    }
+
+    return {
+      ...mc,
+      actions: acts,
+      assignedStaff,
+      candidate: candidateDetail,
+      surveyor,
+    };
+  }
+
   async resolveManualAnnotationCase(
     staffId: string,
     caseId: string,
@@ -4424,67 +4690,11 @@ export class ModerationService {
     const isApproved = actionType === 'APPROVE' || actionType === 'APPROVED' || actionType === 'RESOLVE';
 
     if (isApproved) {
-      // ── SETTLEMENT: APPROVAL (TRUE POSITIVE GROUND TRUTH) ──
-      const rewardCredits = this.paramService
-        ? await this.paramService.getNumber('survey.manual_annotation_reward_credits', 35)
-        : 35;
-      const repBoost = this.paramService
-        ? await this.paramService.getNumber('survey.manual_annotation_reward_reputation_boost', 0.05)
-        : 0.05;
+      // ── APPROVAL: PROMOTE TO BOUNTY BOARD FOR COMMUNITY CONSENSUS ──
+      // Surveyor credits, reliability/stats boost, and verified-map publishing
+      // are deferred until the candidate is verified by community consensus.
 
-      // 1. Credit wallet bonus (higher than standard contribution)
-      if (this.walletService && rewardCredits > 0) {
-        try {
-          await this.walletService.creditUser(
-            surveyorId,
-            rewardCredits,
-            TransactionType.SURVEY_REWARD,
-            'unverified_sign_candidates',
-            candidate.id,
-            `Reward for verified manual sign annotation (sign type #${candidate.predictedSignTypeId})`,
-            { idempotencyKey: `manual_ann_reward:${candidate.id}` },
-          );
-        } catch (e: any) {
-          this.logger.warn(`Failed to credit user ${surveyorId}: ${e?.message}`);
-        }
-      }
-
-      // 2. Boost surveyor reliability score
-      const prevScore = surveyorProfile ? Number(surveyorProfile.reliabilityScore ?? 1.0) : 1.0;
-      const newScore = Math.min(1.0, Math.round((prevScore + repBoost) * 100) / 100);
-
-      if (this.surveyorProfileRepo && surveyorProfile) {
-        surveyorProfile.reliabilityScore = newScore;
-        surveyorProfile.approvedManualAnnotations = (Number(surveyorProfile.approvedManualAnnotations) || 0) + 1;
-        surveyorProfile.totalManualAnnotations = (Number(surveyorProfile.totalManualAnnotations) || 0) + 1;
-        surveyorProfile.consecutiveAnnotationErrors = 0;
-        await this.surveyorProfileRepo.save(surveyorProfile);
-      } else if (typeof this.dataSource?.query === 'function') {
-        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-        await this.dataSource.query(
-          `UPDATE surveyor_profiles
-           SET reliability_score = $1,
-               approved_manual_annotations = approved_manual_annotations + 1,
-               total_manual_annotations = total_manual_annotations + 1,
-               consecutive_annotation_errors = 0,
-               updated_at = NOW()
-           WHERE user_id = $2`,
-          [newScore, surveyorId],
-        );
-      }
-
-      // 3. Record reputation audit history
-      await this.recordReputationHistory(
-        surveyorId,
-        prevScore,
-        newScore,
-        repBoost,
-        'MANUAL_ANNOTATION_APPROVED',
-        'unverified_sign_candidates',
-        candidate.id,
-      );
-
-      // 4. Register to Active Learning dataset for retraining
+      // 1. Register to Active Learning dataset for retraining
       try {
         if (typeof this.dataSource?.query === 'function') {
           // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
@@ -4499,61 +4709,71 @@ export class ModerationService {
         this.logger.warn(`Failed to log active learning selection for ${candidate.id}: ${alErr?.message}`);
       }
 
-      // 5. Publish verified sign to map
-      try {
-        if (typeof this.dataSource?.query === 'function') {
-          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-          await this.dataSource.query(
-            `INSERT INTO verified_traffic_signs (
-               id, sign_type_id, origin_candidate_id, location,
-               traffic_direction, cardinal_direction,
-               sign_crop_url, status, freshness_score, last_verified_at,
-               lifetime_multiplier, effective_lifetime_days, degraded_consensus_ratio
-             ) SELECT
-               gen_random_uuid(), c.predicted_sign_type_id, c.id,
-               COALESCE(cge.sign_location, ST_SetSRID(ST_MakePoint(105.85, 21.02), 4326)),
-               COALESCE(
-                 cge.traffic_direction,
-                 CASE s.cardinal_direction
-                   WHEN 'N' THEN 0 WHEN 'NE' THEN 45 WHEN 'E' THEN 90 WHEN 'SE' THEN 135
-                   WHEN 'S' THEN 180 WHEN 'SW' THEN 225 WHEN 'W' THEN 270 WHEN 'NW' THEN 315
-                 END
-               ),
-               COALESCE(cge.cardinal_direction, s.cardinal_direction),
-               c.sign_crop_url, 'ACTIVE', 1, now(),
-               1.0, 30, 1.0
-             FROM unverified_sign_candidates c
-             LEFT JOIN candidate_geo_estimations cge ON c.id = cge.candidate_id
-             LEFT JOIN survey_submissions s ON s.id = c.submission_id
-             WHERE c.id = $1
-             ON CONFLICT (origin_candidate_id) DO NOTHING`,
-            [candidate.id],
+      // 2. Backfill candidate_geo_estimations from submission note GPS if missing
+      // so the bounty board spatial query can surface the quest to nearby reviewers
+      if (candidate.submissionId && typeof this.dataSource?.query === 'function') {
+        try {
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: fallback GPS extraction for manual annotation quest
+          const subRows: any[] = await this.dataSource.query(
+            `SELECT note, cardinal_direction FROM survey_submissions WHERE id = $1`,
+            [candidate.submissionId],
           );
+          const note = subRows?.[0]?.note;
+          if (note) {
+            const m = String(note).match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/);
+            if (m) {
+              const parsedLat = parseFloat(m[1]);
+              const parsedLon = parseFloat(m[2]);
+              if (Number.isFinite(parsedLat) && Number.isFinite(parsedLon)) {
+                // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS geometry upsert for manual annotation quest
+                await this.dataSource.query(
+                  `INSERT INTO candidate_geo_estimations (
+                     candidate_id, vehicle_location, sign_location, estimated_distance, bearing_angle, cardinal_direction, projection_method
+                   ) VALUES (
+                     $1,
+                     ST_SetSRID(ST_MakePoint($2, $3), 4326),
+                     ST_SetSRID(ST_MakePoint($2, $3), 4326),
+                     0,
+                     0,
+                     $4,
+                     'manual_annotation_submission_gps'
+                   )
+                   ON CONFLICT (candidate_id) DO NOTHING`,
+                  [candidate.id, parsedLon, parsedLat, subRows[0]?.cardinal_direction ?? null],
+                );
+              }
+            }
+          }
+        } catch (geoErr: any) {
+          this.logger.warn(`Failed to backfill geo estimation for manual candidate ${candidate.id}: ${geoErr?.message}`);
         }
-      } catch (pubErr: any) {
-        this.logger.warn(`Failed to publish verified sign from candidate ${candidate.id}: ${pubErr?.message}`);
       }
 
-      // 6. Update candidate status to VERIFIED
-      candidate.status = CandidateStatus.VERIFIED;
+      // 3. Publish candidate as a quest on the bounty board
+      candidate.status = CandidateStatus.PENDING_REVIEW;
+      candidate.isPromoted = true;
+      candidate.promotedAt = new Date();
+      candidate.votesCount = 0;
+      candidate.firstVotedAt = null;
+      candidate.reviewRound = candidate.reviewRound || 1;
       await this.candRepo.save(candidate);
 
-      // 7. Update survey submission
+      // 4. Update survey submission status (awaiting community consensus)
       if (candidate.submissionId && typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         await this.dataSource.query(
-          `UPDATE survey_submissions SET manual_annotation_status = 'APPROVED', updated_at = NOW() WHERE id = $1`,
+          `UPDATE survey_submissions SET manual_annotation_status = 'PENDING_CONSENSUS', updated_at = NOW() WHERE id = $1`,
           [candidate.submissionId],
         );
       }
 
-      // 8. Notify Surveyor
+      // 5. Notify Surveyor that their annotation is now a bounty board quest
       try {
         await this.notificationsService.create(
           surveyorId,
           'MANUAL_ANNOTATION_APPROVED',
-          'Gán nhãn biển báo đã được phê duyệt',
-          `Quản trị viên đã xác nhận biển báo bạn vẽ. Bạn nhận được +${rewardCredits} credits và tăng điểm uy tín!`,
+          'Gán nhãn biển báo đã được đưa lên bảng nhiệm vụ',
+          'Quản trị viên đã duyệt biển báo bạn vẽ và đưa lên bảng nhiệm vụ để cộng đồng xác minh. Khi đạt đồng thuận, bạn sẽ nhận thưởng credits và tăng điểm uy tín!',
           'candidate',
           candidate.id,
         );

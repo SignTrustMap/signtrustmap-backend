@@ -814,16 +814,91 @@ describe('ModerationService (Scenario #4: missing sign type)', () => {
     expect(actions.save).toHaveBeenCalledWith(expect.objectContaining({ caseId: 'CASE-OPEN', actionType: 'APPROVED', performedBy: 'ADMIN1' }));
   });
 
-  it('normalizes status OPEN to PENDING in listCases', async () => {
+  it('normalizes status OPEN to PENDING in listCases and excludes manual annotation cases', async () => {
     const { service, cases } = buildService();
     cases.findAndCount.mockResolvedValue([[], 0]);
 
     await service.listCases('OPEN', 1, 10);
     expect(cases.findAndCount).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { status: 'PENDING' },
+        where: expect.objectContaining({
+          status: 'PENDING',
+          caseType: expect.objectContaining({
+            _type: 'not',
+            _value: ModerationType.MANUAL_SURVEY_ANNOTATION,
+          }),
+        }),
       }),
     );
+  });
+
+  it('listManualAnnotationCases lists only MANUAL_SURVEY_ANNOTATION cases enriched with candidate image & bbox details', async () => {
+    const { service, cases, dataSource } = buildService();
+    cases.findAndCount.mockResolvedValue([
+      [
+        {
+          id: 'case-ma-1',
+          caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
+          targetEntityType: 'unverified_sign_candidates',
+          targetEntityId: 'cand-ma-1',
+          status: 'PENDING',
+          assignedStaffId: null,
+        },
+      ],
+      1,
+    ]);
+    dataSource.query.mockResolvedValueOnce([
+      {
+        id: 'cand-ma-1',
+        submission_id: 'sub-ma-1',
+        candidate_status: 'ESCALATED_MODERATION',
+        best_frame_url: 'https://s3.signmap.site/frame.jpg',
+        sign_crop_url: 'https://s3.signmap.site/frame.jpg#box=0.1,0.2,0.5,0.6',
+        manual_bounding_box: { xmin: 0.1, ymin: 0.2, xmax: 0.5, ymax: 0.6 },
+        manual_annotation_notes: 'Hidden behind tree',
+        manual_annotation_by: 'surveyor-1',
+        predicted_sign_type_id: 102,
+        sign_code: 'P.102',
+        name_vi: 'Cấm đi ngược chiều',
+        name_en: 'No Entry',
+        surveyor_name: 'Surveyor One',
+        surveyor_email: 's1@signmap.site',
+        surveyor_avatar: null,
+      },
+    ]);
+
+    const res = await service.listManualAnnotationCases('OPEN', 1, 10);
+    expect(cases.findAndCount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
+          status: 'PENDING',
+        },
+      }),
+    );
+    expect(res.total).toBe(1);
+    expect(res.items[0]).toEqual(
+      expect.objectContaining({
+        id: 'case-ma-1',
+        candidateId: 'cand-ma-1',
+        bestFrameUrl: 'https://s3.signmap.site/frame.jpg',
+        manualBoundingBox: { xmin: 0.1, ymin: 0.2, xmax: 0.5, ymax: 0.6 },
+        predictedSignType: { id: 102, signCode: 'P.102', nameVi: 'Cấm đi ngược chiều', nameEn: 'No Entry' },
+        surveyor: { id: 'surveyor-1', fullName: 'Surveyor One', email: 's1@signmap.site', avatarUrl: null },
+      }),
+    );
+  });
+
+  it('getManualAnnotationCase rejects non-manual-annotation cases with NotFoundException', async () => {
+    const { service, cases } = buildService();
+    cases.findOne.mockResolvedValue({
+      id: 'case-esc-1',
+      caseType: ModerationType.REVIEW_CONFLICT,
+      targetEntityId: 'cand-1',
+      status: 'PENDING',
+    });
+
+    await expect(service.getManualAnnotationCase('case-esc-1')).rejects.toThrow('Manual annotation case case-esc-1 not found');
   });
 
   it('approve-and-create-type provisions the sign type, bumps catalog version, releases the held candidate and triggers AI label sync', async () => {

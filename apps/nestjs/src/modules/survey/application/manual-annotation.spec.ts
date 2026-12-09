@@ -1,6 +1,8 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SurveyService } from './survey.service';
 import { ModerationService } from '../../moderation/application/moderation.service';
+import { ConsensusService } from '../../consensus/application/consensus.service';
+import { ConsensusOutcome } from '../../consensus/infrastructure/persistence/consensus-log.entity';
 import { SubmissionStatus } from '../infrastructure/persistence/survey-submission.entity';
 import { CandidateStatus } from '../infrastructure/persistence/unverified-sign-candidate.entity';
 import { ModerationStatus, ModerationType } from '../../moderation/infrastructure/persistence/moderation-case.entity';
@@ -291,7 +293,7 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       );
     });
 
-    it('approves manual annotation: credits bonus +35, boosts reliability +0.05, verifies candidate, and notifies surveyor', async () => {
+    it('approves manual annotation: promotes candidate to bounty board quest without immediately crediting surveyor or publishing verified sign', async () => {
       const modCase = {
         id: 'case-100',
         caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
@@ -301,10 +303,11 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       };
       casesRepo.findOne.mockResolvedValue(modCase);
 
-      const candidate = {
+      const candidate: any = {
         id: 'cand-100',
         submissionId: 'sub-100',
         predictedSignTypeId: 102,
+        isManualAnnotation: true,
         manualAnnotationBy: 'user-surveyor',
         status: CandidateStatus.ESCALATED_MODERATION,
       };
@@ -320,39 +323,31 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       surveyorProfileRepo.findOne.mockResolvedValue(profile);
 
       const resolved = await service.resolveManualAnnotationCase('staff-1', 'case-100', {
-        resolutionNote: 'Valid sign verified',
+        resolutionNote: 'Valid sign — sending to bounty board',
         actionType: 'APPROVE',
       });
 
       expect(resolved.status).toBe(ModerationStatus.RESOLVED);
-      expect(walletService.creditUser).toHaveBeenCalledWith(
-        'user-surveyor',
-        35,
-        TransactionType.SURVEY_REWARD,
-        'unverified_sign_candidates',
-        'cand-100',
-        expect.stringContaining('Reward for verified manual sign annotation'),
-        expect.any(Object),
-      );
 
-      // Reliability: 0.90 + 0.05 = 0.95
-      expect(profile.reliabilityScore).toBe(0.95);
-      expect(profile.approvedManualAnnotations).toBe(3);
-      expect(profile.consecutiveAnnotationErrors).toBe(0);
-      expect(surveyorProfileRepo.save).toHaveBeenCalledWith(profile);
+      // Surveyor rewards, reliability boost, and verified sign publishing are deferred until consensus
+      expect(walletService.creditUser).not.toHaveBeenCalled();
+      expect(surveyorProfileRepo.save).not.toHaveBeenCalled();
+      expect(surveyorReputationRepo.save).not.toHaveBeenCalled();
+      expect(profile.reliabilityScore).toBe(0.90);
+      expect(profile.approvedManualAnnotations).toBe(2);
 
-      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          surveyorId: 'user-surveyor',
-          previousScore: 0.9,
-          newScore: 0.95,
-          delta: 0.05,
-          changeReason: 'MANUAL_ANNOTATION_APPROVED',
-        }),
-      );
-
-      expect(candidate.status).toBe(CandidateStatus.VERIFIED);
+      // Candidate becomes a promoted bounty board quest
+      expect(candidate.status).toBe(CandidateStatus.PENDING_REVIEW);
+      expect(candidate.isPromoted).toBe(true);
+      expect(candidate.votesCount).toBe(0);
       expect(candRepo.save).toHaveBeenCalledWith(candidate);
+
+      // Active learning logged & submission marked PENDING_CONSENSUS, NOT published to verified_traffic_signs
+      const sqlCalls = dataSource.query.mock.calls.map((c: any[]) => String(c[0]));
+      expect(sqlCalls.some((q: string) => q.includes('INSERT INTO active_learning_selections'))).toBe(true);
+      expect(sqlCalls.some((q: string) => q.includes("manual_annotation_status = 'PENDING_CONSENSUS'"))).toBe(true);
+      expect(sqlCalls.some((q: string) => q.includes('INSERT INTO verified_traffic_signs'))).toBe(false);
+
       expect(notificationsService.create).toHaveBeenCalledWith(
         'user-surveyor',
         'MANUAL_ANNOTATION_APPROVED',
@@ -434,6 +429,162 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
         expect.any(String),
         'candidate',
         'cand-200',
+      );
+    });
+  });
+
+  describe('ConsensusService manual annotation settlement', () => {
+    it('credits bonus +35, boosts reliability +0.05 & stats, publishes verified sign, and marks submission APPROVED when manual annotation reaches consensus', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 1,
+          isActive: true,
+        }),
+      };
+      const logRepo = {
+        create: jest.fn((d: any) => ({ id: 'log-1', ...d })),
+        save: jest.fn(async (d: any) => d),
+      };
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-300',
+          submissionId: 'sub-300',
+          predictedSignTypeId: 102,
+          signCropUrl: 'https://s3.signmap.site/submissions/frame.jpg#box=0.1,0.1,0.5,0.5',
+          status: CandidateStatus.PENDING_REVIEW,
+          reviewRound: 1,
+          isManualAnnotation: true,
+          manualAnnotationBy: 'user-surveyor',
+        }),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { id: 'rev-1', candidateId: 'cand-300', reviewerId: 'reviewer-1', vote: 1, suggestedSignTypeId: 102 },
+        ]),
+      };
+      const dataSource = {
+        query: jest.fn(async (sql: string) => {
+          if (sql.includes('FROM candidate_geo_estimations')) {
+            return [{ sign_wkt: 'POINT(106.7009 10.7769)', vehicle_wkt: null, traffic_direction: 90, cardinal_direction: 'E' }];
+          }
+          if (sql.includes('SELECT id FROM verified_traffic_signs')) {
+            return [{ id: 'vsign-300' }];
+          }
+          return [];
+        }),
+      };
+      const walletService = {
+        creditUser: jest.fn().mockResolvedValue({ walletId: 'w-1', newBalance: 135 }),
+        resolveRewardAmount: jest.fn().mockResolvedValue(5),
+      };
+      const notificationsService = {
+        create: jest.fn().mockResolvedValue(true),
+      };
+      const profile = {
+        userId: 'user-surveyor',
+        reliabilityScore: 0.90,
+        totalVerifiedSigns: 4,
+        approvedManualAnnotations: 2,
+        totalManualAnnotations: 3,
+        totalCreditsEarned: 100,
+        consecutiveAnnotationErrors: 1,
+      };
+      const surveyorProfileRepo = {
+        findOne: jest.fn().mockResolvedValue(profile),
+        create: jest.fn((d: any) => d),
+        save: jest.fn(async (p: any) => p),
+      };
+      const surveyorReputationRepo = {
+        create: jest.fn((d: any) => ({ id: 'rep-300', ...d })),
+        save: jest.fn(async (r: any) => r),
+      };
+      const paramService = {
+        getBoolean: jest.fn((_key: string, def: boolean) => Promise.resolve(def)),
+        getNumber: jest.fn((key: string, def: number) => {
+          if (key === 'survey.manual_annotation_reward_credits') return Promise.resolve(35);
+          if (key === 'survey.manual_annotation_reward_reputation_boost') return Promise.resolve(0.05);
+          return Promise.resolve(def);
+        }),
+      };
+
+      const consensusService = new ConsensusService(
+        configRepo as any,
+        logRepo as any,
+        candidateRepo as any,
+        reviewRepo as any,
+        dataSource as any,
+        walletService as any,
+        notificationsService as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorProfileRepo as any,
+        undefined,
+        undefined,
+        undefined,
+        paramService as any,
+        undefined,
+        undefined,
+        surveyorReputationRepo as any,
+      );
+
+      const log = await consensusService.evaluate('cand-300');
+
+      expect(log?.finalOutcome).toBe(ConsensusOutcome.APPROVED);
+      expect(candidateRepo.update).toHaveBeenCalledWith('cand-300', { status: CandidateStatus.VERIFIED });
+
+      // Verified sign published to map & submission marked APPROVED
+      const sqlCalls = dataSource.query.mock.calls.map((c: any[]) => String(c[0]));
+      expect(sqlCalls.some((q: string) => q.includes('INSERT INTO verified_traffic_signs'))).toBe(true);
+      expect(sqlCalls.some((q: string) => q.includes("manual_annotation_status = 'APPROVED'"))).toBe(true);
+
+      // Surveyor receives bonus credits
+      expect(walletService.creditUser).toHaveBeenCalledWith(
+        'user-surveyor',
+        35,
+        TransactionType.SURVEY_REWARD,
+        'unverified_sign_candidates',
+        'cand-300',
+        expect.stringContaining('consensus-verified manual sign annotation'),
+        expect.objectContaining({ idempotencyKey: 'manual_ann_reward:cand-300' }),
+      );
+
+      // Surveyor reliability & stats increased
+      expect(profile.reliabilityScore).toBe(0.95);
+      expect(profile.totalVerifiedSigns).toBe(5);
+      expect(profile.approvedManualAnnotations).toBe(3);
+      expect(profile.totalManualAnnotations).toBe(4);
+      expect(profile.totalCreditsEarned).toBe(135);
+      expect(profile.consecutiveAnnotationErrors).toBe(0);
+      expect(surveyorProfileRepo.save).toHaveBeenCalledWith(profile);
+
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'user-surveyor',
+          previousScore: 0.9,
+          newScore: 0.95,
+          delta: 0.05,
+          changeReason: 'MANUAL_ANNOTATION_APPROVED',
+        }),
+      );
+
+      expect(notificationsService.create).toHaveBeenCalledWith(
+        'user-surveyor',
+        'MANUAL_ANNOTATION_APPROVED',
+        expect.any(String),
+        expect.stringContaining('+35 credits'),
+        'candidate',
+        'cand-300',
       );
     });
   });
