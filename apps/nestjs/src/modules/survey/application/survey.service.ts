@@ -104,9 +104,9 @@ export class SurveyService {
 
   private validateCoordinates(latitude?: number, longitude?: number) {
     if (latitude !== undefined && longitude !== undefined) {
-      const inVietnam = latitude >= 8.18 && latitude <= 23.39 && longitude >= 102.14 && longitude <= 109.46;
+      const inVietnam = latitude >= 6.5 && latitude <= 23.39 && longitude >= 102.14 && longitude <= 117.8;
       if (!inVietnam) {
-        throw new BadRequestException('Coordinates fall outside Vietnam territory bounds (lat: 8.18-23.39, lon: 102.14-109.46)');
+        throw new BadRequestException('Coordinates fall outside Vietnam territory bounds (lat: 6.5-23.39, lon: 102.14-117.8)');
       }
     }
   }

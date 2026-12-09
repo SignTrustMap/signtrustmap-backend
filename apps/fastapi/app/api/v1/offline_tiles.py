@@ -34,7 +34,7 @@ OFFLINE_PACKS_CONFIG = {
         "file_name": "osm.pmtiles",
         "min_zoom": 0,
         "max_zoom": 15,
-        "bounds": [102.14, 8.18, 109.46, 23.39],
+        "bounds": [102.14, 6.5, 117.8, 23.39],
     },
     "vietnam-osm-gzip": {
         "id": "vietnam-osm-gzip",
@@ -46,7 +46,7 @@ OFFLINE_PACKS_CONFIG = {
         "file_name": "osm-gzip.pmtiles",
         "min_zoom": 0,
         "max_zoom": 15,
-        "bounds": [102.14, 8.18, 109.46, 23.39],
+        "bounds": [102.14, 6.5, 117.8, 23.39],
     },
 }
 
