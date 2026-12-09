@@ -1,4 +1,6 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import * as sharpNs from 'sharp';
+const sharp = ((sharpNs as any).default ?? sharpNs) as typeof sharpNs.default;
 import { SurveyService } from './survey.service';
 import { ModerationService } from '../../moderation/application/moderation.service';
 import { ConsensusService } from '../../consensus/application/consensus.service';
@@ -209,6 +211,118 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       expect(sub.hasManualAnnotation).toBe(true);
       expect(sub.manualAnnotationStatus).toBe('PENDING_STAFF');
       expect(submissionRepo.save).toHaveBeenCalledWith(sub);
+    });
+
+    it('submits multiple bounding boxes, crops each real image from source buffer, and uploads separate crops to storage', async () => {
+      const sourcePng = await sharp({
+        create: { width: 200, height: 100, channels: 3, background: { r: 220, g: 40, b: 40 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      const storageService = {
+        getObjectBuffer: jest.fn().mockResolvedValue(sourcePng),
+        putObject: jest.fn().mockResolvedValue(undefined),
+        getPublicUrl: jest.fn((bucket: string, key: string) => `https://s3.signmap.site/${bucket}/${key}`),
+      };
+
+      let candSeq = 0;
+      let caseSeq = 0;
+      candidateRepo.create = jest.fn((dto: any) => ({ id: `cand-${++candSeq}`, ...dto }));
+      moderationCaseRepo.create = jest.fn((dto: any) => ({ id: `case-${++caseSeq}`, ...dto }));
+
+      const svcWithStorage = new SurveyService(
+        {} as any,
+        {} as any,
+        submissionRepo,
+        storageService as any,
+        dataSource,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        surveyorProfileRepo,
+        mediaFileRepo,
+        candidateRepo,
+        moderationCaseRepo,
+        undefined,
+        paramService,
+      );
+
+      const sub = {
+        id: 'sub-multi',
+        surveyorId: 'user-1',
+        status: SubmissionStatus.NO_SIGN_DETECTED,
+        hasManualAnnotation: false,
+        manualAnnotationStatus: null,
+        updatedAt: new Date(),
+      };
+      submissionRepo.findOne.mockResolvedValue(sub);
+      surveyorProfileRepo.findOne.mockResolvedValue({ userId: 'user-1', reliabilityScore: 0.95 });
+      mediaFileRepo.findOne.mockResolvedValue({
+        id: 'mf-1',
+        fileUrl: 'https://s3.signmap.site/stm-sign-crops/uploads/frame.jpg',
+      });
+
+      const res = await svcWithStorage.submitManualAnnotation('user-1', 'sub-multi', {
+        mediaFileId: 'mf-1',
+        annotations: [
+          { signTypeId: 102, boundingBox: { xmin: 0.2, ymin: 0.1, xmax: 0.7, ymax: 0.6 }, notes: 'Left sign' },
+          { signTypeId: 205, boundingBox: { xmin: 0.5, ymin: 0.2, xmax: 0.9, ymax: 0.8 }, notes: 'Right sign' },
+        ],
+      });
+
+      expect(res.count).toBe(2);
+      expect(res.items).toHaveLength(2);
+      expect(res.candidateId).toBe('cand-1');
+      expect(res.caseId).toBe('case-1');
+
+      // Source image fetched once, two cropped JPEGs uploaded
+      expect(storageService.getObjectBuffer).toHaveBeenCalledTimes(1);
+      expect(storageService.getObjectBuffer).toHaveBeenCalledWith({
+        bucket: 'stm-sign-crops',
+        objectName: 'uploads/frame.jpg',
+      });
+      expect(storageService.putObject).toHaveBeenCalledTimes(2);
+
+      // Verify actual cropped pixel dimensions for box 1 (0.2..0.7 of 200 = 100w, 0.1..0.6 of 100 = 50h)
+      const firstCropBuf: Buffer = storageService.putObject.mock.calls[0][2];
+      const firstMeta = await sharp(firstCropBuf).metadata();
+      expect(firstMeta.width).toBe(100);
+      expect(firstMeta.height).toBe(50);
+
+      // Verify actual cropped pixel dimensions for box 2 (0.5..0.9 of 200 = 80w, 0.2..0.8 of 100 = 60h)
+      const secondCropBuf: Buffer = storageService.putObject.mock.calls[1][2];
+      const secondMeta = await sharp(secondCropBuf).metadata();
+      expect(secondMeta.width).toBe(80);
+      expect(secondMeta.height).toBe(60);
+
+      // Each candidate uses its real uploaded crop URL (no #box= fragment) while keeping full bestFrameUrl
+      expect(res.items[0].signCropUrl).toMatch(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/manual-crops\/sub-multi\/.+\.jpg$/);
+      expect(res.items[1].signCropUrl).toMatch(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/manual-crops\/sub-multi\/.+\.jpg$/);
+      expect(res.items[0].signCropUrl).not.toContain('#box=');
+      expect(res.items[0].signCropUrl).not.toBe(res.items[1].signCropUrl);
+
+      expect(candidateRepo.create).toHaveBeenCalledTimes(2);
+      expect(moderationCaseRepo.create).toHaveBeenCalledTimes(2);
+      expect(candidateRepo.create).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          predictedSignTypeId: 102,
+          bestFrameUrl: 'https://s3.signmap.site/stm-sign-crops/uploads/frame.jpg',
+          signCropUrl: res.items[0].signCropUrl,
+          manualAnnotationNotes: 'Left sign',
+        }),
+      );
+      expect(candidateRepo.create).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          predictedSignTypeId: 205,
+          bestFrameUrl: 'https://s3.signmap.site/stm-sign-crops/uploads/frame.jpg',
+          signCropUrl: res.items[1].signCropUrl,
+          manualAnnotationNotes: 'Right sign',
+        }),
+      );
     });
   });
 

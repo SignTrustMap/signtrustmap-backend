@@ -1,6 +1,8 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import * as sharpNs from 'sharp';
+const sharp = ((sharpNs as any).default ?? sharpNs) as typeof sharpNs.default;
 import { DataSource, EntityManager, MoreThanOrEqual, Repository } from 'typeorm';
 import {
   MediaFileType,
@@ -35,13 +37,18 @@ import { SurveyorProfile } from '../infrastructure/persistence/surveyor-profile.
 import { UnverifiedSignCandidate, CandidateStatus, SpatialConfidenceLevel } from '../infrastructure/persistence/unverified-sign-candidate.entity';
 import { ModerationCase, ModerationStatus, ModerationType } from '../../moderation/infrastructure/persistence/moderation-case.entity';
 import { SurveyorReputationHistory } from '../infrastructure/persistence/surveyor-reputation-history.entity';
-import { SubmitManualAnnotationDto, ConfirmNegativeSubmissionDto } from '../presentation/dto/manual-annotation.dto';
+import {
+  BoundingBoxDto,
+  ManualAnnotationItemDto,
+  SubmitManualAnnotationDto,
+  ConfirmNegativeSubmissionDto,
+} from '../presentation/dto/manual-annotation.dto';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { DailyTask } from '../../daily-tasks/daily-task.entity';
 import { RevalidationTask } from '../../revalidation/infrastructure/persistence/revalidation-task.entity';
 import { TransactionType } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { NotificationsService } from '../../notifications/notifications.service';
-import { MinioStorageService } from '../../../integrations/minio/minio-storage.service';
+import { MinioStorageService, STM_BUCKETS } from '../../../integrations/minio/minio-storage.service';
 import type { StoredObjectReference } from '../../../integrations/minio/minio-storage.service';
 import { WalletService } from '../../wallet/application/wallet.service';
 import { DailyTasksService } from '../../daily-tasks/daily-tasks.service';
@@ -1595,10 +1602,35 @@ export class SurveyService {
       throw new ForbiddenException(`Surveyor reliability score (${currentRel}) is below minimum threshold (${minRel}).`);
     }
 
-    // 5. Validate bounding box geometry
-    const bb = dto.boundingBox;
-    if (bb.xmax <= bb.xmin || bb.ymax <= bb.ymin) {
-      throw new BadRequestException('Invalid bounding box coordinates: xmax/ymax must exceed xmin/ymin.');
+    // 5. Normalize and validate one or multiple bounding box annotations
+    const annotationItems: ManualAnnotationItemDto[] = [];
+    if (Array.isArray(dto.annotations) && dto.annotations.length > 0) {
+      for (const item of dto.annotations) {
+        annotationItems.push({
+          signTypeId: item.signTypeId,
+          boundingBox: item.boundingBox,
+          notes: item.notes ?? dto.notes,
+        });
+      }
+    } else if (dto.boundingBox && dto.signTypeId != null) {
+      annotationItems.push({
+        signTypeId: dto.signTypeId,
+        boundingBox: dto.boundingBox,
+        notes: dto.notes,
+      });
+    } else {
+      throw new BadRequestException(
+        'At least one bounding box annotation is required (provide `annotations` array or `signTypeId` + `boundingBox`).',
+      );
+    }
+
+    for (let i = 0; i < annotationItems.length; i++) {
+      const bb = annotationItems[i].boundingBox;
+      if (!bb || bb.xmax <= bb.xmin || bb.ymax <= bb.ymin) {
+        throw new BadRequestException(
+          `Invalid bounding box coordinates at index ${i}: xmax/ymax must exceed xmin/ymin.`,
+        );
+      }
     }
 
     // 6. Get media file
@@ -1615,63 +1647,90 @@ export class SurveyService {
     }
 
     const fileUrl = (mediaFile as any).fileUrl || (mediaFile as any).file_url || '';
-    const signCropUrl = fileUrl ? `${fileUrl}#box=${bb.xmin},${bb.ymin},${bb.xmax},${bb.ymax}` : '';
     const bountyCredits = this.paramService
       ? await this.paramService.getNumber('survey.manual_annotation_reward_credits', 35)
       : 35;
 
-    // 7. Create unverified sign candidate
-    let savedCandId: string;
-    if (this.candidateRepo) {
-      const cand = this.candidateRepo.create({
-        submissionId,
-        predictedSignTypeId: dto.signTypeId,
-        confidenceScore: 1.0,
-        bestFrameUrl: fileUrl,
-        signCropUrl,
-        spatialConfidence: SpatialConfidenceLevel.HIGH,
-        activeLearningPriority: 1.0,
-        status: CandidateStatus.ESCALATED_MODERATION,
-        isManualAnnotation: true,
-        manualAnnotationBy: surveyorId,
-        manualBoundingBox: bb,
-        manualAnnotationNotes: dto.notes ?? null,
-        bountyCredits,
-      });
-      const saved = await this.candidateRepo.save(cand);
-      savedCandId = saved.id;
-    } else {
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-      const candRows = await this.dataSource.query(
-        `INSERT INTO unverified_sign_candidates (
-           submission_id, predicted_sign_type_id, confidence_score, best_frame_url, sign_crop_url,
-           spatial_confidence, active_learning_priority, status, is_manual_annotation,
-           manual_annotation_by, manual_bounding_box, manual_annotation_notes, bounty_credits
-         ) VALUES ($1, $2, 1.0, $3, $4, 'HIGH', 1.0, 'ESCALATED_MODERATION', true, $5, $6, $7, $8) RETURNING id`,
-        [submissionId, dto.signTypeId, fileUrl, signCropUrl, surveyorId, JSON.stringify(bb), dto.notes ?? null, bountyCredits],
-      );
-      savedCandId = candRows[0].id;
-    }
+    // Fetch & EXIF-orient the source image once so every bounding box produces a real cropped JPEG
+    const orientedSource = fileUrl ? await this.loadOrientedSourceImage(fileUrl) : null;
 
-    // 8. Create ModerationCase for Staff
-    let caseId: string | null = null;
-    if (this.moderationCaseRepo) {
-      const mc = this.moderationCaseRepo.create({
-        caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
-        targetEntityType: 'unverified_sign_candidates',
-        targetEntityId: savedCandId,
-        status: ModerationStatus.PENDING,
-      });
-      const savedCase = await this.moderationCaseRepo.save(mc);
-      caseId = savedCase.id;
-    } else if (typeof this.dataSource?.query === 'function') {
-      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-      const caseRows = await this.dataSource.query(
-        `INSERT INTO moderation_cases (case_type, target_entity_type, target_entity_id, status)
-         VALUES ($1, $2, $3, 'PENDING') RETURNING id`,
-        ['MANUAL_SURVEY_ANNOTATION', 'unverified_sign_candidates', savedCandId],
+    // 7 & 8. Create an unverified sign candidate + staff ModerationCase for each bounding box
+    const createdItems: Array<{
+      candidateId: string;
+      caseId: string | null;
+      signTypeId: number;
+      signCropUrl: string;
+      boundingBox: BoundingBoxDto;
+    }> = [];
+
+    for (const item of annotationItems) {
+      const bb = item.boundingBox;
+      const signCropUrl = await this.cropAndUploadManualBoundingBox(
+        submissionId,
+        orientedSource,
+        fileUrl,
+        bb,
       );
-      caseId = caseRows[0]?.id ?? null;
+
+      let savedCandId: string;
+      if (this.candidateRepo) {
+        const cand = this.candidateRepo.create({
+          submissionId,
+          predictedSignTypeId: item.signTypeId,
+          confidenceScore: 1.0,
+          bestFrameUrl: fileUrl,
+          signCropUrl,
+          spatialConfidence: SpatialConfidenceLevel.HIGH,
+          activeLearningPriority: 1.0,
+          status: CandidateStatus.ESCALATED_MODERATION,
+          isManualAnnotation: true,
+          manualAnnotationBy: surveyorId,
+          manualBoundingBox: bb,
+          manualAnnotationNotes: item.notes ?? null,
+          bountyCredits,
+        });
+        const saved = await this.candidateRepo.save(cand);
+        savedCandId = saved.id;
+      } else {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        const candRows = await this.dataSource.query(
+          `INSERT INTO unverified_sign_candidates (
+             submission_id, predicted_sign_type_id, confidence_score, best_frame_url, sign_crop_url,
+             spatial_confidence, active_learning_priority, status, is_manual_annotation,
+             manual_annotation_by, manual_bounding_box, manual_annotation_notes, bounty_credits
+           ) VALUES ($1, $2, 1.0, $3, $4, 'HIGH', 1.0, 'ESCALATED_MODERATION', true, $5, $6, $7, $8) RETURNING id`,
+          [submissionId, item.signTypeId, fileUrl, signCropUrl, surveyorId, JSON.stringify(bb), item.notes ?? null, bountyCredits],
+        );
+        savedCandId = candRows[0].id;
+      }
+
+      let caseId: string | null = null;
+      if (this.moderationCaseRepo) {
+        const mc = this.moderationCaseRepo.create({
+          caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
+          targetEntityType: 'unverified_sign_candidates',
+          targetEntityId: savedCandId,
+          status: ModerationStatus.PENDING,
+        });
+        const savedCase = await this.moderationCaseRepo.save(mc);
+        caseId = savedCase.id;
+      } else if (typeof this.dataSource?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        const caseRows = await this.dataSource.query(
+          `INSERT INTO moderation_cases (case_type, target_entity_type, target_entity_id, status)
+           VALUES ($1, $2, $3, 'PENDING') RETURNING id`,
+          ['MANUAL_SURVEY_ANNOTATION', 'unverified_sign_candidates', savedCandId],
+        );
+        caseId = caseRows[0]?.id ?? null;
+      }
+
+      createdItems.push({
+        candidateId: savedCandId,
+        caseId,
+        signTypeId: item.signTypeId,
+        signCropUrl,
+        boundingBox: bb,
+      });
     }
 
     // 9. Update submission status
@@ -1680,11 +1739,116 @@ export class SurveyService {
     await this.submissionRepo.save(submission);
 
     return {
-      candidateId: savedCandId,
-      caseId,
+      candidateId: createdItems[0].candidateId,
+      caseId: createdItems[0].caseId,
+      count: createdItems.length,
+      items: createdItems,
       status: 'SUBMITTED_FOR_STAFF_VERIFICATION',
-      message: 'Manual annotation submitted successfully and queued for staff verification.',
+      message:
+        createdItems.length > 1
+          ? `${createdItems.length} manual annotations submitted successfully and queued for staff verification.`
+          : 'Manual annotation submitted successfully and queued for staff verification.',
     };
+  }
+
+  private parseMediaFileUrlToObjectRef(fileUrl: string): StoredObjectReference | null {
+    const trimmed = fileUrl.trim();
+    if (!trimmed) return null;
+
+    let pathPart = trimmed;
+    if (/^https?:\/\//i.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed);
+        pathPart = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+      } catch {
+        return null;
+      }
+    } else {
+      pathPart = trimmed.replace(/^\/+/, '');
+    }
+
+    const slashIdx = pathPart.indexOf('/');
+    if (slashIdx <= 0 || slashIdx === pathPart.length - 1) return null;
+    return {
+      bucket: pathPart.slice(0, slashIdx),
+      objectName: pathPart.slice(slashIdx + 1),
+    };
+  }
+
+  private async loadOrientedSourceImage(
+    fileUrl: string,
+  ): Promise<{ buffer: Buffer; width: number; height: number } | null> {
+    let rawBuffer: Buffer | null = null;
+
+    const ref = this.parseMediaFileUrlToObjectRef(fileUrl);
+    if (ref && typeof this.storageService?.getObjectBuffer === 'function') {
+      try {
+        rawBuffer = await this.storageService.getObjectBuffer(ref);
+      } catch (err: any) {
+        this.logger.warn(`Failed to read source image from storage (${ref.bucket}/${ref.objectName}): ${err?.message}`);
+      }
+    }
+
+    if (!rawBuffer && /^https?:\/\//i.test(fileUrl) && typeof fetch === 'function') {
+      try {
+        const res = await fetch(fileUrl, { signal: AbortSignal.timeout(10000) });
+        if (res.ok) {
+          rawBuffer = Buffer.from(await res.arrayBuffer());
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed to fetch source image over HTTP (${fileUrl}): ${err?.message}`);
+      }
+    }
+
+    if (!rawBuffer || rawBuffer.length === 0) return null;
+
+    try {
+      const { data, info } = await sharp(rawBuffer)
+        .rotate()
+        .toBuffer({ resolveWithObject: true });
+      if (!info.width || !info.height) return null;
+      return { buffer: data, width: info.width, height: info.height };
+    } catch (err: any) {
+      this.logger.warn(`Failed to decode source image for manual crop (${fileUrl}): ${err?.message}`);
+      return null;
+    }
+  }
+
+  private async cropAndUploadManualBoundingBox(
+    submissionId: string,
+    orientedSource: { buffer: Buffer; width: number; height: number } | null,
+    fallbackUrl: string,
+    bb: BoundingBoxDto,
+  ): Promise<string> {
+    if (
+      !orientedSource ||
+      typeof this.storageService?.putObject !== 'function' ||
+      typeof this.storageService?.getPublicUrl !== 'function'
+    ) {
+      return fallbackUrl;
+    }
+
+    try {
+      const { buffer, width, height } = orientedSource;
+      const left = Math.max(0, Math.min(width - 1, Math.round(bb.xmin * width)));
+      const top = Math.max(0, Math.min(height - 1, Math.round(bb.ymin * height)));
+      const right = Math.max(left + 1, Math.min(width, Math.round(bb.xmax * width)));
+      const bottom = Math.max(top + 1, Math.min(height, Math.round(bb.ymax * height)));
+      const cropWidth = right - left;
+      const cropHeight = bottom - top;
+
+      const croppedBuffer = await sharp(buffer)
+        .extract({ left, top, width: cropWidth, height: cropHeight })
+        .jpeg({ quality: 90 })
+        .toBuffer();
+
+      const objectKey = `manual-crops/${submissionId}/${randomUUID()}.jpg`;
+      await this.storageService.putObject(STM_BUCKETS.IMAGE, objectKey, croppedBuffer, 'image/jpeg');
+      return this.storageService.getPublicUrl(STM_BUCKETS.IMAGE, objectKey);
+    } catch (err: any) {
+      this.logger.warn(`Failed to crop/upload manual bounding box for submission ${submissionId}: ${err?.message}`);
+      return fallbackUrl;
+    }
   }
 
   async confirmNegativeSubmission(
