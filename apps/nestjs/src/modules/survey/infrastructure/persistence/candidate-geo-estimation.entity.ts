@@ -1,4 +1,5 @@
 import { Entity, PrimaryColumn, Column, Index } from 'typeorm';
+import type { CardinalDirection } from '../../../sign-map/domain/cardinal-direction';
 
 @Entity('candidate_geo_estimations')
 export class CandidateGeoEstimation {
@@ -20,6 +21,9 @@ export class CandidateGeoEstimation {
 
   @Column({ name: 'traffic_direction', type: 'float', nullable: true })
   trafficDirection?: number | null;
+
+  @Column({ name: 'cardinal_direction', type: 'varchar', length: 4, nullable: true })
+  cardinalDirection?: CardinalDirection | null;
 
   @Column({ name: 'projection_method', type: 'varchar', length: 50, default: 'spherical_trig' })
   projectionMethod: string;

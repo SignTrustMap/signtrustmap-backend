@@ -12,8 +12,9 @@ import {
   ParseIntPipe,
   Req,
   Res,
+  HttpCode,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags, ApiQuery } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags, ApiQuery, ApiNoContentResponse, ApiNotFoundResponse } from '@nestjs/swagger';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AdminService } from './admin.service';
@@ -31,9 +32,13 @@ import {
   CreateFreshnessRuleDto,
   UpdateFreshnessRuleDto,
   UpdateRewardRuleDto,
+  UpdateSignFreshnessDto,
   UpdateSystemFeatureFlagDto,
   DemoModeToggleDto,
   AdminTaskHistoryQueryDto,
+  USER_LIST_SORT_FIELDS,
+  NEEDS_REVALIDATION_SORT_FIELDS,
+  ADMIN_BOUNTY_BOARD_SORT_FIELDS,
 } from './dto/admin.dto';
 import { WalletService } from '../wallet/application/wallet.service';
 import { SystemSwitchService } from './system-switch.service';
@@ -51,7 +56,7 @@ export class AdminController {
 
   @ApiOperation({
     summary: 'List platform users',
-    description: 'Admin operation to search and paginate all users with role, status filtering, and attached activity statistics',
+    description: 'Admin operation to search, filter, sort, and paginate users with optional activity statistics',
   })
   @ApiQuery({ name: 'role', required: false, type: String })
   @ApiQuery({ name: 'status', required: false, type: String })
@@ -62,6 +67,8 @@ export class AdminController {
   @ApiQuery({ name: 'maxReliability', required: false, type: Number, description: 'Filter users with reliability score strictly below this threshold (%)' })
   @ApiQuery({ name: 'minReliability', required: false, type: Number, description: 'Filter users with reliability score >= this threshold (%)' })
   @ApiQuery({ name: 'lowReliabilityOnly', required: false, type: Boolean, description: 'Filter only users below the active consensus minReliabilityThreshold' })
+  @ApiQuery({ name: 'sortBy', required: false, enum: [...USER_LIST_SORT_FIELDS], description: 'Sort field (default: createdAt)' })
+  @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'], description: 'Sort direction, case-insensitive (default: desc)' })
   @Get('users')
   listUsers(
     @Query('role') role?: string,
@@ -73,6 +80,8 @@ export class AdminController {
     @Query('maxReliability') maxReliability?: string,
     @Query('minReliability') minReliability?: string,
     @Query('lowReliabilityOnly') lowReliabilityOnly?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortOrder') sortOrder?: string,
   ) {
     const p = page ? parseInt(page, 10) : 1;
     const ps = pageSize ? parseInt(pageSize, 10) : 20;
@@ -90,6 +99,8 @@ export class AdminController {
       ...(maxRel !== undefined && !Number.isNaN(maxRel) ? { maxReliability: maxRel } : {}),
       ...(minRel !== undefined && !Number.isNaN(minRel) ? { minReliability: minRel } : {}),
       ...(lowOnly ? { lowReliabilityOnly: true } : {}),
+      ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(sortOrder !== undefined ? { sortOrder } : {}),
     });
   }
 
@@ -185,7 +196,139 @@ export class AdminController {
     return this.svc.listAuditLogs({ action, resourceName, userId, page: Number.isNaN(p) ? 1 : p, pageSize: Number.isNaN(ps) ? 20 : ps });
   }
 
-  @ApiOperation({ summary: 'Export verified sign dataset', description: 'Admin operation to export all verified signs in JSON, GeoJSON, CSV, or OSM XML formats' })
+  @ApiOperation({
+    summary: 'List signs that ran out of freshness and need revalidation',
+    description:
+      'Admin operation to retrieve all non-deleted verified signs that have expired freshness, are marked STALE/REVALIDATION_REQUIRED/INACTIVE, or have an open/evaluating revalidation task, enriched with location, sign type, route classification, latest revalidation task, evidences, and active reviewer claims.',
+  })
+  @ApiQuery({ name: 'status', required: false, type: String, description: 'Filter by verified sign status (e.g. STALE, REVALIDATION_REQUIRED, INACTIVE, ACTIVE)' })
+  @ApiQuery({ name: 'taskStatus', required: false, type: String, description: 'Filter by latest revalidation task status (OPEN, EVALUATING, COMPLETED, EXPIRED, ESCALATED_MODERATION, NONE)' })
+  @ApiQuery({ name: 'categoryId', required: false, type: Number, description: 'Filter by sign category ID' })
+  @ApiQuery({ name: 'signTypeId', required: false, type: Number, description: 'Filter by traffic sign type ID' })
+  @ApiQuery({ name: 'maxFreshness', required: false, type: Number, description: 'Filter signs with freshness_score <= this value (0..1)' })
+  @ApiQuery({ name: 'hasActiveTask', required: false, type: Boolean, description: 'Filter signs with (true) or without (false) an OPEN/EVALUATING revalidation task' })
+  @ApiQuery({ name: 'search', required: false, type: String, description: 'Search by sign code, Vietnamese/English name, road name, address, or sign UUID' })
+  @ApiQuery({ name: 'sortBy', required: false, enum: [...NEEDS_REVALIDATION_SORT_FIELDS], description: 'Sort field (default: freshnessScore)' })
+  @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'], description: 'Sort direction (default: asc for freshnessScore/lastVerifiedAt, desc otherwise)' })
+  @ApiQuery({ name: 'page', required: false, type: Number, description: 'Page number (default: 1)' })
+  @ApiQuery({ name: 'pageSize', required: false, type: Number, description: 'Items per page (default: 20, max: 100)' })
+  @Get('signs/needs-revalidation')
+  listSignsNeedingRevalidation(
+    @Query('status') status?: string,
+    @Query('taskStatus') taskStatus?: string,
+    @Query('categoryId') categoryId?: string,
+    @Query('signTypeId') signTypeId?: string,
+    @Query('maxFreshness') maxFreshness?: string,
+    @Query('hasActiveTask') hasActiveTask?: string,
+    @Query('search') search?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortOrder') sortOrder?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    const p = page ? parseInt(page, 10) : 1;
+    const ps = pageSize ? parseInt(pageSize, 10) : 20;
+    const catId = categoryId !== undefined && categoryId !== '' ? parseInt(categoryId, 10) : undefined;
+    const stId = signTypeId !== undefined && signTypeId !== '' ? parseInt(signTypeId, 10) : undefined;
+    const maxF = maxFreshness !== undefined && maxFreshness !== '' ? Number(maxFreshness) : undefined;
+    const activeTask =
+      hasActiveTask === undefined || hasActiveTask === ''
+        ? undefined
+        : hasActiveTask === 'true' || hasActiveTask === '1';
+    return this.svc.listSignsNeedingRevalidation({
+      status,
+      taskStatus,
+      ...(catId !== undefined && !Number.isNaN(catId) ? { categoryId: catId } : {}),
+      ...(stId !== undefined && !Number.isNaN(stId) ? { signTypeId: stId } : {}),
+      ...(maxF !== undefined && !Number.isNaN(maxF) ? { maxFreshness: maxF } : {}),
+      ...(activeTask !== undefined ? { hasActiveTask: activeTask } : {}),
+      search,
+      ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(sortOrder !== undefined ? { sortOrder } : {}),
+      page: Number.isNaN(p) ? 1 : p,
+      pageSize: Number.isNaN(ps) ? 20 : ps,
+    });
+  }
+
+  @ApiOperation({
+    summary: 'List all bounty board quests',
+    description:
+      'Admin operation to retrieve all active bounty board quests (candidate validations and/or revalidation tasks) with full reward breakdown, consensus progress, sign metadata, location, submitters, active reviewer claims, and recent reviews.',
+  })
+  @ApiQuery({ name: 'targetType', required: false, enum: ['CANDIDATE_VALIDATION', 'REVALIDATION_TASK'], description: 'Filter by quest target type (omit to include both)' })
+  @ApiQuery({ name: 'status', required: false, type: String, description: 'Filter by target status (PENDING_REVIEW, IN_CONSENSUS, WAITING_FOR_GPS, OPEN, EVALUATING)' })
+  @ApiQuery({ name: 'isPromoted', required: false, type: Boolean, description: 'Filter promoted quests only (true) or non-promoted (false)' })
+  @ApiQuery({ name: 'hasActiveClaims', required: false, type: Boolean, description: 'Filter quests that currently have active reviewer claims (true) or are unclaimed (false)' })
+  @ApiQuery({ name: 'search', required: false, type: String, description: 'Search by sign code, Vietnamese/English name, road name, address, or target/submission/verified sign UUID' })
+  @ApiQuery({ name: 'sortBy', required: false, enum: [...ADMIN_BOUNTY_BOARD_SORT_FIELDS], description: 'Sort field (default: createdAt)' })
+  @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'], description: 'Sort direction (default: desc)' })
+  @ApiQuery({ name: 'page', required: false, type: Number, description: 'Page number (default: 1)' })
+  @ApiQuery({ name: 'pageSize', required: false, type: Number, description: 'Items per page (default: 20, max: 100)' })
+  @Get('bounty-board')
+  listBountyBoard(
+    @Query('targetType') targetType?: string,
+    @Query('status') status?: string,
+    @Query('isPromoted') isPromoted?: string,
+    @Query('hasActiveClaims') hasActiveClaims?: string,
+    @Query('search') search?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortOrder') sortOrder?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    const p = page ? parseInt(page, 10) : 1;
+    const ps = pageSize ? parseInt(pageSize, 10) : 20;
+    const promoted =
+      isPromoted === undefined || isPromoted === ''
+        ? undefined
+        : isPromoted === 'true' || isPromoted === '1';
+    const claimed =
+      hasActiveClaims === undefined || hasActiveClaims === ''
+        ? undefined
+        : hasActiveClaims === 'true' || hasActiveClaims === '1';
+    return this.svc.listBountyBoard({
+      targetType,
+      status,
+      ...(promoted !== undefined ? { isPromoted: promoted } : {}),
+      ...(claimed !== undefined ? { hasActiveClaims: claimed } : {}),
+      search,
+      ...(sortBy !== undefined ? { sortBy } : {}),
+      ...(sortOrder !== undefined ? { sortOrder } : {}),
+      page: Number.isNaN(p) ? 1 : p,
+      pageSize: Number.isNaN(ps) ? 20 : ps,
+    });
+  }
+
+  @ApiOperation({
+    summary: 'Update freshness score of a verified sign',
+    description:
+      'Admin operation to manually set the freshness score (0.0 to 1.0) of a non-deleted verified sign and shift lastVerifiedAt accordingly so the score persists across freshness worker runs, with lifecycle event and audit logging.',
+  })
+  @ApiNotFoundResponse({ description: 'Verified sign ID does not exist or is soft-deleted' })
+  @Patch('signs/:id/freshness')
+  updateSignFreshness(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateSignFreshnessDto,
+    @CurrentUser() user: any,
+    @Req() req: any,
+  ) {
+    const ip = req.ip || req.headers?.['x-forwarded-for'] || null;
+    return this.svc.updateSignFreshness(id, dto, user.id, ip);
+  }
+
+  @ApiOperation({
+    summary: 'Soft-delete a verified sign',
+    description: 'Mark a verified sign as deleted and retain its database record. Repeating the request returns 204.',
+  })
+  @ApiNoContentResponse({ description: 'The sign is marked as deleted' })
+  @ApiNotFoundResponse({ description: 'Verified sign ID does not exist' })
+  @Delete('signs/:id')
+  @HttpCode(204)
+  deleteSign(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any, @Req() req: any) {
+    return this.svc.deleteSign(id, user.id, req.ip);
+  }
+
+  @ApiOperation({ summary: 'Export verified sign dataset', description: 'Export non-deleted verified signs in JSON, GeoJSON, CSV, or OSM XML formats' })
   @Get('signs/export')
   async exportSigns(
     @Query('format') format?: string,
@@ -551,8 +694,9 @@ export class AdminController {
 
   @ApiOperation({
     summary: 'Get task history with surveyor requests and reviews',
-    description: 'Admin operation to view comprehensive history of requests sent to surveyors (evidences, recaptures) and reviews/decisions made to accomplish task X, returning full name and user id of every participant so the admin knows who is doing what.',
+    description: 'Admin/Staff operation to view comprehensive history of requests sent to surveyors (evidences, recaptures) and reviews/decisions made to accomplish task X, returning full name and user id of every participant.',
   })
+  @Roles('STAFF', 'ADMIN')
   @Get('tasks/:taskId/history')
   getTaskHistory(@Param('taskId', ParseUUIDPipe) taskId: string) {
     return this.svc.getTaskHistory(taskId);

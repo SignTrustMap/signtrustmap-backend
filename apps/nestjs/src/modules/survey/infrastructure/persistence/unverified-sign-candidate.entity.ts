@@ -5,6 +5,7 @@ import { SurveySubmission } from './survey-submission.entity';
 export enum CandidateStatus {
   PENDING_REVIEW = 'PENDING_REVIEW',
   IN_CONSENSUS = 'IN_CONSENSUS',
+  WAITING_FOR_GPS = 'WAITING_FOR_GPS',
   VERIFIED = 'VERIFIED',
   REJECTED = 'REJECTED',
   ESCALATED_MODERATION = 'ESCALATED_MODERATION',
@@ -82,6 +83,9 @@ export class UnverifiedSignCandidate {
 
   @Column({ name: 'first_voted_at', type: 'timestamptz', nullable: true })
   firstVotedAt?: Date | null;
+
+  @Column({ name: 'review_round', type: 'int', default: 1 })
+  reviewRound: number;
 
   @Column({ name: 'is_manual_annotation', type: 'boolean', default: false })
   isManualAnnotation: boolean;

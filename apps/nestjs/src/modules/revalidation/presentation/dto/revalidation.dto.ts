@@ -3,8 +3,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 
 export class SubmitEvidenceDto {
-  // One of mediaUrl (already uploaded) OR file upload via multipart; DTO keeps non-file fields
-  @ApiPropertyOptional({ description: 'Pre-uploaded media URL (if not using multipart file upload)' })
+  // One of mediaUrl (already uploaded) OR file upload via multipart; required only when evidenceType is CHANGED
+  @ApiPropertyOptional({ description: 'Pre-uploaded media URL (if not using multipart file upload). Optional when evidenceType is STILL_ACTIVE or REMOVED.' })
   @IsOptional() @IsString() mediaUrl?: string;
 
   @ApiProperty({ description: 'Latitude of surveyor at capture time', example: 10.77689 })
@@ -48,6 +48,11 @@ export class SubmitEvidenceDto {
   @IsOptional()
   @IsString()
   confirmedSignId?: string;
+
+  @ApiPropertyOptional({ description: 'Optional associated Bounty Quest Claim ID', format: 'uuid' })
+  @IsOptional()
+  @IsUUID()
+  questClaimId?: string;
 }
 
 export class CheckInEligibilityDto {
@@ -72,9 +77,14 @@ export class CheckInEligibilityDto {
   accuracyMeters?: number;
 }
 export class EvidenceVoteDto {
+  @ApiProperty({ description: 'Reviewer decision on evidence' })
   @IsString() decision: string;
+  @ApiPropertyOptional({ description: 'Suggested replacement sign type ID if CHANGED', example: 12 })
   @IsOptional() @IsInt() suggestedSignTypeId?: number;
+  @ApiPropertyOptional({ description: 'Reviewer note' })
   @IsOptional() @IsString() note?: string;
+  @ApiPropertyOptional({ description: 'Optional associated Bounty Quest Claim ID', format: 'uuid' })
+  @IsOptional() @IsUUID() questClaimId?: string;
 }
 export class EvidenceQueryDto {
   @IsOptional() @IsInt() @Min(1) page?: number;

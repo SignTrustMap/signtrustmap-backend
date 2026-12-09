@@ -2,6 +2,7 @@ import { Transform, Type } from 'class-transformer';
 import {
   IsDate,
   IsEnum,
+  IsIn,
   IsInt,
   IsNumber,
   IsOptional,
@@ -14,6 +15,10 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
+import {
+  CARDINAL_DIRECTIONS,
+  type CardinalDirection,
+} from '../../domain/cardinal-direction';
 import {
   CreateVerifiedSignRequest,
   UpdateVerifiedSign,
@@ -47,6 +52,12 @@ export class CreateVerifiedSignDto implements CreateVerifiedSignRequest {
   @Min(0)
   @Max(359.999999)
   trafficDirection?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsIn(CARDINAL_DIRECTIONS)
+  cardinalDirection?: CardinalDirection | null;
 
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
@@ -103,6 +114,12 @@ export class UpdateVerifiedSignDto implements UpdateVerifiedSign {
   @Min(0)
   @Max(359.999999)
   trafficDirection?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsIn(CARDINAL_DIRECTIONS)
+  cardinalDirection?: CardinalDirection | null;
 
   @IsOptional()
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))

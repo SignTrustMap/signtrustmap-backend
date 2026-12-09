@@ -21,6 +21,7 @@ from app.models.spatial import (
     NavigationSignAlert,
     VerifiedTrafficSign,
 )
+from app.tasks.gpx_sync import bearing_to_cardinal
 from app.schemas.spatial import (
     CreateSessionRequest,
     NavigationAlertMessage,
@@ -51,6 +52,7 @@ def _nearby_signs_stmt(lon: float, lat: float, heading: float, radius_m: int, he
             func.ST_X(cast(VerifiedTrafficSign.location, Geometry)).label("longitude"),
             func.ST_Y(cast(VerifiedTrafficSign.location, Geometry)).label("latitude"),
             VerifiedTrafficSign.traffic_direction,
+            VerifiedTrafficSign.cardinal_direction,
             VerifiedTrafficSign.sign_crop_url,
         )
         .where(
@@ -60,6 +62,7 @@ def _nearby_signs_stmt(lon: float, lat: float, heading: float, radius_m: int, he
                 radius_m,
             ),
             VerifiedTrafficSign.status == "ACTIVE",
+            VerifiedTrafficSign.is_deleted.is_(False),
             or_(
                 VerifiedTrafficSign.traffic_direction.is_(None),
                 heading_diff <= heading_threshold,
@@ -409,7 +412,10 @@ async def navigation_stream(websocket: WebSocket) -> None:
                     if sid_str in alerted:
                         continue
                     alerted.add(sid_str)
-                    new_alerts.append(NavigationSignAlertItem.model_validate(dict(row)))
+                    row_dict = dict(row)
+                    if not row_dict.get("cardinal_direction"):
+                        row_dict["cardinal_direction"] = bearing_to_cardinal(row_dict.get("traffic_direction"))
+                    new_alerts.append(NavigationSignAlertItem.model_validate(row_dict))
                     if sid is not None:
                         try:
                             await db.execute(

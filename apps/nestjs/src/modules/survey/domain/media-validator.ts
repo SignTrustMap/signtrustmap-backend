@@ -32,6 +32,43 @@ export interface MediaDecodeResult {
 }
 
 /**
+ * Detect whether a buffer contains a valid SVG XML document.
+ */
+export function isSvgBuffer(buffer: Buffer): boolean {
+  if (!buffer || buffer.length < 4) {
+    return false;
+  }
+  const inspectLen = Math.min(buffer.length, 4096);
+  // Reject binary payloads containing NUL bytes in the inspected header
+  if (buffer.subarray(0, inspectLen).includes(0x00)) {
+    return false;
+  }
+
+  let head = buffer
+    .toString('utf8', 0, inspectLen)
+    .replace(/^\uFEFF/, '')
+    .trimStart();
+
+  let prev: string;
+  do {
+    prev = head;
+    head = head
+      .replace(/^<\?xml[\s\S]*?\?>\s*/i, '')
+      .replace(/^<!--[\s\S]*?-->\s*/, '')
+      .replace(/^<!DOCTYPE\s+svg[\s\S]*?>\s*/i, '')
+      .trimStart();
+  } while (head !== prev);
+
+  if (!/^<svg(?:\s|>|\/)/i.test(head)) {
+    return false;
+  }
+
+  const tailStart = Math.max(0, buffer.length - 4096);
+  const tail = buffer.toString('utf8', tailStart);
+  return /<\/svg\s*>/i.test(tail) || /^<svg[^>]*\/>/i.test(head);
+}
+
+/**
  * Validate magic numbers / file signatures for expected media type.
  */
 export function validateFileSignature(
@@ -69,16 +106,28 @@ export function validateFileSignature(
     ) {
       return { valid: true, detectedFormat: 'WEBP' };
     }
-    // 4. HEIC / HEIF / AVIF: offset 4 'ftyp'
+    // 4. GIF: GIF87a or GIF89a
+    if (
+      buffer.length >= 6 &&
+      (buffer.toString('ascii', 0, 6) === 'GIF87a' ||
+        buffer.toString('ascii', 0, 6) === 'GIF89a')
+    ) {
+      return { valid: true, detectedFormat: 'GIF' };
+    }
+    // 5. HEIC / HEIF / AVIF: offset 4 'ftyp'
     if (buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp') {
       const brand = buffer.toString('ascii', 8, 12).toLowerCase();
       if (['heic', 'heix', 'mif1', 'msf1', 'hevc', 'avif'].some((b) => brand.includes(b))) {
         return { valid: true, detectedFormat: 'HEIF' };
       }
     }
+    // 6. SVG: XML vector image with root <svg> element
+    if (isSvgBuffer(buffer)) {
+      return { valid: true, detectedFormat: 'SVG' };
+    }
     return {
       valid: false,
-      error: 'File does not match any accepted image signature (JPEG, PNG, WebP, HEIF)',
+      error: 'File does not match any accepted image signature (JPEG, PNG, WebP, GIF, HEIF, SVG)',
     };
   }
 

@@ -3,6 +3,22 @@ import { Type } from 'class-transformer';
 import { IsString, IsOptional, IsEnum, MaxLength, IsBoolean, IsNumber, IsInt, Min, Max, IsObject, IsArray, IsUUID } from 'class-validator';
 import { RulePriority } from '../../revalidation/infrastructure/persistence/freshness-rule.entity';
 
+export const USER_LIST_SORT_FIELDS = ['createdAt', 'updatedAt', 'fullName', 'email', 'status'] as const;
+export const NEEDS_REVALIDATION_SORT_FIELDS = [
+  'freshnessScore',
+  'lastVerifiedAt',
+  'updatedAt',
+  'createdAt',
+  'urgency',
+] as const;
+export const ADMIN_BOUNTY_BOARD_SORT_FIELDS = [
+  'createdAt',
+  'totalRewardCredits',
+  'votesCount',
+  'activeClaimsCount',
+  'urgency',
+] as const;
+
 export class UpdateUserStatusDto {
   @ApiProperty({ enum: ['ACTIVE', 'SUSPENDED', 'BANNED'], description: 'Target user status' })
   @IsEnum(['ACTIVE', 'SUSPENDED', 'BANNED'] as any)
@@ -74,10 +90,15 @@ export class UpdateConsensusConfigDto {
   @IsNumber()
   approvalThreshold?: number;
 
-  @ApiPropertyOptional({ description: 'Rejection threshold ratio', example: 0.33 })
+  @ApiPropertyOptional({
+    description: 'Negative weighted score threshold required to reject a sign candidate',
+    example: -0.5,
+    maximum: -0.1,
+  })
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
+  @Max(-0.1)
   rejectionThreshold?: number;
 
   @ApiPropertyOptional({ description: 'Minimum votes required for consensus', example: 3, minimum: 1 })
@@ -86,6 +107,19 @@ export class UpdateConsensusConfigDto {
   @IsNumber()
   @Min(1)
   minVotesRequired?: number;
+
+  @ApiPropertyOptional({
+    description: 'Minimum distinct on-site GPS verifications required for WAITING_FOR_GPS candidates',
+    example: 3,
+    minimum: 1,
+    maximum: 20,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  gpsVerificationRequiredCount?: number;
 
   @ApiPropertyOptional({ description: 'Maximum reviewer votes allowed per task', example: 9, minimum: 1 })
   @IsOptional()
@@ -431,6 +465,29 @@ export class DemoModeToggleDto {
   targetEmail?: string;
 
   @ApiPropertyOptional({ description: 'Audit reason', maxLength: 500 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class UpdateSignFreshnessDto {
+  @ApiProperty({
+    description: 'New freshness score for the verified sign (0.0 = expired, 1.0 = completely fresh)',
+    example: 0.5,
+    minimum: 0,
+    maximum: 1,
+  })
+  @Type(() => Number)
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(0)
+  @Max(1)
+  freshnessScore: number;
+
+  @ApiPropertyOptional({
+    description: 'Optional audit reason for manually adjusting the freshness score',
+    maxLength: 500,
+  })
   @IsOptional()
   @IsString()
   @MaxLength(500)

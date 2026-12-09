@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   BadGatewayException,
+  ServiceUnavailableException,
   Logger,
   Optional,
 } from '@nestjs/common';
@@ -14,13 +15,30 @@ import { PaymentOrder, PaymentStatus } from '../infrastructure/persistence/payme
 import { PaymentCallback } from '../infrastructure/persistence/payment-callback.entity';
 import { TopupPackage } from '../infrastructure/persistence/topup-package.entity';
 import { Wallet } from '../../wallet/infrastructure/persistence/wallet.entity';
-import {
-  CreditTransaction,
-  TransactionType,
-} from '../../wallet/infrastructure/persistence/credit-transaction.entity';
+import { CreditTransaction } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { CreateMomoPaymentDto } from '../presentation/dto/create-momo-payment.dto';
 import { MomoIpnDto } from '../presentation/dto/momo-ipn.dto';
+import {
+  isCustomTopupPackageName,
+  notifyPaymentSucceeded,
+  resolveOrderCreditAmount,
+  resolveTopUpPricePerCredit,
+  settlePaymentOrderInTransaction,
+} from './payment-settlement.helper';
+
+export interface MomoGatewayResponse {
+  resultCode: number;
+  message?: string;
+  payUrl?: string;
+  deeplink?: string;
+  qrCodeUrl?: string;
+  deeplinkMiniApp?: string;
+  orderId?: string;
+  requestId?: string;
+  amount?: number;
+}
 
 @Injectable()
 export class MomoPaymentService {
@@ -37,6 +55,8 @@ export class MomoPaymentService {
     @Optional()
     @InjectRepository(CreditRule)
     private readonly creditRuleRepo?: Repository<CreditRule>,
+    @Optional()
+    private readonly notificationsService?: NotificationsService,
   ) {
     this.config = getMomoConfig();
   }
@@ -51,6 +71,36 @@ export class MomoPaymentService {
       .digest('hex');
   }
 
+  private async readGatewayResponse(
+    response: Response,
+    operation: 'create' | 'query',
+  ): Promise<MomoGatewayResponse> {
+    const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    let body: unknown;
+    if (!contentType || contentType === 'application/json' || contentType.endsWith('+json')) {
+      const text = await response.text();
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = null;
+      }
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
+
+    if (
+      body && typeof body === 'object' && 'resultCode' in body &&
+      typeof body.resultCode === 'number' && Number.isInteger(body.resultCode) &&
+      (response.ok || body.resultCode !== 0)
+    ) {
+      return body as MomoGatewayResponse;
+    }
+
+    const message = `MoMo ${operation} gateway returned HTTP ${response.status} without a valid API response`;
+    this.logger.warn(message);
+    throw new BadGatewayException(message);
+  }
+
   /**
    * Initiates a payment request with MoMo Sandbox API
    */
@@ -59,6 +109,17 @@ export class MomoPaymentService {
     dto: CreateMomoPaymentDto,
     options?: { baseUrl?: string; redirectUrl?: string },
   ): Promise<any> {
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      (!process.env.MOMO_PARTNER_CODE ||
+        !process.env.MOMO_ACCESS_KEY ||
+        !process.env.MOMO_SECRET_KEY)
+    ) {
+      throw new ServiceUnavailableException(
+        'Chưa cấu hình biến môi trường MoMo (MOMO_PARTNER_CODE, MOMO_ACCESS_KEY, MOMO_SECRET_KEY).',
+      );
+    }
+
     const idempotencyKey = dto.idempotencyKey?.trim();
     if (idempotencyKey) {
       const existing = await this.orderRepo.findOne({ where: { userId, idempotencyKey } });
@@ -69,9 +130,6 @@ export class MomoPaymentService {
     let creditAmount = 0;
     let packageName = 'Custom credits';
     let packageId = 1;
-
-    const effectiveSimBaseUrl = (options?.baseUrl || this.config.simulateBaseUrl).replace(/\/$/, '');
-    const effectiveRedirectUrl = dto.redirectUrl || options?.redirectUrl || this.config.redirectUrl;
 
     if (dto.packageId) {
       pkg = await this.packageRepo.findOne({ where: { id: dto.packageId } });
@@ -91,32 +149,26 @@ export class MomoPaymentService {
         throw new BadRequestException('customAmount must be an integer between 10 and 10000');
       }
       creditAmount = amount;
-      let pricePerCredit = 1000;
-      try {
-        const cRepo =
-          this.creditRuleRepo ??
-          (typeof this.dataSource?.getRepository === 'function'
-            ? this.dataSource.getRepository(CreditRule)
-            : null);
-        if (cRepo) {
-          const cRule = await cRepo.findOne({
-            where: { transactionType: 'TOP_UP' as any, isActive: true },
-          });
-          if (cRule && Number(cRule.rewardAmount)) {
-            pricePerCredit = cRule.rewardAmount;
-          }
-        }
-      } catch {}
+      const pricePerCredit = await resolveTopUpPricePerCredit(
+        this.creditRuleRepo,
+        this.dataSource,
+      );
       amountVnd = amount * pricePerCredit;
       packageName = `Custom ${creditAmount} credits`;
 
-      // Try to find a package with matching credit amount or fallback
+      // Prefer an exact active preset match if one exists, otherwise use package #1 as FK fallback
       try {
-        const existing = await this.packageRepo.findOne({ where: { creditAmount: amount } as any });
-        if (existing) {
+        const existing = await this.packageRepo.findOne({
+          where: {
+            creditAmount: amount,
+            priceVnd: Number(amountVnd).toFixed(2),
+            isActive: true,
+          } as any,
+        });
+        if (existing && !isCustomTopupPackageName(existing.packageName)) {
           packageId = existing.id;
         }
-      } catch {}
+      } catch { }
     } else {
       throw new BadRequestException('Either packageId or customAmount must be provided');
     }
@@ -128,7 +180,8 @@ export class MomoPaymentService {
       await this.walletRepo.save(wallet);
     }
 
-    const orderCode = `STM-MOMO-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
+    const orderPrefix = dto.customAmount ? 'STM-CUSTOM-MOMO' : 'STM-MOMO';
+    const orderCode = `${orderPrefix}-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
 
     // Create pending payment order
     const order = this.orderRepo.create({
@@ -168,7 +221,7 @@ export class MomoPaymentService {
     const requestId = `${orderCode}-${Date.now()}`;
     const orderId = orderCode;
     const orderInfo = `SignTrustMap: Nạp ${creditAmount} credits (${orderCode})`;
-    const redirectUrl = dto.redirectUrl || this.config.redirectUrl;
+    const redirectUrl = dto.redirectUrl || options?.redirectUrl || this.config.redirectUrl;
     const ipnUrl = this.config.ipnUrl;
     const extraData =
       dto.extraData ??
@@ -198,7 +251,7 @@ export class MomoPaymentService {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
 
-    let data: any;
+    let data: MomoGatewayResponse;
     try {
       const response = await fetch(this.config.endpoint, {
         method: 'POST',
@@ -207,55 +260,23 @@ export class MomoPaymentService {
         signal: controller.signal,
       });
 
-      data = await response.json();
+      data = await this.readGatewayResponse(response, 'create');
     } catch (err: any) {
-      if (process.env.NODE_ENV === 'test' && process.env.MOMO_SANDBOX_FALLBACK !== 'true') {
-        if (controller.signal.aborted) {
-          throw new BadGatewayException('MoMo payment gateway request timed out');
-        }
-        this.logger.error(`Failed to connect to MoMo gateway: ${err.message}`, err.stack);
-        throw new BadGatewayException(`MoMo payment gateway is unavailable: ${err.message}`);
+      if (controller.signal.aborted) {
+        throw new BadGatewayException('MoMo payment gateway request timed out');
       }
-
-      this.logger.warn(
-        `Failed to reach MoMo gateway (${err?.message || 'timeout'}). Generating sandbox session.`,
-      );
-      const simPayUrl = `${effectiveSimBaseUrl}/payments/momo/simulate/${orderCode}${effectiveRedirectUrl ? `?redirectUrl=${encodeURIComponent(effectiveRedirectUrl)}` : ''}`;
-      data = {
-        resultCode: 0,
-        message: 'MoMo sandbox payment session created (fallback mode)',
-        payUrl: simPayUrl,
-        deeplink: `momo://app?action=payWithApp&orderId=${orderCode}&amount=${amountVnd}`,
-        qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(simPayUrl)}`,
-        orderId: orderCode,
-        requestId,
-        amount: amountVnd,
-      };
+      if (err instanceof BadGatewayException) throw err;
+      this.logger.error(`Failed to connect to MoMo gateway: ${err.message}`, err.stack);
+      throw new BadGatewayException(`MoMo payment gateway is unavailable: ${err.message}`);
     } finally {
       clearTimeout(timeout);
     }
 
     if (data.resultCode !== 0) {
-      if (process.env.NODE_ENV === 'test' && process.env.MOMO_SANDBOX_FALLBACK !== 'true') {
-        this.logger.warn(`MoMo create payment failed: ${data.message} (code ${data.resultCode})`);
-        throw new BadGatewayException(
-          `MoMo error: ${data.message || 'Payment initiation failed'} (code ${data.resultCode})`,
-        );
-      }
-      this.logger.warn(
-        `MoMo gateway non-zero code ${data.resultCode} (${data.message}). Generating sandbox session.`,
+      this.logger.warn(`MoMo create payment failed: ${data.message} (code ${data.resultCode})`);
+      throw new BadGatewayException(
+        `MoMo error: ${data.message || 'Payment initiation failed'} (code ${data.resultCode})`,
       );
-      const simPayUrl = `${effectiveSimBaseUrl}/payments/momo/simulate/${orderCode}${effectiveRedirectUrl ? `?redirectUrl=${encodeURIComponent(effectiveRedirectUrl)}` : ''}`;
-      data = {
-        resultCode: 0,
-        message: `MoMo sandbox payment session created (code ${data.resultCode} fallback)`,
-        payUrl: simPayUrl,
-        deeplink: `momo://app?action=payWithApp&orderId=${orderCode}&amount=${amountVnd}`,
-        qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(simPayUrl)}`,
-        orderId: orderCode,
-        requestId,
-        amount: amountVnd,
-      };
     }
 
     return {
@@ -346,60 +367,49 @@ export class MomoPaymentService {
       };
     }
 
-    // Determine credits to add
+    // Determine credits to add (custom orders resolve from amountVnd instead of fallback package #1)
     const pkg = await this.packageRepo.findOne({ where: { id: order.packageId } });
-    let creditToAdd = pkg?.creditAmount;
-    if (!creditToAdd) {
-      creditToAdd = Math.floor(Number(order.amountVnd) / 1000);
-    }
+    const pricePerCredit = await resolveTopUpPricePerCredit(this.creditRuleRepo, this.dataSource);
+    const creditToAdd = resolveOrderCreditAmount(order, pkg, pricePerCredit);
 
     // Transactional settlement
-    return this.dataSource.transaction(async (manager) => {
-      const freshOrder = await manager.findOne(PaymentOrder, {
-        where: { id: order.id },
-        lock: { mode: 'pessimistic_write' },
-      });
-      if (!freshOrder) {
-        throw new NotFoundException('PaymentOrder disappeared');
-      }
-      if (freshOrder.status === PaymentStatus.SUCCESS) {
-        return {
-          resultCode: 0,
-          message: 'Already settled inside transaction (idempotency guard)',
-        };
-      }
+    const settled = await this.dataSource.transaction(async (manager) =>
+      settlePaymentOrderInTransaction(manager, {
+        orderId: order.id,
+        creditAmount: creditToAdd,
+        description: `Top-up via MoMo (${order.orderCode}, transId: ${dto.transId})`,
+      }),
+    );
 
-      freshOrder.status = PaymentStatus.SUCCESS;
-      await manager.save(freshOrder);
-
-      let wallet = await manager.findOne(Wallet, { where: { userId: freshOrder.userId } });
-      if (!wallet) {
-        wallet = manager.create(Wallet, { userId: freshOrder.userId, balance: '0' });
-        wallet = await manager.save(wallet);
-      }
-
-      const newBal = BigInt(wallet.balance) + BigInt(creditToAdd);
-      await manager.update(Wallet, { id: wallet.id }, { balance: newBal.toString() });
-
-      const tx = manager.create(CreditTransaction, {
-        walletId: wallet.id,
-        amount: creditToAdd,
-        transactionType: TransactionType.TOP_UP,
-        referenceType: 'payment_order',
-        referenceId: freshOrder.id,
-        idempotencyKey: `payment:${freshOrder.id}`,
-        description: `Top-up via MoMo (${freshOrder.orderCode}, transId: ${dto.transId})`,
-      });
-      await manager.save(tx);
-
+    if (settled.alreadySettled) {
       return {
         resultCode: 0,
-        message: 'Payment settled and wallet credited successfully',
-        orderId: freshOrder.orderCode,
-        credited: true,
-        creditAmount: creditToAdd,
+        message: 'Already settled inside transaction (idempotency guard)',
       };
-    });
+    }
+
+    if (settled.credited) {
+      await notifyPaymentSucceeded(
+        this.notificationsService,
+        {
+          userId: settled.order.userId,
+          orderId: settled.order.id,
+          orderCode: settled.order.orderCode,
+          gateway: settled.order.gateway || 'MOMO',
+          creditAmount: settled.creditAmount,
+          amountVnd: settled.order.amountVnd,
+        },
+        this.logger,
+      );
+    }
+
+    return {
+      resultCode: 0,
+      message: 'Payment settled and wallet credited successfully',
+      orderId: settled.order.orderCode,
+      credited: true,
+      creditAmount: settled.creditAmount,
+    };
   }
 
   /**
@@ -429,12 +439,13 @@ export class MomoPaymentService {
         signal: controller.signal,
       });
 
-      return await response.json();
+      return await this.readGatewayResponse(response, 'query');
     } catch (err: any) {
       if (process.env.NODE_ENV === 'test' && process.env.MOMO_SANDBOX_FALLBACK !== 'true') {
         if (controller.signal.aborted) {
           throw new BadGatewayException('MoMo query request timed out');
         }
+        if (err instanceof BadGatewayException) throw err;
         throw new BadGatewayException(`MoMo query service is unavailable: ${err.message}`);
       }
       const existing = await this.orderRepo.findOne({ where: { orderCode } });
@@ -491,10 +502,8 @@ export class MomoPaymentService {
     }
 
     const pkg = await this.packageRepo.findOne({ where: { id: order.packageId } });
-    let credits = pkg?.creditAmount;
-    if (!credits) {
-      credits = Math.floor(Number(order.amountVnd) / 1000);
-    }
+    const pricePerCredit = await resolveTopUpPricePerCredit(this.creditRuleRepo, this.dataSource);
+    const credits = resolveOrderCreditAmount(order, pkg, pricePerCredit);
     const amountFormatted = Number(order.amountVnd).toLocaleString('vi-VN');
     const isPaid = order.status === PaymentStatus.SUCCESS;
     const isFailed = order.status === PaymentStatus.FAILED;
@@ -620,15 +629,14 @@ export class MomoPaymentService {
       <p>Hệ thống bản đồ số SignTrustMap</p>
     </div>
     <div class="content">
-      ${
-        isPaid
-          ? `<div style="text-align:center;padding:20px 0;">
+      ${isPaid
+        ? `<div style="text-align:center;padding:20px 0;">
                <div style="font-size:48px;margin-bottom:8px">🎉</div>
                <h2 style="color:#065f46;font-size:18px;margin-bottom:6px">Giao dịch đã thanh toán thành công!</h2>
                <p style="font-size:13px;color:#64748b;margin-bottom:20px">+${credits} Credits đã được cộng vào ví của bạn.</p>
                <a href="${this.config.redirectUrl}" class="btn btn-pay">Quay về ví SignTrustMap</a>
              </div>`
-          : isFailed
+        : isFailed
           ? `<div style="text-align:center;padding:20px 0;">
                <div style="font-size:48px;margin-bottom:8px">❌</div>
                <h2 style="color:#991b1b;font-size:18px;margin-bottom:6px">Giao dịch đã bị hủy hoặc thất bại</h2>

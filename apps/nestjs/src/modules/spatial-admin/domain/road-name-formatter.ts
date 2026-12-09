@@ -75,8 +75,18 @@ export function formatCanonicalRoadName(rawName: string | null | undefined): str
 }
 
 /**
- * General linguistic check for properly accented Vietnamese road names.
- * Detects unaccented Vietnamese street names without relying on hardcoded surname whitelists.
+ * Common unaccented Vietnamese road-name tokens that cannot appear unaccented
+ * in proper Vietnamese spelling (indicates ASCII-stripped/dirty geocoding data).
+ */
+const STRIPPED_VIETNAMESE_TOKEN_REGEX =
+  /\b(Nguyen|Huu|Dinh|Phung|Tien|Hoang|Truong|Tat|Chinh|Duong|Huynh|Dang|Buu|Nghia|Phuoc|Quoc|Viet|Kiet|Giap|Chieu|Khai|Duan|Canh|Loi|Hue|Tho|Cong|Thap|Binh|Thong|Nhat|Hanh|Vuong|Trong|Hop|Chanh|Khanh|Thinh|Hau|Tuan|Thi|Thu|Phuong|Cuong|Luong|Thien|Hiep)\b/i;
+
+/**
+ * General linguistic check for valid Vietnamese road names.
+ * Rejects untranslated English road keywords and ASCII-stripped Vietnamese names,
+ * while permitting valid diacritic-free Vietnamese names (e.g. "Quang Trung",
+ * "Phan Chu Trinh"), foreign-origin HCMC street names (e.g. "Pasteur", "Calmette"),
+ * and alphanumeric zone codes (e.g. "A", "D1", "D2A", "CN1", "GS 01", "Số 70 - CL").
  */
 export function isCleanVietnameseRoadName(roadName: string | null | undefined): boolean {
   if (!roadName) return false;
@@ -91,13 +101,15 @@ export function isCleanVietnameseRoadName(roadName: string | null | undefined): 
   // Strip classifier prefix to inspect core road name
   const core = trimmed.replace(CLASSIFIER_PREFIX_REGEX, '').trim();
 
-  // Alphanumeric zoned / numbered roads (e.g. "Số 60", "1A", "N2", "D1", "D8")
-  const isAlphanumericCode = /^((số\s+)?\d+[a-zA-Z]?|[a-zA-Z]\d+)$/i.test(core);
+  // Alphanumeric zoned / numbered roads (e.g. "Số 60", "1A", "N2", "D1", "D2A", "CN13", "A", "GS 01", "Số 70 - CL")
+  const isAlphanumericCode =
+    /^((số\s+)?\d+[a-zA-Z]?(\s*[-/]\s*[a-zA-Z0-9]+)?|[a-zA-Z]{1,3}(\s*\d+[a-zA-Z]?)?(\s*[-/]\s*[a-zA-Z0-9]+)?)$/i.test(
+      core,
+    );
 
-  // If the core name contains alphabetic letters and is not a simple alphanumeric code,
-  // it is a Vietnamese lexical name and MUST contain at least one Vietnamese diacritic mark.
-  if (/[a-zA-Z]/.test(core) && !isAlphanumericCode) {
-    return VIETNAMESE_ACCENT_REGEX.test(core);
+  if (/[a-zA-Z]/.test(core) && !isAlphanumericCode && !VIETNAMESE_ACCENT_REGEX.test(core)) {
+    // Reject unaccented names containing clearly diacritic-stripped Vietnamese syllables
+    return !STRIPPED_VIETNAMESE_TOKEN_REGEX.test(core);
   }
 
   return true;

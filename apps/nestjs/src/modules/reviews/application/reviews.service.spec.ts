@@ -7,6 +7,7 @@ import {
   UnverifiedSignCandidate,
 } from '../../survey/infrastructure/persistence/unverified-sign-candidate.entity';
 import { CandidateReview } from '../infrastructure/persistence/candidate-review.entity';
+import { QuestClaimStatus, QuestTargetType } from '../infrastructure/persistence/reviewer-quest-claim.entity';
 import { ReviewsService } from './reviews.service';
 
 describe('ReviewsService queue', () => {
@@ -51,6 +52,51 @@ describe('ReviewsService queue', () => {
       expect.stringContaining('reviewer_skipped_candidates'),
       { reviewerId: 'reviewer-1' },
     );
+    expect(query.andWhere).toHaveBeenCalledWith(
+      expect.stringContaining('reviewer_quest_claims'),
+      { reviewerId: 'reviewer-1' },
+    );
+    expect(query.andWhere).toHaveBeenCalledWith(
+      expect.stringContaining('rqc.reviewer_id = :reviewerId'),
+      { reviewerId: 'reviewer-1' },
+    );
+    expect(query.andWhere).toHaveBeenCalledWith(
+      expect.not.stringContaining('NOT EXISTS (\n            SELECT 1 FROM reviewer_quest_claims'),
+      { reviewerId: 'reviewer-1' },
+    );
+  });
+
+  it('prioritizes candidates claimed by the current reviewer at the top of queue()', async () => {
+    const query = {
+      addOrderBy: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getManyAndCount: jest.fn().mockResolvedValue([[{ id: 'claimed-cand-1' }], 1]),
+      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      skip: jest.fn().mockReturnThis(),
+      take: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+    } as unknown as SelectQueryBuilder<UnverifiedSignCandidate>;
+    const candidates = {
+      createQueryBuilder: jest.fn().mockReturnValue(query),
+    } as unknown as Repository<UnverifiedSignCandidate>;
+    const service = new ReviewsService(
+      candidates,
+      {} as Repository<CandidateReview>,
+      {} as Repository<TrafficSignType>,
+      {} as ConsensusService,
+    );
+
+    await service.queue('reviewer-1', 1, 20);
+
+    expect((query as any).addSelect).toHaveBeenCalledWith(
+      expect.stringContaining('my_claim.reviewer_id = :reviewerId'),
+      'is_claimed_by_me',
+    );
+    expect(query.orderBy).toHaveBeenCalledWith('is_claimed_by_me', 'DESC');
+    expect(query.addOrderBy).toHaveBeenCalledWith('candidate.activeLearningPriority', 'DESC');
+    expect(query.addOrderBy).toHaveBeenCalledWith('candidate.createdAt', 'ASC');
   });
 
   it('skipCandidate records the skip in database', async () => {
@@ -1372,6 +1418,11 @@ describe('ReviewsService', () => {
       expect(service.normalizeStatusTag('in_consensus')).toBe('IN_CONSENSUS');
       expect(service.normalizeStatusTag('IN_CONSENSUS')).toBe('IN_CONSENSUS');
 
+      expect(service.normalizeStatusTag('Chờ GPS')).toBe('WAITING_FOR_GPS');
+      expect(service.normalizeStatusTag('cho_gps')).toBe('WAITING_FOR_GPS');
+      expect(service.normalizeStatusTag('waiting_for_gps')).toBe('WAITING_FOR_GPS');
+      expect(service.normalizeStatusTag('WAITING_FOR_GPS')).toBe('WAITING_FOR_GPS');
+
       expect(service.normalizeStatusTag('Đã giải quyết')).toBe('RESOLVED');
       expect(service.normalizeStatusTag('reviewed')).toBe('RESOLVED');
       expect(service.normalizeStatusTag('resolved')).toBe('RESOLVED');
@@ -1387,6 +1438,9 @@ describe('ReviewsService', () => {
 
       expect(service.getCandidateStatusTag(CandidateStatus.IN_CONSENSUS)).toBe('IN_CONSENSUS');
       expect(service.getCandidateStatusTagVi('IN_CONSENSUS')).toBe('Đang xem xét');
+
+      expect(service.getCandidateStatusTag(CandidateStatus.WAITING_FOR_GPS)).toBe('WAITING_FOR_GPS');
+      expect(service.getCandidateStatusTagVi('WAITING_FOR_GPS')).toBe('Chờ GPS');
 
       expect(service.getCandidateStatusTag(CandidateStatus.VERIFIED)).toBe('RESOLVED');
       expect(service.getCandidateStatusTag(CandidateStatus.REJECTED)).toBe('RESOLVED');
@@ -1411,7 +1465,7 @@ describe('ReviewsService', () => {
         status: CandidateStatus.IN_CONSENSUS,
         createdAt: new Date('2026-11-01T10:00:00Z'),
         predictedSignType: { id: 102, signCode: 'P.102', nameVi: 'Cấm đi ngược chiều', nameEn: 'No entry' },
-        submission: { id: 'sub-1', surveyorId: 'surv-1' },
+        submission: { id: 'sub-1', surveyorId: 'surv-1', note: 'GPS: 11.5, 105.5' },
       };
 
       const mockReview = {
@@ -1460,8 +1514,11 @@ describe('ReviewsService', () => {
         }),
       } as unknown as Repository<CandidateReview>;
 
+      const query = jest.fn()
+        .mockResolvedValueOnce([{ candidate_id: 'cand-100', latitude: 10.25, longitude: 106.5 }])
+        .mockResolvedValueOnce([]);
       const service = new ReviewsService(
-        {} as any,
+        { manager: { query } } as any,
         reviewRepo,
         {} as any,
         {} as any,
@@ -1469,6 +1526,7 @@ describe('ReviewsService', () => {
 
       const res = await service.getReviewedCandidates('reviewer-1', 1, 20, 'IN_CONSENSUS');
 
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('FROM candidate_geo_estimations'), [['cand-100']]);
       expect(res.total).toBe(1);
       expect(res.items).toHaveLength(1);
       expect(res.items[0].id).toBe('cand-100');
@@ -1478,11 +1536,24 @@ describe('ReviewsService', () => {
       expect(res.items[0].statusTagVi).toBe('Đang xem xét');
       expect(res.items[0].review.vote).toBe(1);
       expect(res.items[0].myVote).toBe(1);
+      expect(res.items[0].locationContext).toEqual({
+        coordinates: { latitude: 10.25, longitude: 106.5 },
+        displayLocation: '10.2500, 106.5000',
+        displayAddress: null,
+        roadName: null,
+        nearbyRoad: null,
+      });
+
+      // Verify IN_CONSENSUS filters strictly on IN_CONSENSUS (excluding WAITING_FOR_GPS)
+      expect(mainQb.andWhere).toHaveBeenCalledWith('c.status = :inConsensusStatus', {
+        inConsensusStatus: CandidateStatus.IN_CONSENSUS,
+      });
 
       // Verify counts with lifecycle status keys
       expect(res.counts.ALL).toBe(1);
       expect(res.counts.PENDING_REVIEW).toBe(0);
       expect(res.counts.IN_CONSENSUS).toBe(1);
+      expect(res.counts.WAITING_FOR_GPS).toBe(0);
       expect(res.counts.RESOLVED).toBe(0);
 
       // Verify categories format matches lifecycle status names and UI labels
@@ -1490,8 +1561,84 @@ describe('ReviewsService', () => {
         { id: 'ALL', label: 'Tất cả trạng thái', count: 1 },
         { id: 'PENDING_REVIEW', label: 'Chưa xử lý', count: 0 },
         { id: 'IN_CONSENSUS', label: 'Đang xem xét', count: 1 },
+        { id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: 0 },
         { id: 'RESOLVED', label: 'Đã giải quyết', count: 0 },
       ]);
+    });
+
+    it('filters strictly by WAITING_FOR_GPS and returns separate waitingForGps count and category', async () => {
+      const mockCandidate = {
+        id: 'cand-gps-1',
+        submissionId: 'sub-gps-1',
+        predictedSignTypeId: 102,
+        confidenceScore: 0.91,
+        status: CandidateStatus.WAITING_FOR_GPS,
+        createdAt: new Date('2026-11-01T10:00:00Z'),
+        submission: { id: 'sub-gps-1', surveyorId: 'surv-1' },
+      };
+
+      const mockReview: any = {
+        id: 'rev-gps-1',
+        candidateId: 'cand-gps-1',
+        reviewerId: 'reviewer-1',
+        vote: 1,
+        reviewedAt: new Date('2026-11-01T12:00:00Z'),
+        candidate: mockCandidate,
+      };
+
+      const mainQb: any = {
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([[mockReview], 1]),
+      };
+
+      const countQb: any = {
+        innerJoin: jest.fn().mockReturnThis(),
+        leftJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        getRawOne: jest.fn().mockResolvedValue({
+          all: '3',
+          pendingReview: '0',
+          inConsensus: '1',
+          waitingForGps: '2',
+          resolved: '0',
+        }),
+      };
+
+      let qbCallCount = 0;
+      const reviewRepo = {
+        createQueryBuilder: jest.fn().mockImplementation(() => {
+          qbCallCount++;
+          return qbCallCount === 1 ? countQb : mainQb;
+        }),
+      } as unknown as Repository<CandidateReview>;
+
+      const service = new ReviewsService(
+        { manager: { query: jest.fn().mockResolvedValue([]) } } as any,
+        reviewRepo,
+        {} as any,
+        {} as any,
+      );
+
+      const res = await service.getReviewedCandidates('reviewer-1', 1, 20, 'WAITING_FOR_GPS');
+
+      expect(mainQb.andWhere).toHaveBeenCalledWith('c.status = :waitingForGpsStatus', {
+        waitingForGpsStatus: CandidateStatus.WAITING_FOR_GPS,
+      });
+      expect(res.total).toBe(1);
+      expect(res.items[0].statusTag).toBe('WAITING_FOR_GPS');
+      expect(res.items[0].statusTagVi).toBe('Chờ GPS');
+      expect(res.counts.IN_CONSENSUS).toBe(1);
+      expect(res.counts.WAITING_FOR_GPS).toBe(2);
+      expect(res.counts.waitingForGps).toBe(2);
+      expect(res.categories).toContainEqual({ id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: 2 });
     });
 
     it('allows querying all candidates regardless of reviewer when reviewerId is undefined', async () => {
@@ -1502,6 +1649,7 @@ describe('ReviewsService', () => {
         confidenceScore: 0.90,
         status: CandidateStatus.VERIFIED,
         createdAt: new Date('2026-11-01T10:00:00Z'),
+        submission: { note: 'GPS: 0, 106.5' },
       };
 
       const mockReview: any = {
@@ -1547,15 +1695,728 @@ describe('ReviewsService', () => {
         }),
       } as unknown as Repository<CandidateReview>;
 
-      const service = new ReviewsService({} as any, reviewRepo, {} as any, {} as any);
+      const service = new ReviewsService(
+        { manager: { query: jest.fn().mockResolvedValue([]) } } as any,
+        reviewRepo,
+        {} as any,
+        {} as any,
+      );
       const res = await service.getReviewedCandidates(undefined, 1, 20, 'ALL');
 
       expect(res.total).toBe(1);
       expect(res.items[0].id).toBe('cand-all-1');
+      expect(res.items[0].locationContext).toEqual({
+        coordinates: { latitude: 0, longitude: 106.5 },
+        displayLocation: '0.0000, 106.5000',
+        displayAddress: null,
+        roadName: null,
+        nearbyRoad: null,
+      });
       expect(res.items[0].reviewerId).toBe('reviewer-99');
       expect(res.items[0].reviewer).toEqual({ id: 'reviewer-99', email: 'rev99@stm.dev', fullName: 'Reviewer #reviewer' });
       expect(countQb.where).not.toHaveBeenCalled();
       expect(mainQb.where).not.toHaveBeenCalled();
+    });
+
+    it('resolves candidate detail address via GeocodingService when spatialAdminService has no address', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-geo-1',
+          submissionId: 'sub-geo-1',
+          status: CandidateStatus.PENDING_REVIEW,
+          predictedSignTypeId: 101,
+          confidenceScore: 0.92,
+          possibleSigns: [],
+        }),
+        manager: {
+          query: jest.fn().mockImplementation((sql: string) => {
+            if (sql.includes('FROM candidate_geo_estimations')) {
+              return Promise.resolve([{ lat: 10.7769, lon: 106.7009, traffic_direction: 90, cardinal_direction: 'E' }]);
+            }
+            return Promise.resolve([]);
+          }),
+        },
+      } as any;
+      const reviewRepo = { count: jest.fn().mockResolvedValue(0) } as any;
+      const spatialAdminService = {
+        resolveLocation: jest.fn().mockResolvedValue({ displayAddress: '', roadName: null }),
+      } as any;
+      const geocodingService = {
+        reverseAddress: jest.fn().mockResolvedValue({
+          displayAddress: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+          roadName: 'Lê Lợi',
+          displayName: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+          address: {
+            road: 'Lê Lợi',
+            suburb: 'Phường Bến Nghé',
+            city_district: 'Quận 1',
+            city: 'Thành phố Hồ Chí Minh',
+          },
+        }),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        {} as any,
+        {} as any,
+        spatialAdminService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        geocodingService,
+      );
+
+      const detail = await service.getCandidateDetail('cand-geo-1');
+
+      expect(geocodingService.reverseAddress).toHaveBeenCalledWith(10.7769, 106.7009);
+      expect(detail.displayAddress).toBe('Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh');
+      expect(detail.roadName).toBe('Lê Lợi');
+      expect(detail.locationContext).toMatchObject({
+        coordinates: { latitude: 10.7769, longitude: 106.7009 },
+        displayLocation: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+        displayAddress: 'Lê Lợi, Phường Bến Nghé, Quận 1, Thành phố Hồ Chí Minh',
+        roadName: 'Lê Lợi',
+        nearbyRoad: 'Lê Lợi',
+      });
+    });
+  });
+
+  describe('ReviewsService Quest Timeout & Check-In', () => {
+    it('vote() rejects and marks claim EXPIRED when expiresAt is in the past', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-quest-1',
+          status: CandidateStatus.PENDING_REVIEW,
+          submission: { surveyorId: 'surv-diff' },
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as any;
+      const reviewRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn((dto) => dto),
+        save: jest.fn().mockResolvedValue({ id: 'rev-1' }),
+      } as any;
+      const expiredClaim = {
+        id: 'claim-exp-1',
+        reviewerId: 'rev-late',
+        targetId: 'cand-quest-1',
+        status: QuestClaimStatus.CLAIMED,
+        timeLimitMinutes: 120,
+        expiresAt: new Date(Date.now() - 60000), // 1 min ago
+        penaltyApplied: false,
+      };
+      const questClaimRepo = {
+        findOne: jest.fn().mockResolvedValue(expiredClaim),
+        save: jest.fn().mockResolvedValue(expiredClaim),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([]),
+      } as any;
+      const paramService = {
+        getNumber: jest.fn().mockResolvedValue(5.0),
+        getBoolean: jest.fn().mockResolvedValue(false),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        { findOne: jest.fn() } as any,
+        { evaluate: jest.fn() } as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        dataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaimRepo,
+        paramService,
+      );
+
+      await expect(
+        service.vote('rev-late', 'cand-quest-1', { vote: 1, questClaimId: 'claim-exp-1' }),
+      ).rejects.toThrow('Quest claim has expired. You cannot submit late results.');
+
+      expect(expiredClaim.status).toBe(QuestClaimStatus.EXPIRED);
+      expect(expiredClaim.penaltyApplied).toBe(true);
+      expect(questClaimRepo.save).toHaveBeenCalledWith(expiredClaim);
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE reviewer_profiles'),
+        [5.0, 'rev-late'],
+      );
+      expect(reviewRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('vote() completes active quest claim on-time', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-quest-2',
+          status: CandidateStatus.PENDING_REVIEW,
+          submission: { surveyorId: 'surv-diff' },
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as any;
+      const reviewRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn((dto) => dto),
+        save: jest.fn().mockResolvedValue({ id: 'rev-saved' }),
+      } as any;
+      const validClaim = {
+        id: 'claim-valid-1',
+        reviewerId: 'rev-good',
+        targetId: 'cand-quest-2',
+        status: QuestClaimStatus.CLAIMED,
+        timeLimitMinutes: 120,
+        expiresAt: new Date(Date.now() + 6000000), // 100 min in future
+        completedAt: null,
+      };
+      const questClaimRepo = {
+        findOne: jest.fn().mockResolvedValue(validClaim),
+        save: jest.fn().mockResolvedValue(validClaim),
+      } as any;
+      const paramService = {
+        getNumber: jest.fn().mockResolvedValue(50.0),
+        getBoolean: jest.fn().mockResolvedValue(false),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        { findOne: jest.fn() } as any,
+        { evaluate: jest.fn() } as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaimRepo,
+        paramService,
+      );
+
+      const res = await service.vote('rev-good', 'cand-quest-2', { vote: 1, questClaimId: 'claim-valid-1' });
+      expect(res.review).toBeDefined();
+      expect(validClaim.status).toBe(QuestClaimStatus.COMPLETED);
+      expect(validClaim.completedAt).toBeInstanceOf(Date);
+      expect(questClaimRepo.save).toHaveBeenCalledWith(validClaim);
+    });
+
+    it('vote() rejects mismatched questClaimId, blocks voting claimed by another reviewer, and rejects unclaimed candidates', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-quest-3',
+          status: CandidateStatus.PENDING_REVIEW,
+          submission: { surveyorId: 'surv-diff' },
+        }),
+      } as any;
+      const reviewRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+      } as any;
+      const questClaimRepo = {
+        findOne: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'claim-wrong-target',
+            reviewerId: 'rev-1',
+            targetType: QuestTargetType.CANDIDATE_VALIDATION,
+            targetId: 'cand-other',
+            status: QuestClaimStatus.CLAIMED,
+            expiresAt: new Date(Date.now() + 60000),
+          })
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({
+            id: 'claim-other-rev',
+            reviewerId: 'rev-2',
+            targetType: QuestTargetType.CANDIDATE_VALIDATION,
+            targetId: 'cand-quest-3',
+            status: QuestClaimStatus.CLAIMED,
+            expiresAt: new Date(Date.now() + 60000),
+          })
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(null),
+      } as any;
+      const paramService = {
+        getNumber: jest.fn().mockResolvedValue(50.0),
+        getBoolean: jest.fn().mockResolvedValue(false),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        { findOne: jest.fn() } as any,
+        { evaluate: jest.fn() } as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaimRepo,
+        paramService,
+      );
+
+      await expect(
+        service.vote('rev-1', 'cand-quest-3', { vote: 1, questClaimId: 'claim-wrong-target' }),
+      ).rejects.toThrow('does not match candidate');
+
+      await expect(
+        service.vote('rev-1', 'cand-quest-3', { vote: 1 }),
+      ).rejects.toThrow('currently claimed by another reviewer');
+
+      await expect(
+        service.vote('rev-1', 'cand-quest-3', { vote: 1 }),
+      ).rejects.toThrow('accepted a quest for');
+    });
+
+    it('canNotIdentify() requires an active claimed quest and completes it upon saving', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-unsure-1',
+          status: CandidateStatus.PENDING_REVIEW,
+          reviewRound: 1,
+        }),
+      } as any;
+      const reviewRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn((dto: any) => dto),
+        save: jest.fn(async (row: any) => ({ ...row, id: 'rev-unsure-1' })),
+      } as any;
+      const activeClaim = {
+        id: 'claim-unsure-1',
+        reviewerId: 'rev-1',
+        targetType: QuestTargetType.CANDIDATE_VALIDATION,
+        targetId: 'cand-unsure-1',
+        status: QuestClaimStatus.CLAIMED,
+        expiresAt: new Date(Date.now() + 60000),
+        completedAt: null,
+      };
+      const questClaimRepo = {
+        findOne: jest
+          .fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(activeClaim),
+        save: jest.fn().mockResolvedValue(activeClaim),
+      } as any;
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        {} as any,
+        { evaluate: jest.fn().mockResolvedValue(null) } as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaimRepo,
+      );
+
+      await expect(
+        service.canNotIdentify('rev-1', 'cand-unsure-1', 'Obscured'),
+      ).rejects.toThrow('accepted a quest for');
+
+      const res = await service.canNotIdentify('rev-1', 'cand-unsure-1', 'Obscured');
+      expect(res.review.questClaimId).toBe('claim-unsure-1');
+      expect(activeClaim.status).toBe(QuestClaimStatus.COMPLETED);
+      expect(questClaimRepo.save).toHaveBeenCalledWith(activeClaim);
+    });
+
+    it('checkInEligibility() returns eligible: true when distance <= geofence radius', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-checkin-1',
+          status: CandidateStatus.PENDING_REVIEW,
+        }),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([
+          { distance_meters: '25.4', target_lat: '21.0285', target_lon: '105.8542' },
+        ]),
+      } as any;
+      const paramService = {
+        getBoolean: jest.fn().mockResolvedValue(true),
+        getNumber: jest.fn().mockResolvedValue(50.0),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        dataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService,
+      );
+
+      const res = await service.checkInEligibility('cand-checkin-1', 'user-1', {
+        latitude: 21.0286,
+        longitude: 105.8543,
+      });
+
+      expect(res.eligible).toBe(true);
+      expect(res.canVote).toBe(true);
+      expect(res.distanceMeters).toBe(25.4);
+      expect(res.isWithinProximity).toBe(true);
+      expect(res.remainingDistanceMeters).toBe(0);
+    });
+
+    it('checkInEligibility() returns eligible: false and remaining distance when distance > geofence radius', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-checkin-2',
+          status: CandidateStatus.PENDING_REVIEW,
+        }),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([
+          { distance_meters: '85.5', target_lat: '21.0285', target_lon: '105.8542' },
+        ]),
+      } as any;
+      const paramService = {
+        getBoolean: jest.fn().mockResolvedValue(true),
+        getNumber: jest.fn().mockResolvedValue(50.0),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        dataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService,
+      );
+
+      const res = await service.checkInEligibility('cand-checkin-2', 'user-1', {
+        latitude: 21.0295,
+        longitude: 105.8555,
+      });
+
+      expect(res.eligible).toBe(false);
+      expect(res.canVote).toBe(false);
+      expect(res.distanceMeters).toBe(85.5);
+      expect(res.isWithinProximity).toBe(false);
+      expect(res.remainingDistanceMeters).toBe(35.5);
+    });
+  });
+
+  describe('ReviewsService multi-round voting', () => {
+    it('scopes duplicate vote checks and saves vote under candidate.reviewRound', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-round-2',
+          status: CandidateStatus.PENDING_REVIEW,
+          reviewRound: 2,
+          votesCount: 0,
+          submission: { surveyorId: 'surveyor-1' },
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as any;
+      const reviewRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn((dto: any) => dto),
+        save: jest.fn(async (row: any) => ({ ...row, id: 'vote-round-2' })),
+      } as any;
+      const consensusService = {
+        evaluate: jest.fn().mockResolvedValue(null),
+      } as any;
+
+      const service = new ReviewsService(candidateRepo, reviewRepo, {} as any, consensusService);
+
+      const res = await service.vote('reviewer-1', 'cand-round-2', { vote: 1 }, true);
+
+      expect(reviewRepo.findOne).toHaveBeenCalledWith({
+        where: { candidateId: 'cand-round-2', reviewerId: 'reviewer-1', reviewRound: 2 },
+      });
+      expect(reviewRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          candidateId: 'cand-round-2',
+          reviewerId: 'reviewer-1',
+          reviewRound: 2,
+          vote: 1,
+        }),
+      );
+      expect(res.review.id).toBe('vote-round-2');
+    });
+  });
+
+  describe('Flow 4: WAITING_FOR_GPS verification', () => {
+    it('checkInEligibility allows WAITING_FOR_GPS and enforces GPS geofence even when gps_enforcement_enabled is false', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-gps-1',
+          status: CandidateStatus.WAITING_FOR_GPS,
+        }),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([
+          { distance_meters: '85.0', target_lat: '21.0285', target_lon: '105.8542' },
+        ]),
+      } as any;
+      const paramService = {
+        getBoolean: jest.fn().mockResolvedValue(false),
+        getNumber: jest.fn().mockResolvedValue(50.0),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        dataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService,
+      );
+
+      const res = await service.checkInEligibility('cand-gps-1', 'rev-1', {
+        latitude: 21.0295,
+        longitude: 105.8555,
+      });
+
+      expect(res.eligible).toBe(false);
+      expect(res.verificationMode).toBe('GPS_ONLY');
+      expect(res.requiresClassVote).toBe(false);
+      expect(res.gpsEnforced).toBe(true);
+    });
+
+    it('vote on WAITING_FOR_GPS enforces GPS geofence, anchors missing geo estimation, locks class, and triggers consensus', async () => {
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-gps-2',
+          status: CandidateStatus.WAITING_FOR_GPS,
+          predictedSignTypeId: 99,
+          selectedSignTypeId: 99,
+          reviewRound: 2,
+          votesCount: 0,
+          submission: { surveyorId: 'surveyor-1' },
+        }),
+        update: jest.fn().mockResolvedValue(undefined),
+      } as any;
+      const reviewRepo = {
+        findOne: jest.fn().mockResolvedValue(null),
+        create: jest.fn((dto: any) => dto),
+        save: jest.fn(async (row: any) => ({ ...row, id: 'gps-rev-1' })),
+      } as any;
+      const consensusService = {
+        evaluate: jest.fn().mockResolvedValue(null),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([]), // No prior candidate_geo_estimations row
+      } as any;
+      const questClaimRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'claim-gps-1',
+          reviewerId: 'rev-1',
+          targetType: 'CANDIDATE_VALIDATION',
+          targetId: 'cand-gps-2',
+          status: 'CLAIMED',
+          expiresAt: new Date(Date.now() + 60_000),
+          timeLimitMinutes: 120,
+        }),
+        save: jest.fn(async (c: any) => c),
+      } as any;
+      const paramService = {
+        getBoolean: jest.fn().mockResolvedValue(false),
+        getNumber: jest.fn().mockResolvedValue(50.0),
+      } as any;
+
+      const service = new ReviewsService(
+        candidateRepo,
+        reviewRepo,
+        {} as any,
+        consensusService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        dataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaimRepo,
+        paramService,
+      );
+
+      await expect(
+        service.vote('rev-1', 'cand-gps-2', { vote: 1, questClaimId: 'claim-gps-1' }, true),
+      ).rejects.toThrow('Physical coordinates (latitude, longitude) are required');
+
+      const res = await service.vote(
+        'rev-1',
+        'cand-gps-2',
+        {
+          vote: 1,
+          suggestedSignTypeId: 123, // must be ignored/locked on WAITING_FOR_GPS
+          latitude: 10.7769,
+          longitude: 106.7009,
+          questClaimId: 'claim-gps-1',
+        },
+        true,
+      );
+
+      expect(res.review.id).toBe('gps-rev-1');
+      expect(reviewRepo.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          suggestedSignTypeId: null,
+          reviewRound: 2,
+          questClaimId: 'claim-gps-1',
+        }),
+      );
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO candidate_geo_estimations'),
+        ['cand-gps-2', 106.7009, 10.7769],
+      );
+      expect(candidateRepo.update).toHaveBeenCalledWith(
+        'cand-gps-2',
+        expect.objectContaining({ votesCount: 1 }),
+      );
+      expect(consensusService.evaluate).toHaveBeenCalledWith('cand-gps-2');
+    });
+
+    it('reads reviewer.gps_verification_required_count dynamically in queue and getCandidateDetail', async () => {
+      const gpsCandidate = {
+        id: 'cand-gps-cfg',
+        status: CandidateStatus.WAITING_FOR_GPS,
+        predictedSignTypeId: 99,
+        selectedSignTypeId: 99,
+        possibleSigns: [{ id: 99, signCode: 'P.140', nameVi: 'Biển mới', nameEn: 'New sign', score: 0.9 }],
+      };
+      const regularCandidate = {
+        id: 'cand-reg-cfg',
+        status: CandidateStatus.PENDING_REVIEW,
+        predictedSignTypeId: 102,
+        possibleSigns: [{ id: 102, signCode: 'P.102', nameVi: 'Cấm đi ngược chiều', nameEn: 'No entry', score: 0.9 }],
+      };
+
+      const query = {
+        addOrderBy: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([[gpsCandidate, regularCandidate], 2]),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+      } as unknown as SelectQueryBuilder<UnverifiedSignCandidate>;
+
+      const candidates = {
+        createQueryBuilder: jest.fn().mockReturnValue(query),
+        findOne: jest.fn().mockResolvedValue({ ...gpsCandidate }),
+        manager: { query: jest.fn().mockResolvedValue([]) },
+      } as unknown as Repository<UnverifiedSignCandidate>;
+
+      const reviews = {
+        count: jest.fn().mockResolvedValue(1),
+        find: jest.fn().mockResolvedValue([]),
+      } as unknown as Repository<CandidateReview>;
+
+      const paramService = {
+        getNumber: jest.fn(async (key: string, def: number) =>
+          key === 'reviewer.gps_verification_required_count' ? 5 : def,
+        ),
+        getBoolean: jest.fn().mockResolvedValue(false),
+      } as any;
+
+      const service = new ReviewsService(
+        candidates,
+        reviews,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService,
+      );
+
+      const queueRes = await service.queue('rev-1', 1, 20);
+      expect((queueRes.items[0] as any).requiredGpsVerifications).toBe(5);
+      expect((queueRes.items[1] as any).requiredGpsVerifications).toBeNull();
+
+      const detailRes = await service.getCandidateDetail('cand-gps-cfg');
+      expect(detailRes.requiredGpsVerifications).toBe(5);
+      expect((detailRes.candidate as any).requiredGpsVerifications).toBe(5);
     });
   });
 });

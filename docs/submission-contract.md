@@ -8,7 +8,7 @@ A submission is created before any media upload. It remains editable while its s
 | Submission type | Required media | Allowed coordinate sources |
 |---|---|---|
 | `SINGLE_IMAGE` | `IMAGE` | `IMAGE_EXIF`, `DEVICE_GPS`, `MANUAL` |
-| `VIDEO_GPX` | `VIDEO`, `GPX` | `GPX_FILE` |
+| `VIDEO_GPX` | `VIDEO`, `GPX` | `FILE_GPX` |
 | `LIVE_TRIP` | `VIDEO` | `LIVE_STREAM` |
 
 ## Lifecycle

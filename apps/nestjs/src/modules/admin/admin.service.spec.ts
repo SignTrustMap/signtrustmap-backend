@@ -3,6 +3,11 @@ import { NotFoundException, BadRequestException } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { User } from '../auth/infrastructure/persistence/user.entity';
 import { AuditLog } from './audit-log.entity';
+import { SignLifecycleEvent } from '../sign-map/infrastructure/persistence/sign-lifecycle-event.entity';
+import { VerifiedSignOrmEntity } from '../sign-map/infrastructure/persistence/verified-sign.orm-entity';
+import { RouteClassification } from '../revalidation/infrastructure/persistence/route-classification.entity';
+import { TrafficSignType } from '../catalog/traffic-sign-type.entity';
+import { FreshnessRule } from '../revalidation/infrastructure/persistence/freshness-rule.entity';
 
 describe('AdminService', () => {
   let service: AdminService;
@@ -16,6 +21,7 @@ describe('AdminService', () => {
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
       orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
       skip: jest.fn().mockReturnThis(),
       take: jest.fn().mockReturnThis(),
       getManyAndCount: jest.fn(),
@@ -62,6 +68,7 @@ describe('AdminService', () => {
       ]);
 
       const result = await service.listUsers({});
+      expect(mockUserQueryBuilder.orderBy).toHaveBeenCalledWith('u.createdAt', 'DESC');
       expect(result.total).toBe(2);
       expect(result.items.length).toBe(2);
       expect(result.page).toBe(1);
@@ -74,6 +81,22 @@ describe('AdminService', () => {
       expect(result.items[0].statistics.surveys.rejected).toBe(0);
       expect(result.items[0].statistics.surveys.failed).toBe(0);
       expect(result.items[0].statistics.surveys.noSignsDetected).toBe(0);
+    });
+
+    it('sorts the query with a stable tie-breaker before applying pagination', async () => {
+      mockUserQueryBuilder.getManyAndCount.mockResolvedValueOnce([[], 0]);
+
+      await service.listUsers({ sortBy: 'fullName', sortOrder: 'asc', page: 2, pageSize: 10 });
+
+      expect(mockUserQueryBuilder.orderBy).toHaveBeenCalledWith('u.fullName', 'ASC');
+      expect(mockUserQueryBuilder.addOrderBy).toHaveBeenCalledWith('u.id', 'ASC');
+      expect(mockUserQueryBuilder.skip).toHaveBeenCalledWith(10);
+      expect(mockUserQueryBuilder.take).toHaveBeenCalledWith(10);
+    });
+
+    it.each([{ sortBy: 'unsupported' }, { sortOrder: 'sideways' }])('rejects invalid sorting options %o', async (query) => {
+      await expect(service.listUsers(query)).rejects.toThrow(BadRequestException);
+      expect(mockUserQueryBuilder.getManyAndCount).not.toHaveBeenCalled();
     });
 
     it('omits statistics when includeStats is false', async () => {
@@ -209,6 +232,216 @@ describe('AdminService', () => {
     });
   });
 
+  describe('deleteSign', () => {
+    const signId = '5d69460d-56b3-46e4-b911-8d0671ddf729';
+    const adminId = '7ac8ae58-8411-4d10-8dd4-5a8151a544b2';
+    const signs = { update: jest.fn(), existsBy: jest.fn() };
+    const manager = { getRepository: jest.fn().mockReturnValue(signs), save: jest.fn() };
+
+    beforeEach(() => {
+      signs.update.mockReset();
+      signs.existsBy.mockReset();
+      manager.save.mockReset();
+      dataSource.transaction = jest.fn((run) => run(manager));
+    });
+
+    it('sets the deletion flag and records who deleted the sign in the same transaction', async () => {
+      signs.update.mockResolvedValue({ affected: 1 });
+
+      await service.deleteSign(signId, adminId, '127.0.0.1');
+
+      expect(signs.update).toHaveBeenCalledWith(
+        { id: signId, isDeleted: false },
+        { isDeleted: true, updatedAt: expect.any(Date) },
+      );
+      expect(manager.save).toHaveBeenCalledWith(AuditLog, expect.objectContaining({
+        action: 'SOFT_DELETE_VERIFIED_SIGN',
+        resourceId: signId,
+        userId: adminId,
+        ipAddress: '127.0.0.1',
+      }));
+    });
+
+    it('accepts a repeated deletion without adding an audit entry', async () => {
+      signs.update.mockResolvedValue({ affected: 0 });
+      signs.existsBy.mockResolvedValue(true);
+
+      await expect(service.deleteSign(signId, adminId)).resolves.toBeUndefined();
+      expect(signs.existsBy).toHaveBeenCalledWith({ id: signId, isDeleted: true });
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+
+    it('returns not found for an unknown sign', async () => {
+      signs.update.mockResolvedValue({ affected: 0 });
+      signs.existsBy.mockResolvedValue(false);
+
+      await expect(service.deleteSign(signId, adminId)).rejects.toThrow(NotFoundException);
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('updateSignFreshness', () => {
+    const signId = '5d69460d-56b3-46e4-b911-8d0671ddf729';
+    const adminId = '7ac8ae58-8411-4d10-8dd4-5a8151a544b2';
+    const signs = { findOne: jest.fn(), update: jest.fn() };
+    const routeClasses = { find: jest.fn() };
+    const signTypes = { findOne: jest.fn() };
+    const freshnessRules = { find: jest.fn() };
+    const manager = {
+      getRepository: jest.fn((entity) => {
+        if (entity === VerifiedSignOrmEntity) return signs;
+        if (entity === RouteClassification) return routeClasses;
+        if (entity === TrafficSignType) return signTypes;
+        if (entity === FreshnessRule) return freshnessRules;
+        return signs;
+      }),
+      save: jest.fn(),
+    };
+
+    beforeEach(() => {
+      signs.findOne.mockReset();
+      signs.update.mockReset();
+      routeClasses.find.mockReset();
+      signTypes.findOne.mockReset();
+      freshnessRules.find.mockReset();
+      manager.save.mockReset();
+      dataSource.transaction = jest.fn((run) => run(manager));
+    });
+
+    it('updates freshness score, shifts lastVerifiedAt using resolved lifetime, and writes audit & lifecycle records', async () => {
+      const previousLastVerifiedAt = new Date('2026-10-01T00:00:00Z');
+      signs.findOne.mockResolvedValue({
+        id: signId,
+        signTypeId: 12,
+        freshnessScore: 0.9,
+        status: 'ACTIVE',
+        lastVerifiedAt: previousLastVerifiedAt,
+        routeClassificationId: null,
+        roadName: 'Nguyen Hue',
+        updatedAt: previousLastVerifiedAt,
+      });
+      routeClasses.find.mockResolvedValue([
+        { id: 1, roadType: 'URBAN', defaultLifetimeDays: 30 },
+        { id: 2, roadType: 'HIGHWAY', defaultLifetimeDays: 180 },
+      ]);
+      signTypes.findOne.mockResolvedValue({
+        id: 12,
+        signCode: 'P.102',
+        categoryId: 3,
+        category: { nameEn: 'Prohibitory', nameVi: 'Bien cam' },
+      });
+      freshnessRules.find.mockResolvedValue([
+        { id: 1, signCategoryId: 3, freshnessPeriodDays: 20, isActive: true },
+      ]);
+      signs.update.mockResolvedValue({ affected: 1 });
+
+      const result = await service.updateSignFreshness(
+        signId,
+        { freshnessScore: 0.25, reason: 'Force revalidation check' },
+        adminId,
+        '127.0.0.1',
+      );
+
+      // l_max = min(URBAN 30d, category rule 20d) = 20d; age = (1 - 0.25) * 20d = 15d
+      const expectedAgeMs = 15 * 86_400_000;
+      const actualAgeMs = result.updatedAt.getTime() - result.lastVerifiedAt.getTime();
+      expect(actualAgeMs).toBe(expectedAgeMs);
+
+      expect(signs.update).toHaveBeenCalledWith(
+        { id: signId, isDeleted: false },
+        {
+          freshnessScore: 0.25,
+          lastVerifiedAt: result.lastVerifiedAt,
+          updatedAt: result.updatedAt,
+        },
+      );
+      expect(manager.save).toHaveBeenCalledWith(
+        SignLifecycleEvent,
+        expect.objectContaining({
+          verifiedSignId: signId,
+          eventType: 'FRESHNESS_ADJUSTED',
+          triggeredBy: adminId,
+          note: 'Admin adjusted freshness score from 0.9 to 0.25 (lifetime=20d): Force revalidation check',
+        }),
+      );
+      expect(manager.save).toHaveBeenCalledWith(
+        AuditLog,
+        expect.objectContaining({
+          action: 'UPDATE_VERIFIED_SIGN_FRESHNESS',
+          resourceName: 'verified_traffic_signs',
+          resourceId: signId,
+          userId: adminId,
+          oldValues: {
+            freshness_score: 0.9,
+            last_verified_at: previousLastVerifiedAt,
+          },
+          newValues: {
+            freshness_score: 0.25,
+            last_verified_at: result.lastVerifiedAt,
+            lifetime_days: 20,
+            reason: 'Force revalidation check',
+          },
+          ipAddress: '127.0.0.1',
+        }),
+      );
+      expect(result).toEqual({
+        id: signId,
+        previousFreshnessScore: 0.9,
+        freshnessScore: 0.25,
+        previousLastVerifiedAt,
+        lastVerifiedAt: expect.any(Date),
+        lifetimeDays: 20,
+        status: 'ACTIVE',
+        updatedAt: expect.any(Date),
+      });
+    });
+
+    it('uses explicit routeClassificationId lifetime when present and no shorter freshness rule applies', async () => {
+      const previousLastVerifiedAt = new Date('2026-10-01T00:00:00Z');
+      signs.findOne.mockResolvedValue({
+        id: signId,
+        signTypeId: 12,
+        freshnessScore: 1,
+        status: 'ACTIVE',
+        lastVerifiedAt: previousLastVerifiedAt,
+        routeClassificationId: 2,
+        roadName: 'Local Road',
+        updatedAt: previousLastVerifiedAt,
+      });
+      routeClasses.find.mockResolvedValue([
+        { id: 1, roadType: 'URBAN', defaultLifetimeDays: 30 },
+        { id: 2, roadType: 'HIGHWAY', defaultLifetimeDays: 180 },
+      ]);
+      signTypes.findOne.mockResolvedValue({
+        id: 12,
+        signCode: 'P.102',
+        categoryId: 3,
+        category: { nameEn: 'Prohibitory', nameVi: 'Bien cam' },
+      });
+      freshnessRules.find.mockResolvedValue([]);
+      signs.update.mockResolvedValue({ affected: 1 });
+
+      const result = await service.updateSignFreshness(
+        signId,
+        { freshnessScore: 0.5 },
+        adminId,
+      );
+
+      expect(result.lifetimeDays).toBe(180);
+      expect(result.updatedAt.getTime() - result.lastVerifiedAt.getTime()).toBe(90 * 86_400_000);
+    });
+
+    it('throws NotFoundException when sign does not exist or is soft-deleted', async () => {
+      signs.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.updateSignFreshness(signId, { freshnessScore: 0.5 }, adminId),
+      ).rejects.toThrow(NotFoundException);
+      expect(signs.update).not.toHaveBeenCalled();
+      expect(manager.save).not.toHaveBeenCalled();
+    });
+  });
+
   describe('exportSigns', () => {
     it('returns raw rows when format is json', async () => {
       const mockRows = [{ id: 's1', sign_code: 'W.201', location: 'POINT(106 10)' }];
@@ -315,6 +548,37 @@ describe('AdminService', () => {
       expect(result.approvalThreshold).toBe(3.0);
       expect(result.minVotesRequired).toBe(5);
     });
+
+    it('normalizes legacy positive rejection_threshold in getConsensusConfig and rejects non-negative values on update', async () => {
+      dataSource.query.mockResolvedValueOnce([
+        {
+          id: 1,
+          approval_threshold: 0.7,
+          rejection_threshold: 0.3,
+          min_votes_required: 3,
+          alpha_smoothing_factor: 0.1,
+          weight_correct: 1.0,
+          penalty_false: 2.0,
+          min_sample_baseline: 5,
+          min_reliability_threshold: 50.0,
+          consecutive_error_limit: 3,
+          suspension_cooldown_days: 7,
+          provisional_vote_weight: 0.5,
+          is_active: true,
+        },
+      ]);
+
+      const cfg = await service.getConsensusConfig();
+      expect(cfg.rejectionThreshold).toBe(-0.3);
+
+      await expect(
+        service.updateConsensusConfig({ rejectionThreshold: 0.3 }, 'admin-1'),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.updateConsensusConfig({ rejectionThreshold: 0 }, 'admin-1'),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 
   describe('getRouteMatrix & updateRouteMatrix', () => {
@@ -397,7 +661,7 @@ describe('AdminService', () => {
       expect(res.features[0].properties.signCode).toBe('P.102');
       expect(res.features[0].geometry.coordinates).toEqual([106.70, 10.77]);
       expect(dataSource.query).toHaveBeenCalledWith(
-        expect.stringContaining('WHERE v.status = $1'),
+        expect.stringMatching(/WHERE v\.is_deleted = FALSE\s+AND v\.status = \$1/),
         ['ACTIVE'],
       );
     });
@@ -1092,6 +1356,543 @@ describe('AdminService', () => {
       expect(result.provisionalMinReliabilityThreshold).toBe(35.0);
       expect(result.provisionalConsecutiveErrorLimit).toBe(2);
       expect(result.provisionalAutoBanEnabled).toBe(true);
+    });
+
+    it('reads and updates gpsVerificationRequiredCount and syncs system parameter when paramService is present', async () => {
+      const paramService = {
+        getNumber: jest.fn().mockResolvedValue(5),
+        update: jest.fn().mockResolvedValue(undefined),
+      };
+      const svcWithParams = new AdminService(
+        dataSource as unknown as DataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService as any,
+      );
+
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            id: 1,
+            approval_threshold: 2.0,
+            rejection_threshold: -2.0,
+            min_votes_required: 3,
+            gps_verification_required_count: 3,
+            max_votes_limit: 9,
+            alpha_smoothing_factor: 0.1,
+            weight_correct: 1.0,
+            penalty_false: 2.0,
+            min_sample_baseline: 5,
+            min_reliability_threshold: 50.0,
+            consecutive_error_limit: 3,
+            suspension_cooldown_days: 7,
+            provisional_vote_weight: 0.5,
+            is_active: true,
+          },
+        ])
+        .mockResolvedValueOnce([]) // deactivate previous
+        .mockResolvedValueOnce([
+          {
+            id: 4,
+            approval_threshold: 2.0,
+            rejection_threshold: -2.0,
+            min_votes_required: 3,
+            gps_verification_required_count: 6,
+            max_votes_limit: 9,
+            alpha_smoothing_factor: 0.1,
+            weight_correct: 1.0,
+            penalty_false: 2.0,
+            min_sample_baseline: 5,
+            min_reliability_threshold: 50.0,
+            consecutive_error_limit: 3,
+            suspension_cooldown_days: 7,
+            provisional_vote_weight: 0.5,
+            created_by: 'admin-uuid-1',
+            is_active: true,
+            effective_from: new Date(),
+          },
+        ])
+        .mockResolvedValueOnce([]); // audit log
+
+      const result = await svcWithParams.updateConsensusConfig(
+        { gpsVerificationRequiredCount: 6, reason: 'Increase GPS checks' },
+        'admin-uuid-1',
+        '127.0.0.1',
+      );
+
+      expect(result.gpsVerificationRequiredCount).toBe(6);
+      expect(paramService.getNumber).toHaveBeenCalledWith('reviewer.gps_verification_required_count', 3);
+      expect(paramService.update).toHaveBeenCalledWith(
+        'reviewer.gps_verification_required_count',
+        '6',
+        'Increase GPS checks',
+        'admin-uuid-1',
+        '127.0.0.1',
+        null,
+      );
+    });
+  });
+
+  describe('banned user report bounty release integration', () => {
+    it('releases open reports of a banned user onto the bounty board in updateUserStatus and skips on SUSPENDED', async () => {
+      const moderationService = {
+        releaseReportsForBannedUsers: jest.fn().mockResolvedValue({
+          rejectedReports: 2,
+          createdBountyCandidates: 2,
+        }),
+      };
+      const svcWithMod = new AdminService(
+        dataSource as unknown as DataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        moderationService as any,
+      );
+
+      dataSource.query
+        .mockResolvedValueOnce([{ id: 'u-suspend', status: 'ACTIVE' }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      await svcWithMod.updateUserStatus('u-suspend', 'SUSPENDED', 'Cooldown', 'admin-1');
+      expect(moderationService.releaseReportsForBannedUsers).not.toHaveBeenCalled();
+
+      dataSource.query
+        .mockResolvedValueOnce([{ id: 'u-ban', status: 'ACTIVE' }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      await svcWithMod.updateUserStatus('u-ban', 'BANNED', 'Spam reports', 'admin-1', '127.0.0.1');
+      expect(moderationService.releaseReportsForBannedUsers).toHaveBeenCalledWith(['u-ban'], {
+        reason: 'Spam reports',
+        actorId: 'admin-1',
+      });
+    });
+
+    it('releases open reports for all banned accounts during executeBanWave', async () => {
+      const moderationService = {
+        releaseReportsForBannedUsers: jest.fn().mockResolvedValue({
+          rejectedReports: 1,
+          createdBountyCandidates: 1,
+        }),
+      };
+      const svcWithMod = new AdminService(
+        dataSource as unknown as DataSource,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        moderationService as any,
+      );
+
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            id: 'u-wave-1',
+            email: 'w1@stm.dev',
+            full_name: 'Wave One',
+            old_status: 'ACTIVE',
+            reliability_score: 15,
+            total_reviews: 4,
+            consecutive_errors: 3,
+            is_provisional: true,
+          },
+          {
+            id: 'u-wave-2',
+            email: 'w2@stm.dev',
+            full_name: 'Wave Two',
+            old_status: 'ACTIVE',
+            reliability_score: 20,
+            total_reviews: 5,
+            consecutive_errors: 2,
+            is_provisional: false,
+          },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+
+      await svcWithMod.executeBanWave(
+        { reliabilityThreshold: 35, reason: 'Ban wave cleanup' },
+        'admin-1',
+        '10.0.0.1',
+      );
+
+      expect(moderationService.releaseReportsForBannedUsers).toHaveBeenCalledWith(
+        ['u-wave-1', 'u-wave-2'],
+        {
+          reason: 'Ban wave cleanup',
+          actorId: 'admin-1',
+        },
+      );
+    });
+  });
+
+  describe('listSignsNeedingRevalidation', () => {
+    it('returns paginated stale signs enriched with sign type, route classification, revalidation task, evidences, and active claims', async () => {
+      const futureExpiry = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            total: 1,
+            stale_count: 1,
+            inactive_count: 0,
+            revalidation_required_count: 0,
+            with_active_task_count: 1,
+            without_active_task_count: 0,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'vsign-stale-1',
+            origin_candidate_id: 'cand-1',
+            sign_type_id: 3,
+            status: 'STALE',
+            freshness_score: 0.12,
+            confirmation_count: 2,
+            last_verified_at: '2026-09-01T00:00:00Z',
+            days_since_last_verified: 95.42,
+            effective_lifetime_days: 90,
+            lifetime_multiplier: 1.0,
+            degraded_consensus_ratio: null,
+            sign_crop_url: 'crops/vsign-stale-1.jpg',
+            traffic_direction: 90,
+            cardinal_direction: 'E',
+            commune_code: '26734',
+            road_name: 'Đường Lê Lợi',
+            display_address: 'Đường Lê Lợi, Phường Bến Thành',
+            latitude: 10.7769,
+            longitude: 106.7009,
+            created_at: '2026-06-01T00:00:00Z',
+            updated_at: '2026-12-01T00:00:00Z',
+            sign_code: 'P.102',
+            sign_slug: 'NO_ENTRY',
+            sign_name_vi: 'Cấm đi ngược chiều',
+            sign_name_en: 'No entry',
+            representative_image_url: 'https://s3.signmap.site/rep/P.102.svg',
+            category_id: 6,
+            category_code: 'PROHIBITION',
+            category_name_vi: 'Biển báo cấm',
+            category_name_en: 'Prohibition',
+            route_classification_id: 2,
+            route_classification_name: 'Provincial Roads',
+            route_road_type: 'PROVINCIAL',
+            route_default_lifetime_days: 90,
+            route_revalidation_threshold_days: 21,
+            task_id: 'rtask-1',
+            task_status: 'EVALUATING',
+            task_priority: 'HIGH',
+            task_urgency: 0.88,
+            task_reward_credits: 25,
+            task_votes_count: 1,
+            task_is_promoted: true,
+            task_promoted_at: '2026-12-02T00:00:00Z',
+            task_created_at: '2026-12-01T00:00:00Z',
+            task_expired_at: '2026-12-10T00:00:00Z',
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'ev-1',
+            task_id: 'rtask-1',
+            user_id: 'surv-1',
+            media_url: 'media/ev-1.jpg',
+            evidence_type: 'STILL_ACTIVE',
+            submitted_at: '2026-12-03T00:00:00Z',
+            submitter_name: 'Surveyor A',
+            submitter_email: 'surv@stm.dev',
+          },
+        ])
+        .mockResolvedValueOnce([{ task_id: 'rtask-1', decision_count: 1 }])
+        .mockResolvedValueOnce([
+          {
+            id: 'claim-r1',
+            target_id: 'rtask-1',
+            reviewer_id: 'rev-1',
+            status: 'CLAIMED',
+            claimed_at: '2026-12-05T00:00:00Z',
+            expires_at: futureExpiry,
+            base_reward_credits: 25,
+            escalated_bonus_credits: 0,
+            reviewer_name: 'Reviewer One',
+            reviewer_email: 'rev1@stm.dev',
+          },
+        ]);
+
+      const result = await service.listSignsNeedingRevalidation({
+        status: 'STALE',
+        hasActiveTask: true,
+        page: 1,
+        pageSize: 20,
+      });
+
+      expect(result.total).toBe(1);
+      expect(result.summary).toEqual({
+        totalNeedsRevalidation: 1,
+        staleCount: 1,
+        inactiveCount: 0,
+        revalidationRequiredCount: 0,
+        withActiveTaskCount: 1,
+        withoutActiveTaskCount: 0,
+      });
+      expect(result.items).toHaveLength(1);
+      expect(result.items[0]).toMatchObject({
+        id: 'vsign-stale-1',
+        status: 'STALE',
+        freshnessScore: 0.12,
+        daysSinceLastVerified: 95.4,
+        signType: { id: 3, signCode: 'P.102', representativeImageUrl: 'https://s3.signmap.site/rep/P.102.svg' },
+        routeClassification: { id: 2, roadType: 'PROVINCIAL', defaultLifetimeDays: 90 },
+        revalidationTask: {
+          id: 'rtask-1',
+          status: 'EVALUATING',
+          evidenceCount: 1,
+          decisionCount: 1,
+          activeClaimsCount: 1,
+        },
+      });
+      expect(result.items[0].revalidationTask?.evidences).toHaveLength(1);
+      expect(result.items[0].revalidationTask?.activeClaims[0]).toMatchObject({
+        claimId: 'claim-r1',
+        reviewerId: 'rev-1',
+        reviewerName: 'Reviewer One',
+      });
+    });
+
+    it('rejects invalid sortBy or sortOrder', async () => {
+      await expect(service.listSignsNeedingRevalidation({ sortBy: 'invalidField' })).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(service.listSignsNeedingRevalidation({ sortOrder: 'sideways' })).rejects.toThrow(
+        BadRequestException,
+      );
+    });
+  });
+
+  describe('listBountyBoard', () => {
+    it('returns unified bounty board quests with rewards, active claims, submitters, and recent reviews', async () => {
+      const futureExpiry = new Date(Date.now() + 3600_000).toISOString();
+      dataSource.query
+        .mockResolvedValueOnce([
+          {
+            total: 2,
+            candidate_quests_count: 1,
+            revalidation_quests_count: 1,
+            promoted_count: 1,
+            claimed_quests_count: 1,
+            total_active_claims: 2,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            target_type: 'CANDIDATE_VALIDATION',
+            target_id: 'cand-b1',
+            target_status: 'IN_CONSENSUS',
+            is_promoted: true,
+            promoted_at: '2026-12-04T00:00:00Z',
+            created_at: '2026-12-03T00:00:00Z',
+            base_reward_credits: 10,
+            escalated_bonus_credits: 5,
+            total_reward_credits: 15,
+            votes_count: 1,
+            required_votes: 3,
+            review_round: 1,
+            active_learning_priority: 0.75,
+            priority: null,
+            urgency: 0,
+            expired_at: null,
+            submission_id: 'sub-b1',
+            verified_sign_id: null,
+            sign_crop_url: 'crops/cand-b1.jpg',
+            best_frame_url: 'frames/cand-b1.jpg',
+            confidence_score: 0.89,
+            spatial_confidence: 'HIGH',
+            freshness_score: null,
+            latitude: 10.77,
+            longitude: 106.7,
+            road_name: null,
+            display_address: null,
+            traffic_direction: 180,
+            cardinal_direction: 'S',
+            sign_type_id: 1,
+            sign_code: 'W.224',
+            sign_slug: 'PEDESTRIAN_CROSSING',
+            sign_name_vi: 'Đoạn đường người đi bộ cắt ngang',
+            sign_name_en: 'Pedestrian crossing',
+            representative_image_url: 'https://s3.signmap.site/rep/W.224.svg',
+            category_id: 2,
+            category_code: 'WARNING',
+            category_name_vi: 'Biển báo nguy hiểm',
+            category_name_en: 'Warning',
+            active_claims_count: 2,
+          },
+          {
+            target_type: 'REVALIDATION_TASK',
+            target_id: 'task-b1',
+            target_status: 'EVALUATING',
+            is_promoted: false,
+            promoted_at: null,
+            created_at: '2026-12-02T00:00:00Z',
+            base_reward_credits: 20,
+            escalated_bonus_credits: 0,
+            total_reward_credits: 20,
+            votes_count: 0,
+            required_votes: 3,
+            review_round: null,
+            active_learning_priority: null,
+            priority: 'HIGH',
+            urgency: 0.9,
+            expired_at: '2026-12-12T00:00:00Z',
+            submission_id: null,
+            verified_sign_id: 'vsign-b1',
+            sign_crop_url: 'crops/vsign-b1.jpg',
+            best_frame_url: null,
+            confidence_score: null,
+            spatial_confidence: null,
+            freshness_score: 0.15,
+            latitude: 10.78,
+            longitude: 106.71,
+            road_name: 'Nguyễn Huệ',
+            display_address: 'Nguyễn Huệ, Quận 1',
+            traffic_direction: 0,
+            cardinal_direction: 'N',
+            sign_type_id: 3,
+            sign_code: 'P.102',
+            sign_slug: 'NO_ENTRY',
+            sign_name_vi: 'Cấm đi ngược chiều',
+            sign_name_en: 'No entry',
+            representative_image_url: null,
+            category_id: 6,
+            category_code: 'PROHIBITION',
+            category_name_vi: 'Biển báo cấm',
+            category_name_en: 'Prohibition',
+            active_claims_count: 0,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'claim-1',
+            target_type: 'CANDIDATE_VALIDATION',
+            target_id: 'cand-b1',
+            reviewer_id: 'rev-1',
+            status: 'CLAIMED',
+            claimed_at: '2026-12-05T00:00:00Z',
+            expires_at: futureExpiry,
+            base_reward_credits: 10,
+            escalated_bonus_credits: 5,
+            reviewer_name: 'Rev 1',
+            reviewer_email: 'rev1@stm.dev',
+          },
+          {
+            id: 'claim-2',
+            target_type: 'CANDIDATE_VALIDATION',
+            target_id: 'cand-b1',
+            reviewer_id: 'rev-2',
+            status: 'CLAIMED',
+            claimed_at: '2026-12-05T00:05:00Z',
+            expires_at: futureExpiry,
+            base_reward_credits: 10,
+            escalated_bonus_credits: 5,
+            reviewer_name: 'Rev 2',
+            reviewer_email: 'rev2@stm.dev',
+          },
+        ])
+        .mockResolvedValueOnce([
+          { target_id: 'cand-b1', user_id: 'surv-1', full_name: 'Surveyor 1', email: 's1@stm.dev' },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'cr-1',
+            target_id: 'cand-b1',
+            reviewer_id: 'rev-0',
+            vote: 1,
+            suggested_sign_type_id: 1,
+            review_round: 1,
+            created_at: '2026-12-04T01:00:00Z',
+            reviewer_name: 'Rev 0',
+            reviewer_email: 'rev0@stm.dev',
+          },
+        ])
+        .mockResolvedValueOnce([
+          { target_id: 'task-b1', user_id: 'surv-2', full_name: 'Surveyor 2', email: 's2@stm.dev' },
+        ])
+        .mockResolvedValueOnce([]);
+
+      const result = await service.listBountyBoard({ page: 1, pageSize: 20 });
+
+      expect(result.total).toBe(2);
+      expect(result.summary).toEqual({
+        totalQuests: 2,
+        candidateQuestsCount: 1,
+        revalidationQuestsCount: 1,
+        promotedCount: 1,
+        claimedQuestsCount: 1,
+        totalActiveClaims: 2,
+      });
+      expect(result.items[0]).toMatchObject({
+        targetType: 'CANDIDATE_VALIDATION',
+        targetId: 'cand-b1',
+        totalRewardCredits: 15,
+        remainingVotesNeeded: 2,
+        activeClaimsCount: 2,
+        reviewsCount: 1,
+      });
+      expect(result.items[0].activeClaims).toHaveLength(2);
+      expect(result.items[0].submitters).toEqual([
+        { userId: 'surv-1', fullName: 'Surveyor 1', email: 's1@stm.dev' },
+      ]);
+      expect(result.items[1]).toMatchObject({
+        targetType: 'REVALIDATION_TASK',
+        targetId: 'task-b1',
+        verificationMode: 'REVALIDATION',
+        freshnessScore: 0.15,
+        roadName: 'Nguyễn Huệ',
+      });
+    });
+
+    it('searches across target_id, submission_id, and verified_sign_id', async () => {
+      dataSource.query
+        .mockResolvedValueOnce([{ total: 0 }])
+        .mockResolvedValueOnce([]);
+
+      await service.listBountyBoard({ search: '6e19d8b7-0b8e-58b6-aa5a-9d' });
+
+      const [summarySql, summaryParams] = dataSource.query.mock.calls[0];
+      expect(summarySql).toContain('b.target_id::text ILIKE $1');
+      expect(summarySql).toContain('b.submission_id::text ILIKE $1');
+      expect(summarySql).toContain('b.verified_sign_id::text ILIKE $1');
+      expect(summaryParams).toEqual(['%6e19d8b7-0b8e-58b6-aa5a-9d%']);
+    });
+
+    it('rejects invalid targetType, sortBy, or sortOrder', async () => {
+      await expect(service.listBountyBoard({ targetType: 'INVALID' })).rejects.toThrow(BadRequestException);
+      await expect(service.listBountyBoard({ sortBy: 'nope' })).rejects.toThrow(BadRequestException);
+      await expect(service.listBountyBoard({ sortOrder: 'up' })).rejects.toThrow(BadRequestException);
     });
   });
 });

@@ -11,6 +11,7 @@ import {
   TaskPriority,
   TaskStatus,
 } from '../infrastructure/persistence/revalidation-task.entity';
+import { QuestClaimStatus, QuestTargetType } from '../../reviews/infrastructure/persistence/reviewer-quest-claim.entity';
 import { RevalidationService } from './revalidation.service';
 
 describe('RevalidationService', () => {
@@ -287,6 +288,47 @@ describe('RevalidationService', () => {
       );
     });
 
+    it('accepts STILL_ACTIVE (no change) evidence without mediaUrl or uploaded file', async () => {
+      const { service, query } = proximityHarness(15);
+      const result = await service.submitEvidence('task-id', 'surveyor-id', {
+        latitude: 21.02851,
+        longitude: 105.83419,
+        evidenceType: 'STILL_ACTIVE',
+      });
+      expect(result.evidenceType).toBe('STILL_ACTIVE');
+      expect(result.mediaUrl).toBeNull();
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO revalidation_evidences'),
+        expect.arrayContaining(['task-id', 'surveyor-id', null, 'STILL_ACTIVE']),
+      );
+    });
+
+    it('accepts REMOVED evidence without mediaUrl or uploaded file', async () => {
+      const { service, query } = proximityHarness(15);
+      const result = await service.submitEvidence('task-id', 'surveyor-id', {
+        latitude: 21.02851,
+        longitude: 105.83419,
+        evidenceType: 'REMOVED',
+      });
+      expect(result.evidenceType).toBe('REMOVED');
+      expect(result.mediaUrl).toBeNull();
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('INSERT INTO revalidation_evidences'),
+        expect.arrayContaining(['task-id', 'surveyor-id', null, 'REMOVED']),
+      );
+    });
+
+    it('rejects CHANGED evidence without mediaUrl or uploaded file', async () => {
+      const { service } = proximityHarness(15);
+      await expect(
+        service.submitEvidence('task-id', 'surveyor-id', {
+          latitude: 21.02851,
+          longitude: 105.83419,
+          evidenceType: 'CHANGED',
+        }),
+      ).rejects.toThrow('Provide mediaUrl or upload a file');
+    });
+
     it('rejects evidence farther than the max proximity', async () => {
       const { service } = proximityHarness(142);
       await expect(service.submitEvidence('task-id', 'surveyor-id', { latitude: 21.02851, longitude: 105.83419 }))
@@ -450,15 +492,17 @@ describe('RevalidationService', () => {
       expect(manager.save).not.toHaveBeenCalled();
     });
 
-    it('dispatches early classification when submitting evidence of type CHANGED', async () => {
+    it('queues a SINGLE_IMAGE AI pipeline submission when submitting evidence of type CHANGED', async () => {
       const { tasks, query } = proximityHarness(20);
-      const mockAiService = {
-        classifyEarly: jest.fn().mockResolvedValue({
-          status: 'success',
-          className: 'Stop',
-          confidence: 0.99,
-        }),
-      };
+      const txQuery = jest.fn(async (sql: string, _params: any[] = []) => {
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('COUNT(*)::int AS cnt')) {
+          return [{ cnt: 0 }];
+        }
+        return [];
+      });
       const service = new RevalidationService(
         tasks,
         { findOne: jest.fn().mockResolvedValue(null) } as unknown as Repository<RevalidationEvidence>,
@@ -466,7 +510,7 @@ describe('RevalidationService', () => {
         {
           query,
           transaction: jest.fn((callback: any) => callback({
-            query: jest.fn().mockResolvedValue([{ status: TaskStatus.EVALUATING }]),
+            query: txQuery,
             findOne: jest.fn().mockResolvedValue(null),
             create: jest.fn((_entity: any, value: any) => value),
             save: jest.fn(async (_entity: any, value: any) => value),
@@ -475,22 +519,160 @@ describe('RevalidationService', () => {
         {} as MinioStorageService,
         {} as WalletService,
         {} as NotificationsService,
-        undefined,
-        undefined,
-        mockAiService as any,
       );
       const result = await service.submitEvidence('task-id', 'surveyor-id', {
         latitude: 21.02851,
         longitude: 105.83419,
+        capturedAt: '2026-12-08T04:00:00.000Z',
+        headingDegrees: 90,
         mediaUrl: 'revalidation/task-id/changed-sign.jpg',
         evidenceType: 'CHANGED',
       });
       expect(result.evidenceType).toBe('CHANGED');
-      expect(mockAiService.classifyEarly).toHaveBeenCalledWith({
-        mediaUrl: 'https://s3.signmap.site/stm-sign-crops/revalidation/task-id/changed-sign.jpg',
-        signId: 'sign-id',
-        taskId: 'task-id',
+      expect(result.submissionId).toBeTruthy();
+
+      const submissionCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO survey_submissions'));
+      expect(submissionCall).toBeDefined();
+      expect(submissionCall![0]).toContain("'SINGLE_IMAGE'::submission_type");
+      expect(submissionCall![0]).toContain("'QUEUED'::submission_status");
+      expect(submissionCall![1][0]).toBe(result.submissionId);
+      expect(submissionCall![1][1]).toBe('surveyor-id');
+      expect(submissionCall![1][2]).toEqual(new Date('2026-12-08T04:00:00.000Z'));
+      expect(submissionCall![1][3]).toBe('E');
+      expect(submissionCall![1][4]).toContain('GPS: 21.02851, 105.83419');
+
+      const mediaCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO submission_media_files'));
+      expect(mediaCall).toBeDefined();
+      expect(mediaCall![1][1]).toBe(result.submissionId);
+      expect(mediaCall![1][2]).toBe('stm-sign-crops/revalidation/task-id/changed-sign.jpg');
+
+      const historyCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO submission_status_history'));
+      expect(historyCall).toBeDefined();
+      expect(historyCall![1][0]).toBe(result.submissionId);
+
+      const evidenceCall = txQuery.mock.calls.find(([sql]) => sql.includes('INSERT INTO revalidation_evidences'));
+      expect(evidenceCall).toBeDefined();
+      expect(evidenceCall![1][10]).toBe(result.submissionId);
+    });
+
+    it('does not queue an AI pipeline submission for STILL_ACTIVE evidence', async () => {
+      const { tasks, query } = proximityHarness(20);
+      const txQuery = jest.fn(async (sql: string) => {
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('COUNT(*)::int AS cnt')) {
+          return [{ cnt: 0 }];
+        }
+        return [];
       });
+      const service = new RevalidationService(
+        tasks,
+        { findOne: jest.fn().mockResolvedValue(null) } as unknown as Repository<RevalidationEvidence>,
+        {} as Repository<RevalidationDecision>,
+        {
+          query,
+          transaction: jest.fn((callback: any) => callback({
+            query: txQuery,
+            findOne: jest.fn().mockResolvedValue(null),
+            create: jest.fn((_entity: any, value: any) => value),
+            save: jest.fn(async (_entity: any, value: any) => value),
+          })),
+        } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+      const result = await service.submitEvidence('task-id', 'surveyor-id', {
+        latitude: 21.02851,
+        longitude: 105.83419,
+        mediaUrl: 'revalidation/task-id/active-sign.jpg',
+        evidenceType: 'STILL_ACTIVE',
+      });
+      expect(result.evidenceType).toBe('STILL_ACTIVE');
+      expect(result.submissionId).toBeNull();
+      expect(txQuery.mock.calls.some(([sql]) => sql.includes('INSERT INTO survey_submissions'))).toBe(false);
+    });
+
+    it('rejects direct voteOnEvidence for CHANGED evidence already routed through the AI pipeline', async () => {
+      const evidences = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'ev-changed-ai',
+          taskId: 'task-id',
+          userId: 'surveyor-id',
+          evidenceType: 'CHANGED',
+          submissionId: 'sub-ai-1',
+        }),
+      } as unknown as Repository<RevalidationEvidence>;
+      const service = new RevalidationService(
+        {} as Repository<RevalidationTask>,
+        evidences,
+        {} as Repository<RevalidationDecision>,
+        { query: jest.fn() } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+
+      await expect(
+        service.voteOnEvidence('ev-changed-ai', 'reviewer-1', { decision: 'CHANGED', suggestedSignTypeId: 12 }),
+      ).rejects.toThrow('This CHANGED evidence has been queued into the AI pipeline and must be reviewed through the candidate review queue');
+    });
+
+    it('excludes AI-routed CHANGED evidences (submission_id IS NOT NULL) from listEvidenceQueue', async () => {
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('COUNT(*)::int AS cnt')) return [{ cnt: 0 }];
+        return [];
+      });
+      const service = new RevalidationService(
+        {} as Repository<RevalidationTask>,
+        {} as Repository<RevalidationEvidence>,
+        {} as Repository<RevalidationDecision>,
+        { query } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+
+      await service.listEvidenceQueue('reviewer-1', 1, 20);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('ev.submission_id IS NULL'), ['reviewer-1']);
+    });
+
+    it('excludes AI-pipeline-handed-off EVALUATING tasks from default listTasks and listTasksInBbox', async () => {
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('COUNT(*)::int AS cnt')) return [{ cnt: 0 }];
+        return [];
+      });
+      const service = new RevalidationService(
+        {} as Repository<RevalidationTask>,
+        {} as Repository<RevalidationEvidence>,
+        {} as Repository<RevalidationDecision>,
+        { query } as unknown as DataSource,
+        {} as MinioStorageService,
+        {} as WalletService,
+        {} as NotificationsService,
+      );
+
+      await service.listTasks(1, 20);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('ev.submission_id IS NOT NULL'), []);
+
+      query.mockClear();
+      await service.listTasks(1, 20, undefined, 'distance', { lat: 10.83, lon: 106.81, radiusMeters: 15000 });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('ev.submission_id IS NOT NULL'),
+        [106.81, 10.83, 15000],
+      );
+
+      query.mockClear();
+      await service.listTasksInBbox({ minLat: 10.8, minLon: 106.8, maxLat: 10.9, maxLon: 106.9 });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('ev.submission_id IS NOT NULL'),
+        [106.8, 10.8, 106.9, 10.9],
+      );
+
+      query.mockClear();
+      await service.listTasks(1, 20, 'EVALUATING');
+      expect(query).not.toHaveBeenCalledWith(expect.stringContaining('ev.submission_id IS NOT NULL'), expect.anything());
     });
   });
 
@@ -1106,6 +1288,74 @@ describe('RevalidationService', () => {
       expect(result.bounty).toBe(90);
       expect(result.location).toEqual({ lat: 10.772, lon: 106.698 });
     });
+
+    it('returns sign trafficDirection and cardinalDirection from verified_traffic_signs', async () => {
+      const task = {
+        id: 'task-dir-1',
+        verifiedSignId: 'sign-dir-1',
+        rewardCredits: 40,
+        urgency: 0.5,
+        status: TaskStatus.OPEN,
+      } as RevalidationTask;
+      const tasks = {
+        findOne: jest.fn().mockResolvedValue(task),
+      } as unknown as Repository<RevalidationTask>;
+      const query = jest.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM revalidation_evidences')) return [];
+        if (sql.includes('FROM verified_traffic_signs')) {
+          return [{ lat: 10.772, lon: 106.698, traffic_direction: 135, cardinal_direction: 'SE' }];
+        }
+        return [];
+      });
+
+      const service = new RevalidationService(
+        tasks,
+        {} as any,
+        {} as any,
+        { query } as unknown as DataSource,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const result = await service.getTask('task-dir-1');
+      expect(result.trafficDirection).toBe(135);
+      expect(result.cardinalDirection).toBe('SE');
+    });
+
+    it('derives cardinalDirection from trafficDirection when cardinal_direction is null', async () => {
+      const task = {
+        id: 'task-dir-2',
+        verifiedSignId: 'sign-dir-2',
+        rewardCredits: 40,
+        urgency: 0.5,
+        status: TaskStatus.OPEN,
+      } as RevalidationTask;
+      const tasks = {
+        findOne: jest.fn().mockResolvedValue(task),
+      } as unknown as Repository<RevalidationTask>;
+      const query = jest.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM revalidation_evidences')) return [];
+        if (sql.includes('FROM verified_traffic_signs')) {
+          return [{ lat: 10.772, lon: 106.698, traffic_direction: 270, cardinal_direction: null }];
+        }
+        return [];
+      });
+
+      const service = new RevalidationService(
+        tasks,
+        {} as any,
+        {} as any,
+        { query } as unknown as DataSource,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const result = await service.getTask('task-dir-2');
+      expect(result.trafficDirection).toBe(270);
+      expect(result.cardinalDirection).toBe('W');
+    });
   });
 
   describe('triggerEarlyClassification', () => {
@@ -1543,6 +1793,432 @@ describe('RevalidationService', () => {
       const decs = await service.listDecisions('ev-1');
       expect(decs).toHaveLength(1);
       expect(decs[0].decision).toBe('UNCHANGED');
+    });
+  });
+
+  describe('Revalidation Quest Timeout & Completion', () => {
+    it('submitEvidence() rejects and marks claim EXPIRED when expiresAt is in the past', async () => {
+      const task = { id: 'task-exp', status: TaskStatus.OPEN, verifiedSignId: 'sign-1' };
+      const tasks = { findOne: jest.fn().mockResolvedValue(task) } as any;
+      const expiredClaim = {
+        id: 'claim-reval-exp',
+        reviewerId: 'user-late',
+        targetId: 'task-exp',
+        targetType: QuestTargetType.REVALIDATION_TASK,
+        status: QuestClaimStatus.CLAIMED,
+        timeLimitMinutes: 120,
+        expiresAt: new Date(Date.now() - 60000),
+        penaltyApplied: false,
+      };
+      const questClaims = {
+        findOne: jest.fn().mockResolvedValue(expiredClaim),
+        save: jest.fn().mockResolvedValue(expiredClaim),
+      } as any;
+      const dataSource = {
+        query: jest.fn().mockResolvedValue([]),
+      } as any;
+      const paramService = {
+        getNumber: jest.fn().mockResolvedValue(5.0),
+        getString: jest.fn().mockResolvedValue('ALIGNED_ONLY'),
+      } as any;
+
+      const service = new RevalidationService(
+        tasks,
+        {} as any,
+        {} as any,
+        dataSource,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        paramService,
+        questClaims,
+      );
+
+      await expect(
+        service.submitEvidence('task-exp', 'user-late', {
+          latitude: 10.77,
+          longitude: 106.69,
+          questClaimId: 'claim-reval-exp',
+        }),
+      ).rejects.toThrow('Quest claim has expired. You cannot submit late results.');
+
+      expect(expiredClaim.status).toBe(QuestClaimStatus.EXPIRED);
+      expect(expiredClaim.penaltyApplied).toBe(true);
+      expect(questClaims.save).toHaveBeenCalledWith(expiredClaim);
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE reviewer_profiles'),
+        [5.0, 'user-late'],
+      );
+    });
+
+    it('submitEvidence() completes active quest claim on-time', async () => {
+      const task = { id: 'task-good', status: TaskStatus.OPEN, verifiedSignId: 'sign-1' };
+      const tasks = { findOne: jest.fn().mockResolvedValue(task) } as any;
+      const validClaim = {
+        id: 'claim-reval-good',
+        reviewerId: 'user-good',
+        targetId: 'task-good',
+        targetType: QuestTargetType.REVALIDATION_TASK,
+        status: QuestClaimStatus.CLAIMED,
+        timeLimitMinutes: 120,
+        expiresAt: new Date(Date.now() + 600000),
+        completedAt: null,
+      };
+      const questClaims = {
+        findOne: jest.fn().mockResolvedValue(validClaim),
+        save: jest.fn().mockResolvedValue(validClaim),
+      } as any;
+      const managerQuery = jest.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'task-good', status: TaskStatus.OPEN }];
+        }
+        if (sql.includes('COUNT(*)::int AS cnt')) return [{ cnt: 0 }];
+        return [];
+      });
+      const dataSource = {
+        query: jest.fn().mockImplementation(async (sql: string) => {
+          if (sql.includes('ST_DistanceSphere')) return [{ distance_meters: 10 }];
+          return [];
+        }),
+        transaction: jest.fn(async (cb: any) => cb({ query: managerQuery })),
+      } as any;
+      const evidences = {
+        findOne: jest.fn().mockResolvedValue({ id: 'ev-saved', taskId: 'task-good' }),
+      } as any;
+
+      const service = new RevalidationService(
+        tasks,
+        evidences,
+        {} as any,
+        dataSource,
+        { uploadDirect: jest.fn() } as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaims,
+      );
+
+      const res = await service.submitEvidence('task-good', 'user-good', {
+        latitude: 10.77,
+        longitude: 106.69,
+        mediaUrl: 'https://storage/img.jpg',
+        questClaimId: 'claim-reval-good',
+      });
+
+      expect(res).toBeDefined();
+      expect(validClaim.status).toBe(QuestClaimStatus.COMPLETED);
+      expect(validClaim.completedAt).toBeInstanceOf(Date);
+      expect(questClaims.save).toHaveBeenCalledWith(validClaim);
+    });
+
+    it('listEvidenceQueue restricts to tasks claimed by the reviewer and filters by taskId', async () => {
+      const dataSource = {
+        query: jest.fn().mockImplementation(async (sql: string) => {
+          if (sql.includes('COUNT(*)::int AS cnt')) return [{ cnt: 1 }];
+          return [];
+        }),
+      } as any;
+      const service = new RevalidationService(
+        {} as any,
+        {} as any,
+        {} as any,
+        dataSource,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      await service.listEvidenceQueue('rev-1', 1, 10, 'task-target-1');
+
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining("rqc.target_type = 'REVALIDATION_TASK'"),
+        ['rev-1', 'task-target-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('rqc.reviewer_id = $1'),
+        ['rev-1', 'task-target-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        1,
+        expect.stringContaining('ev.task_id = $2'),
+        ['rev-1', 'task-target-1'],
+      );
+      expect(dataSource.query).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining('mine_claim.reviewer_id = $1'),
+        ['rev-1', 'task-target-1', 10, 0],
+      );
+    });
+
+    it('voteOnEvidence rejects mismatched questClaimId, blocks voting claimed by another reviewer, and rejects unclaimed tasks', async () => {
+      const evidences = {
+        findOne: jest.fn().mockResolvedValue({ id: 'ev-1', taskId: 'task-1', userId: 'surv-1' }),
+      } as any;
+      const questClaims = {
+        findOne: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 'claim-other-task',
+            reviewerId: 'rev-1',
+            targetType: QuestTargetType.REVALIDATION_TASK,
+            targetId: 'task-other',
+            status: QuestClaimStatus.CLAIMED,
+            expiresAt: new Date(Date.now() + 60000),
+          })
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce({
+            id: 'claim-held-by-other',
+            reviewerId: 'rev-2',
+            targetType: QuestTargetType.REVALIDATION_TASK,
+            targetId: 'task-1',
+            status: QuestClaimStatus.CLAIMED,
+            expiresAt: new Date(Date.now() + 60000),
+          })
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(null),
+      } as any;
+
+      const service = new RevalidationService(
+        {} as any,
+        evidences,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        questClaims,
+      );
+
+      await expect(
+        service.voteOnEvidence('ev-1', 'rev-1', {
+          decision: 'STILL_ACTIVE',
+          questClaimId: 'claim-other-task',
+        }),
+      ).rejects.toThrow('does not match revalidation task');
+
+      await expect(
+        service.voteOnEvidence('ev-1', 'rev-1', {
+          decision: 'STILL_ACTIVE',
+        }),
+      ).rejects.toThrow('currently claimed by another reviewer');
+
+      await expect(
+        service.voteOnEvidence('ev-1', 'rev-1', {
+          decision: 'STILL_ACTIVE',
+        }),
+      ).rejects.toThrow('accepted a quest for');
+    });
+  });
+
+  describe('surveyor reliability score updates', () => {
+    it('adds 0.2 to aligned surveyor and deducts 0.1 from contradicting surveyor when revalidation reaches verified consensus', async () => {
+      const profiles: Record<string, any> = {
+        'surveyor-good': { userId: 'surveyor-good', reliabilityScore: 0.7 },
+        'surveyor-wrong': { userId: 'surveyor-wrong', reliabilityScore: 0.8 },
+      };
+      const surveyorProfiles = {
+        findOne: jest.fn(async ({ where }: any) => profiles[where.userId] ?? null),
+        save: jest.fn(async (p: any) => {
+          profiles[p.userId] = p;
+          return p;
+        }),
+      } as any;
+      const surveyorReputationRepo = {
+        create: jest.fn((v: any) => v),
+        save: jest.fn(async (v: any) => v),
+      } as any;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT verified_sign_id') && sql.includes('FROM revalidation_tasks')) {
+          return [{ verified_sign_id: 'sign-1' }];
+        }
+        if (sql.includes('FROM verified_traffic_signs') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'sign-1' }];
+        }
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'task-reval-1', verified_sign_id: 'sign-1', reward_credits: 10, status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('FROM revalidation_evidences')) {
+          return [
+            { id: 'ev-1', user_id: 'surveyor-good', evidence_type: 'STILL_ACTIVE' },
+            { id: 'ev-2', user_id: 'surveyor-wrong', evidence_type: 'REMOVED' },
+          ];
+        }
+        if (sql.includes('SELECT decision, reviewer_id, evidence_id')) {
+          return [
+            { decision: 'STILL_ACTIVE', reviewer_id: 'rev-1', evidence_id: 'ev-1', suggested_sign_type_id: null },
+            { decision: 'STILL_ACTIVE', reviewer_id: 'rev-2', evidence_id: 'ev-1', suggested_sign_type_id: null },
+            { decision: 'STILL_ACTIVE', reviewer_id: 'rev-3', evidence_id: 'ev-1', suggested_sign_type_id: null },
+          ];
+        }
+        return [];
+      });
+      const dataSource = {
+        query,
+        transaction: jest.fn((cb: any) => cb({ query })),
+      } as unknown as DataSource;
+
+      const service = new RevalidationService(
+        {} as any,
+        {} as any,
+        {} as any,
+        dataSource,
+        {} as MinioStorageService,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(10), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorProfiles,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorReputationRepo,
+      );
+
+      const res = await service.evaluateRevalidationConsensus('task-reval-1');
+
+      expect(res.reason).toBe('CONSENSUS_REACHED');
+      expect(profiles['surveyor-good'].reliabilityScore).toBe(0.9);
+      expect(profiles['surveyor-wrong'].reliabilityScore).toBe(0.7);
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-good',
+          previousScore: 0.7,
+          newScore: 0.9,
+          delta: 0.2,
+          changeReason: 'REVALIDATION_SIGN_VERIFIED',
+          referenceEntityType: 'revalidation_tasks',
+          referenceEntityId: 'task-reval-1',
+        }),
+      );
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-wrong',
+          previousScore: 0.8,
+          newScore: 0.7,
+          delta: -0.1,
+          changeReason: 'REVALIDATION_EVIDENCE_REJECTED',
+          referenceEntityType: 'revalidation_tasks',
+          referenceEntityId: 'task-reval-1',
+        }),
+      );
+    });
+
+    it('deducts 0.1 from surveyor reliability score when 3 reviewers reject revalidation evidence as INVALID', async () => {
+      const profile = { userId: 'surveyor-bad', reliabilityScore: 0.6 };
+      const surveyorProfiles = {
+        findOne: jest.fn().mockResolvedValue(profile),
+        save: jest.fn(async (p: any) => p),
+      } as any;
+      const surveyorReputationRepo = {
+        create: jest.fn((v: any) => v),
+        save: jest.fn(async (v: any) => v),
+      } as any;
+      const query = jest.fn(async (sql: string) => {
+        if (sql.includes('SELECT verified_sign_id') && sql.includes('FROM revalidation_tasks')) {
+          return [{ verified_sign_id: 'sign-2' }];
+        }
+        if (sql.includes('FROM verified_traffic_signs') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'sign-2' }];
+        }
+        if (sql.includes('FROM revalidation_tasks') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'task-reval-reject', verified_sign_id: 'sign-2', reward_credits: 10, status: TaskStatus.EVALUATING }];
+        }
+        if (sql.includes('FROM revalidation_evidences')) {
+          return [{ id: 'ev-bad', user_id: 'surveyor-bad', evidence_type: 'STILL_ACTIVE' }];
+        }
+        if (sql.includes('SELECT decision, reviewer_id, evidence_id')) {
+          return [
+            { decision: 'INVALID', reviewer_id: 'rev-1', evidence_id: 'ev-bad', suggested_sign_type_id: null },
+            { decision: 'INVALID', reviewer_id: 'rev-2', evidence_id: 'ev-bad', suggested_sign_type_id: null },
+            { decision: 'INVALID', reviewer_id: 'rev-3', evidence_id: 'ev-bad', suggested_sign_type_id: null },
+          ];
+        }
+        return [];
+      });
+      const dataSource = {
+        query,
+        transaction: jest.fn((cb: any) => cb({ query })),
+      } as unknown as DataSource;
+
+      const service = new RevalidationService(
+        {} as any,
+        {} as any,
+        {} as any,
+        dataSource,
+        {} as MinioStorageService,
+        { resolveRewardAmount: jest.fn().mockResolvedValue(10), creditUser: jest.fn().mockResolvedValue(undefined) } as unknown as WalletService,
+        { createBulk: jest.fn().mockResolvedValue(undefined) } as unknown as NotificationsService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorProfiles,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorReputationRepo,
+      );
+
+      const res = await service.evaluateRevalidationConsensus('task-reval-reject');
+
+      expect(res.escalatedToModeration).toBe(true);
+      expect(profile.reliabilityScore).toBe(0.5);
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'surveyor-bad',
+          previousScore: 0.6,
+          newScore: 0.5,
+          delta: -0.1,
+          changeReason: 'REVALIDATION_EVIDENCE_REJECTED',
+          referenceEntityType: 'revalidation_tasks',
+          referenceEntityId: 'task-reval-reject',
+        }),
+      );
     });
   });
 });

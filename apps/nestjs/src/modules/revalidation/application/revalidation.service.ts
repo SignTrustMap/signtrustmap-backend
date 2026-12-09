@@ -17,15 +17,48 @@ import { SignLifecycleEvent } from '../../sign-map/infrastructure/persistence/si
 import { VerifiedSignHistory } from '../../sign-map/infrastructure/persistence/verified-sign-history.entity';
 import { ModerationCase } from '../../moderation/infrastructure/persistence/moderation-case.entity';
 import { SurveyorProfile } from '../../survey/infrastructure/persistence/surveyor-profile.entity';
+import { SurveyorReputationHistory } from '../../survey/infrastructure/persistence/surveyor-reputation-history.entity';
 import { TrafficSignType } from '../../catalog/traffic-sign-type.entity';
 import { ConsensusConfig } from '../../consensus/infrastructure/persistence/consensus-config.entity';
+import { ReviewerQuestClaim, QuestClaimStatus, QuestTargetType } from '../../reviews/infrastructure/persistence/reviewer-quest-claim.entity';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { decodeMedia, validateFileSignature } from '../../survey/domain/media-validator';
 import { MediaFileType } from '../../survey/domain/submission-contract';
+import {
+  bearingToCardinalDirection,
+  CardinalDirection,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
+import { GeocodingService } from '../../geocoding/application/geocoding.service';
 
 const DEFAULT_MIN_VOTES_REQUIRED = 1;
 const DEFAULT_MAX_PROXIMITY_METERS = 50;
 const DEFAULT_DAILY_SUBMISSION_LIMIT = 3;
+
+const AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE = `NOT (
+  rt.status = 'EVALUATING'
+  AND EXISTS (
+    SELECT 1 FROM revalidation_evidences ev
+    LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
+    WHERE ev.task_id = rt.id
+      AND ev.submission_id IS NOT NULL
+      AND (ss.status IS NULL OR ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM unverified_sign_candidates usc WHERE usc.submission_id = ev.submission_id
+        )
+        OR EXISTS (
+          SELECT 1 FROM unverified_sign_candidates usc
+          WHERE usc.submission_id = ev.submission_id AND usc.status != 'REJECTED'
+        )
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM revalidation_evidences manual_ev
+    WHERE manual_ev.task_id = rt.id
+      AND manual_ev.submission_id IS NULL
+  )
+)`;
 
 interface RevalDecisionRow {
   decision: string;
@@ -37,7 +70,7 @@ interface RevalDecisionRow {
 interface EvidenceRow {
   id: string;
   user_id: string;
-  media_url?: string;
+  media_url?: string | null;
   evidence_type?: string;
   submitted_at?: Date | string;
   latitude?: number | string | null;
@@ -84,6 +117,9 @@ export class RevalidationService {
     @Optional() @InjectRepository(TrafficSignType) private readonly signTypes?: Repository<TrafficSignType>,
     @Optional() @InjectRepository(ConsensusConfig) private readonly consensusConfigs?: Repository<ConsensusConfig>,
     @Optional() private readonly paramService?: SystemParametersService,
+    @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaims?: Repository<ReviewerQuestClaim>,
+    @Optional() private readonly geocodingService?: GeocodingService,
+    @Optional() @InjectRepository(SurveyorReputationHistory) private readonly surveyorReputationRepo?: Repository<SurveyorReputationHistory>,
   ) {}
   async listTasks(
     page = 1,
@@ -99,7 +135,7 @@ export class RevalidationService {
 
     if (spatial && spatial.lat != null && spatial.lon != null) {
       const radius = spatial.radiusMeters ?? 5000;
-      const conditions: string[] = ['vts.location IS NOT NULL'];
+      const conditions = ['vts.location IS NOT NULL', 'vts.is_deleted = FALSE'];
       const params: any[] = [spatial.lon, spatial.lat, radius];
       conditions.push(
         `ST_DWithin(vts.location::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $3)`,
@@ -114,6 +150,7 @@ export class RevalidationService {
         params.push(normStatus);
       } else if (!status) {
         conditions.push(`rt.status IN ('OPEN', 'EVALUATING')`);
+        conditions.push(AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE);
       }
 
       const whereClause = 'WHERE ' + conditions.join(' AND ');
@@ -147,6 +184,8 @@ export class RevalidationService {
                 rt.created_at AS "createdAt",
                 ST_Y(vts.location::geometry) AS lat,
                 ST_X(vts.location::geometry) AS lon,
+                vts.traffic_direction,
+                vts.cardinal_direction,
                 ST_Distance(vts.location::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distance_meters
          FROM revalidation_tasks rt
          JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
@@ -156,22 +195,33 @@ export class RevalidationService {
         [...params, ps, (p - 1) * ps],
       );
 
-      const items = rows.map((r) => ({
-        id: r.id,
-        signId: r.signId,
-        location: { lat: Number(r.lat), lon: Number(r.lon) },
-        urgency: Number(r.urgency ?? 0.0),
-        bounty: Number(r.bounty ?? 10),
-        priority: r.priority,
-        status: r.status,
-        expiresAt: r.expiresAt,
-        distanceMeters: Math.round(Number(r.distance_meters ?? 0)),
-      }));
+      const items = rows.map((r) => {
+        const trafficDirection =
+          r.traffic_direction != null && Number.isFinite(Number(r.traffic_direction))
+            ? Number(r.traffic_direction)
+            : null;
+        const cardinalDirection =
+          normalizeCardinalDirection(r.cardinal_direction) ??
+          bearingToCardinalDirection(trafficDirection);
+        return {
+          id: r.id,
+          signId: r.signId,
+          location: { lat: Number(r.lat), lon: Number(r.lon) },
+          trafficDirection,
+          cardinalDirection,
+          urgency: Number(r.urgency ?? 0.0),
+          bounty: Number(r.bounty ?? 10),
+          priority: r.priority,
+          status: r.status,
+          expiresAt: r.expiresAt,
+          distanceMeters: Math.round(Number(r.distance_meters ?? 0)),
+        };
+      });
 
       return { items, total, page: p, pageSize: ps, totalPages: Math.ceil(total / ps) };
     }
 
-    const conditions: string[] = ['vts.location IS NOT NULL'];
+    const conditions = ['vts.location IS NOT NULL', 'vts.is_deleted = FALSE'];
     const params: any[] = [];
     let idx = 1;
     if (status && status.toUpperCase() !== 'ALL') {
@@ -183,6 +233,7 @@ export class RevalidationService {
       params.push(normStatus);
     } else if (!status) {
       conditions.push(`rt.status IN ('OPEN', 'EVALUATING')`);
+      conditions.push(AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE);
     }
     const whereClause = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
@@ -202,6 +253,7 @@ export class RevalidationService {
     const rows: any[] = await this.dataSource.query(
       `SELECT rt.*, vts.sign_type_id, vts.status AS sign_status, vts.freshness_score,
               ST_X(vts.location::geometry) AS longitude, ST_Y(vts.location::geometry) AS latitude,
+              vts.traffic_direction, vts.cardinal_direction,
               vts.sign_crop_url, tst.sign_code, tst.name_en, tst.name_vi
        FROM revalidation_tasks rt
        JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
@@ -226,7 +278,7 @@ export class RevalidationService {
   }) {
     const p = Math.max(1, q.page ?? 1),
       ps = Math.min(Math.max(1, q.pageSize ?? 20), 100);
-    const conditions: string[] = ['vts.location IS NOT NULL'];
+    const conditions = ['vts.location IS NOT NULL', 'vts.is_deleted = FALSE'];
     const params: any[] = [];
     let idx = 1;
     // bbox via ST_Within on verified_traffic_signs.location if coordinates provided
@@ -242,6 +294,7 @@ export class RevalidationService {
       params.push(q.status);
     } else if (!q.status) {
       conditions.push(`rt.status IN ('OPEN', 'EVALUATING')`);
+      conditions.push(AI_PIPELINE_HANDOFF_EXCLUDE_CLAUSE);
     }
     if (q.priority) {
       conditions.push(`rt.priority = $${idx++}::task_priority`);
@@ -258,6 +311,7 @@ export class RevalidationService {
     const rows: any[] = await this.dataSource.query(
       `SELECT rt.*, vts.sign_type_id, vts.status AS sign_status, vts.freshness_score,
               ST_X(vts.location::geometry) AS longitude, ST_Y(vts.location::geometry) AS latitude,
+              vts.traffic_direction, vts.cardinal_direction,
               vts.sign_crop_url, tst.sign_code, tst.name_en, tst.name_vi
        FROM revalidation_tasks rt
        JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
@@ -296,6 +350,35 @@ export class RevalidationService {
     return `https://s3.signmap.site/${cleanKey}`;
   }
 
+  toStorageKey(rawUrl?: string | null, taskId?: string): string | null {
+    if (!rawUrl) return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      try {
+        const pathname = new URL(trimmed).pathname.replace(/^\/+/, '');
+        if (!pathname) return null;
+        return pathname.includes('/') ? pathname : `stm-sign-crops/${pathname}`;
+      } catch {
+        return null;
+      }
+    }
+    let objectKey = trimmed;
+    if (
+      trimmed.startsWith('file:') ||
+      trimmed.startsWith('content:') ||
+      trimmed.startsWith('device:') ||
+      trimmed.startsWith('/')
+    ) {
+      const clean = trimmed.replace(/^(?:file:\/\/(?:\/)?|content:\/\/|device:\/\/)?/, '');
+      const filename = clean.split('/').pop()?.split('?')[0] || `${randomUUID()}.jpg`;
+      objectKey = taskId ? `revalidation/${taskId}/${filename}` : `revalidation/${filename}`;
+    }
+    const cleanObject = objectKey.replace(/^\/+/, '');
+    if (!cleanObject) return null;
+    return cleanObject.startsWith('stm-sign-crops/') ? cleanObject : `stm-sign-crops/${cleanObject}`;
+  }
+
   async getTask(id: string) {
     const t = await this.tasks.findOne({ where: { id } });
     if (!t) throw new NotFoundException('RevalidationTask ' + id + ' not found');
@@ -306,9 +389,11 @@ export class RevalidationService {
         evs = await this.dataSource.query(
           `SELECT ev.id, ev.task_id, ev.user_id, u.full_name AS surveyor_name, u.email AS surveyor_email,
                   ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees,
+                  ev.submission_id, ss.status AS submission_status,
                   ev.submitted_at, ST_AsText(ev.location) AS location_wkt
            FROM revalidation_evidences ev
            LEFT JOIN users u ON u.id = ev.user_id
+           LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
            WHERE ev.task_id = $1
            ORDER BY ev.submitted_at ASC`,
           [id],
@@ -405,6 +490,10 @@ export class RevalidationService {
         surveyor_email: surveyorEmail,
         surveyor: surveyorObj,
         user: surveyorObj,
+        submissionId: e.submission_id ?? e.submissionId ?? null,
+        submission_id: e.submission_id ?? e.submissionId ?? null,
+        submissionStatus: e.submission_status ?? e.submissionStatus ?? null,
+        submission_status: e.submission_status ?? e.submissionStatus ?? null,
         media_url: this.toS3Url(e.media_url, e.task_id),
         mediaUrl: this.toS3Url(e.media_url, e.task_id),
         decisions,
@@ -412,6 +501,10 @@ export class RevalidationService {
     });
 
     let location: { lat: number; lon: number } | null = null;
+    let displayAddress: string | null = null;
+    let roadName: string | null = null;
+    let trafficDirection: number | null = null;
+    let cardinalDirection: CardinalDirection | null = null;
     try {
       let sRow: any = null;
       if (this.verifiedSigns && typeof this.verifiedSigns.createQueryBuilder === 'function') {
@@ -420,6 +513,10 @@ export class RevalidationService {
             .createQueryBuilder('s')
             .select('ST_Y(s.location::geometry)', 'lat')
             .addSelect('ST_X(s.location::geometry)', 'lon')
+            .addSelect('s.displayAddress', 'display_address')
+            .addSelect('s.roadName', 'road_name')
+            .addSelect('s.trafficDirection', 'traffic_direction')
+            .addSelect('s.cardinalDirection', 'cardinal_direction')
             .where('s.id = :signId', { signId: t.verifiedSignId })
             .getRawOne();
         } catch {}
@@ -427,15 +524,41 @@ export class RevalidationService {
       if (!sRow && typeof this.dataSource?.query === 'function') {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         const sRows: any[] = await this.dataSource.query(
-          'SELECT ST_Y(location::geometry) as lat, ST_X(location::geometry) as lon FROM verified_traffic_signs WHERE id=$1',
+          'SELECT ST_Y(location::geometry) as lat, ST_X(location::geometry) as lon, display_address, road_name, traffic_direction, cardinal_direction FROM verified_traffic_signs WHERE id=$1',
           [t.verifiedSignId],
         );
         if (sRows.length) sRow = sRows[0];
       }
-      if (sRow && sRow.lat != null && sRow.lon != null) {
-        location = { lat: Number(sRow.lat), lon: Number(sRow.lon) };
+      if (sRow) {
+        if (sRow.lat != null && sRow.lon != null) {
+          location = { lat: Number(sRow.lat), lon: Number(sRow.lon) };
+        }
+        if (typeof sRow.display_address === 'string' && sRow.display_address.trim()) {
+          displayAddress = sRow.display_address.trim();
+        }
+        if (typeof sRow.road_name === 'string' && sRow.road_name.trim()) {
+          roadName = sRow.road_name.trim();
+        }
+        if (sRow.traffic_direction != null && Number.isFinite(Number(sRow.traffic_direction))) {
+          trafficDirection = Number(sRow.traffic_direction);
+        }
+        cardinalDirection =
+          normalizeCardinalDirection(sRow.cardinal_direction) ??
+          bearingToCardinalDirection(trafficDirection);
       }
     } catch {}
+
+    if ((!displayAddress || !roadName) && location && this.geocodingService) {
+      const reversed = await this.geocodingService.reverseAddress(location.lat, location.lon);
+      if (reversed) {
+        if (!displayAddress && reversed.displayAddress) {
+          displayAddress = reversed.displayAddress;
+        }
+        if (!roadName && reversed.roadName) {
+          roadName = reversed.roadName;
+        }
+      }
+    }
 
     const latestEv = evsWithS3.length > 0 ? evsWithS3[evsWithS3.length - 1] : null;
     const assignedSurveyor = latestEv?.surveyorName || 'Cộng đồng';
@@ -444,6 +567,10 @@ export class RevalidationService {
       ...t,
       bounty: t.rewardCredits,
       location,
+      displayAddress,
+      roadName,
+      trafficDirection,
+      cardinalDirection,
       assignedSurveyor,
       surveyorName: latestEv?.surveyorName || null,
       surveyorId: latestEv?.surveyorId || null,
@@ -451,6 +578,143 @@ export class RevalidationService {
       evidences: evsWithS3,
     };
   }
+  /**
+   * Resolve and validate a reviewer/surveyor quest claim for a revalidation task.
+   * Rejects expired claims with reputation penalty, blocks claims held by another reviewer,
+   * and when `requireClaim` is true enforces that the caller holds an active claimed quest.
+   */
+  private async resolveRevalidationQuestClaim(
+    userId: string,
+    taskId: string,
+    questClaimId: string | undefined,
+    requireClaim: boolean,
+  ): Promise<ReviewerQuestClaim | null> {
+    if (!this.questClaims) {
+      return null;
+    }
+
+    let matchedClaim: ReviewerQuestClaim | null = null;
+    if (questClaimId) {
+      matchedClaim = await this.questClaims.findOne({
+        where: { id: questClaimId, reviewerId: userId },
+      });
+      if (!matchedClaim) {
+        throw new NotFoundException(`Quest claim '${questClaimId}' not found.`);
+      }
+      if (
+        (matchedClaim.targetType && matchedClaim.targetType !== QuestTargetType.REVALIDATION_TASK) ||
+        matchedClaim.targetId !== taskId
+      ) {
+        throw new BadRequestException(
+          `Quest claim '${questClaimId}' does not match revalidation task '${taskId}'.`,
+        );
+      }
+    } else {
+      matchedClaim = await this.questClaims.findOne({
+        where: {
+          targetType: QuestTargetType.REVALIDATION_TASK,
+          targetId: taskId,
+          reviewerId: userId,
+          status: QuestClaimStatus.CLAIMED,
+        },
+      });
+    }
+
+    if (matchedClaim) {
+      if (matchedClaim.status === QuestClaimStatus.EXPIRED) {
+        throw new BadRequestException('Quest claim has expired. You cannot submit late results.');
+      }
+      if (matchedClaim.status !== QuestClaimStatus.CLAIMED) {
+        throw new BadRequestException(`Quest claim is already ${matchedClaim.status.toLowerCase()}.`);
+      }
+
+      if (new Date() > new Date(matchedClaim.expiresAt)) {
+        matchedClaim.status = QuestClaimStatus.EXPIRED;
+        matchedClaim.penaltyApplied = true;
+        const penaltyScore = this.paramService
+          ? await this.paramService.getNumber('reviewer.quest_timeout_penalty_score', 5.0)
+          : 5.0;
+        matchedClaim.penaltyNotes = `Quest expired uncompleted after ${matchedClaim.timeLimitMinutes} minutes. Penalty: -${penaltyScore} score.`;
+        await this.questClaims.save(matchedClaim);
+
+        try {
+          if (this.dataSource && typeof this.dataSource.query === 'function') {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+            await this.dataSource.query(
+              `UPDATE reviewer_profiles 
+               SET reliability_score = GREATEST(0, reliability_score - $1),
+                   updated_at = NOW()
+               WHERE user_id = $2`,
+              [penaltyScore, userId],
+            );
+          }
+        } catch (e: any) {
+          this.logger.warn(`Failed to penalize reviewer ${userId}: ${e?.message}`);
+        }
+
+        throw new BadRequestException('Quest claim has expired. You cannot submit late results.');
+      }
+
+      return matchedClaim;
+    }
+
+    const otherActiveClaim = await this.questClaims.findOne({
+      where: {
+        targetType: QuestTargetType.REVALIDATION_TASK,
+        targetId: taskId,
+        status: QuestClaimStatus.CLAIMED,
+      },
+    });
+    if (
+      otherActiveClaim &&
+      otherActiveClaim.reviewerId !== userId &&
+      new Date(otherActiveClaim.expiresAt) > new Date()
+    ) {
+      throw new ConflictException('This revalidation task is currently claimed by another reviewer.');
+    }
+
+    if (requireClaim) {
+      throw new ForbiddenException('You can only review signs that you have accepted a quest for.');
+    }
+
+    return null;
+  }
+
+  private async completeRevalidationQuestClaim(matchedClaim: ReviewerQuestClaim | null): Promise<void> {
+    if (!matchedClaim || matchedClaim.status !== QuestClaimStatus.CLAIMED || !this.questClaims) {
+      return;
+    }
+    try {
+      matchedClaim.status = QuestClaimStatus.COMPLETED;
+      matchedClaim.completedAt = new Date();
+      await this.questClaims.save(matchedClaim);
+    } catch (err: any) {
+      this.logger.warn(`Failed to mark revalidation quest claim ${matchedClaim.id} completed: ${err?.message}`);
+    }
+  }
+
+  private async releaseRemainingRevalidationQuestClaims(taskId: string): Promise<void> {
+    if (!this.questClaims || typeof this.questClaims.update !== 'function') {
+      return;
+    }
+    try {
+      await this.questClaims.update(
+        {
+          targetType: QuestTargetType.REVALIDATION_TASK,
+          targetId: taskId,
+          status: QuestClaimStatus.CLAIMED,
+        },
+        {
+          status: QuestClaimStatus.ABANDONED,
+          penaltyApplied: false,
+          penaltyNotes: 'Quest closed after consensus was reached.',
+        },
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to release remaining quest claims for revalidation task ${taskId}: ${err?.message}`);
+    }
+  }
+
   private assertDecision(v: string): RevalDecision {
     const allowed = Object.values(RevalDecision);
     if (!allowed.includes(v as RevalDecision)) throw new BadRequestException('decision must be one of ' + allowed.join(', ') + ', got "' + v + '"');
@@ -468,11 +732,13 @@ export class RevalidationService {
       mediaUrl?: string;
       latitude: number;
       longitude: number;
+      capturedAt?: string;
       evidenceType?: string;
       isLiveCapture?: boolean;
       accuracyMeters?: number;
       headingDegrees?: number;
       confirmedSignId?: string;
+      questClaimId?: string;
     },
     file?: Express.Multer.File,
   ) {
@@ -481,6 +747,9 @@ export class RevalidationService {
     if (task.status !== TaskStatus.OPEN && task.status !== TaskStatus.EVALUATING) throw new BadRequestException('Task ' + taskId + ' is not open for new evidence (status=' + task.status + ')');
     const lat = dto.latitude, lon = dto.longitude;
     if (typeof lat !== 'number' || typeof lon !== 'number' || lat < -90 || lat > 90 || lon < -180 || lon > 180) throw new BadRequestException('Invalid latitude/longitude');
+
+    // Quest Claim Guard & Strict Timeout Check (optional for surveyor evidence submission)
+    const matchedClaim = await this.resolveRevalidationQuestClaim(userId, taskId, dto.questClaimId, false);
 
     // ---- GPS proximity guardrail (PostGIS) ----
     const { maxProximityMeters } = await this.resolveRuleLimits(task);
@@ -518,6 +787,7 @@ export class RevalidationService {
            FROM verified_traffic_signs vts
            LEFT JOIN traffic_sign_types tst ON tst.id = vts.sign_type_id
            WHERE vts.id <> $3
+             AND vts.is_deleted = FALSE
              AND vts.sign_type_id = $4
              AND vts.status = 'ACTIVE'
              AND ST_DWithin(vts.location::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 50.0)
@@ -561,14 +831,26 @@ export class RevalidationService {
       throw new HttpException(`Daily submission limit of ${dailySubmissionLimit} evidences per task exceeded (last 24h: ${recentCount})`, HttpStatus.TOO_MANY_REQUESTS);
     }
 
-    // ---- Duplicate submission guard for same surveyor on same task (unless previous evidence was marked UNCLEAR/INVALID) ----
+    // ---- Duplicate submission guard for same surveyor on same task (unless previous evidence was marked UNCLEAR/INVALID or its AI submission failed/found no sign/was rejected) ----
     if (typeof this.dataSource?.query === 'function') {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
       const dupRows: any[] = await this.dataSource.query(
         `SELECT ev.id
          FROM revalidation_evidences ev
+         LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
          WHERE ev.task_id = $1
            AND ev.user_id = $2
+           AND (ev.submission_id IS NULL OR ss.status IS NULL OR ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+           AND (
+             ev.submission_id IS NULL
+             OR NOT EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc WHERE usc.submission_id = ev.submission_id
+             )
+             OR EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc
+               WHERE usc.submission_id = ev.submission_id AND usc.status != 'REJECTED'
+             )
+           )
            AND NOT EXISTS (
              SELECT 1 FROM revalidation_decisions rd
              WHERE rd.evidence_id = ev.id AND rd.decision IN ('UNCLEAR', 'INVALID')
@@ -583,7 +865,14 @@ export class RevalidationService {
       }
     }
 
-    let mediaUrl = dto.mediaUrl ?? null;
+    const evidenceType = dto.evidenceType === 'REMOVED'
+      ? 'REMOVED'
+      : dto.evidenceType === 'CHANGED'
+        ? 'CHANGED'
+        : 'STILL_ACTIVE';
+
+    let mediaUrl: string | null = dto.mediaUrl?.trim() ? dto.mediaUrl.trim() : null;
+    let storageKey: string | null = null;
     if (file) {
       const maxEvidenceMb = this.paramService
         ? await this.paramService.getNumber('revalidation.max_evidence_size_mb', 20)
@@ -608,17 +897,17 @@ export class RevalidationService {
       }
       const key = 'revalidation/' + taskId + '/' + randomUUID() + '-' + file.originalname;
       await this.storage.putObject('stm-sign-crops', key, file.buffer, file.mimetype);
+      storageKey = `stm-sign-crops/${key}`;
       mediaUrl = this.toS3Url(key, taskId);
     } else if (mediaUrl) {
+      storageKey = this.toStorageKey(mediaUrl, taskId);
       mediaUrl = this.toS3Url(mediaUrl, taskId);
     }
-    if (!mediaUrl) throw new BadRequestException('Provide mediaUrl or upload a file');
-    const evidenceType = dto.evidenceType === 'REMOVED'
-      ? 'REMOVED'
-      : dto.evidenceType === 'CHANGED'
-        ? 'CHANGED'
-        : 'STILL_ACTIVE';
+    if (!mediaUrl && evidenceType === 'CHANGED') {
+      throw new BadRequestException('Provide mediaUrl or upload a file');
+    }
     const id = randomUUID();
+    const submissionId: string | null = evidenceType === 'CHANGED' && storageKey ? randomUUID() : null;
     let effectiveRecentCount = recentCount;
     await this.dataSource.transaction(async (manager) => {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
@@ -653,8 +942,20 @@ export class RevalidationService {
       const lockedDupRows: any[] = await manager.query(
         `SELECT ev.id
          FROM revalidation_evidences ev
+         LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
          WHERE ev.task_id = $1
            AND ev.user_id = $2
+           AND (ev.submission_id IS NULL OR ss.status IS NULL OR ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+           AND (
+             ev.submission_id IS NULL
+             OR NOT EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc WHERE usc.submission_id = ev.submission_id
+             )
+             OR EXISTS (
+               SELECT 1 FROM unverified_sign_candidates usc
+               WHERE usc.submission_id = ev.submission_id AND usc.status != 'REJECTED'
+             )
+           )
            AND NOT EXISTS (
              SELECT 1 FROM revalidation_decisions rd
              WHERE rd.evidence_id = ev.id AND rd.decision IN ('UNCLEAR', 'INVALID')
@@ -667,11 +968,43 @@ export class RevalidationService {
           'You have already submitted active evidence for this revalidation task (duplicate submission rejected)',
         );
       }
+      if (submissionId && storageKey) {
+        const cardinalDirection = bearingToCardinalDirection(
+          dto.headingDegrees != null ? Number(dto.headingDegrees) : null,
+        );
+        const parsedCapturedAt = dto.capturedAt ? new Date(dto.capturedAt) : null;
+        const capturedAt =
+          parsedCapturedAt && !Number.isNaN(parsedCapturedAt.getTime())
+            ? parsedCapturedAt
+            : new Date();
+        const submissionNote = `Revalidation CHANGED evidence (task=${taskId}, sign=${task.verifiedSignId}, evidence=${id}) GPS: ${lat}, ${lon}`;
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        await manager.query(
+          `INSERT INTO survey_submissions
+             (id, surveyor_id, submission_type, status, captured_at, coordinate_source, cardinal_direction, note)
+           VALUES ($1, $2, 'SINGLE_IMAGE'::submission_type, 'QUEUED'::submission_status, $3, 'DEVICE_GPS'::coordinate_source, $4, $5)`,
+          [submissionId, userId, capturedAt, cardinalDirection, submissionNote],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        await manager.query(
+          `INSERT INTO submission_media_files
+             (id, submission_id, media_type, file_url, file_size_bytes)
+           VALUES ($1, $2, 'IMAGE'::media_file_type, $3, $4)`,
+          [randomUUID(), submissionId, storageKey, file ? String(file.size) : null],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+        await manager.query(
+          `INSERT INTO submission_status_history
+             (submission_id, old_status, new_status, note)
+           VALUES ($1, NULL, 'QUEUED'::submission_status, $2)`,
+          [submissionId, `Queued from revalidation CHANGED evidence for task ${taskId}`],
+        );
+      }
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
       await manager.query(
         `INSERT INTO revalidation_evidences
-           (id, task_id, user_id, media_url, location, evidence_type, is_live_capture, accuracy_meters, heading_degrees)
-         VALUES ($1, $2, $3, $4, ST_SetSRID(ST_MakePoint($5, $6), 4326), $7, $8, $9, $10)`,
+           (id, task_id, user_id, media_url, location, evidence_type, is_live_capture, accuracy_meters, heading_degrees, submission_id)
+         VALUES ($1, $2, $3, $4, ST_SetSRID(ST_MakePoint($5, $6), 4326), $7, $8, $9, $10, $11)`,
         [
           id,
           taskId,
@@ -683,6 +1016,7 @@ export class RevalidationService {
           Boolean(dto.isLiveCapture),
           dto.accuracyMeters != null ? Number(dto.accuracyMeters) : null,
           dto.headingDegrees != null ? Number(dto.headingDegrees) : null,
+          submissionId,
         ],
       );
       if (lockedTasks[0].status === TaskStatus.OPEN) {
@@ -699,32 +1033,23 @@ export class RevalidationService {
       this.dailyTasksService.recordProgress(userId, 'REVALIDATE', 1).catch(() => {});
     }
 
-    if (evidenceType === 'CHANGED' && mediaUrl && this.aiInferenceService) {
-      this.aiInferenceService
-        .classifyEarly({
-          mediaUrl,
-          signId: task.verifiedSignId,
-          taskId: task.id,
-        })
-        .then((aiResult) => {
-          if (aiResult) {
-            this.logger.log(
-              `Early classification dispatched for CHANGED evidence on task ${taskId}: class=${aiResult.className}, code=${aiResult.standardCode}, conf=${aiResult.confidence}`,
-            );
-          }
-        })
-        .catch((err) => {
-          this.logger.warn(`Early classification on CHANGED evidence failed for task ${taskId}: ${err?.message}`);
-        });
+    // Complete active bounty quest claim if applicable
+    await this.completeRevalidationQuestClaim(matchedClaim);
+
+    if (submissionId) {
+      this.logger.log(
+        `Queued CHANGED revalidation evidence ${id} on task ${taskId} into AI pipeline as submission ${submissionId} (${storageKey})`,
+      );
     }
 
     const saved = await this.evidences.findOne({ where: { id } });
     return {
-      ...(saved ?? { id, taskId, userId, mediaUrl, evidenceType, latitude: lat, longitude: lon }),
+      ...(saved ?? { id, taskId, userId, mediaUrl, evidenceType, latitude: lat, longitude: lon, submissionId }),
       mediaUrl,
       latitude: lat,
       longitude: lon,
       evidenceType,
+      submissionId,
       isLiveCapture: Boolean(dto.isLiveCapture),
       accuracyMeters: dto.accuracyMeters != null ? Number(dto.accuracyMeters) : null,
       headingDegrees: dto.headingDegrees != null ? Number(dto.headingDegrees) : null,
@@ -857,9 +1182,11 @@ export class RevalidationService {
         rows = await this.dataSource.query(
           `SELECT ev.id, ev.task_id, ev.user_id, u.full_name AS surveyor_name, u.email AS surveyor_email,
                   ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees,
+                  ev.submission_id, ss.status AS submission_status,
                   ev.submitted_at, ST_AsText(ev.location) as location_wkt
            FROM revalidation_evidences ev
            LEFT JOIN users u ON u.id = ev.user_id
+           LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
            WHERE ev.task_id = $1
            ORDER BY ev.submitted_at ASC`,
           [taskId],
@@ -867,7 +1194,7 @@ export class RevalidationService {
       } catch {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         rows = await this.dataSource.query(
-          'SELECT id, task_id, user_id, media_url, evidence_type, is_live_capture, accuracy_meters, heading_degrees, submitted_at, ST_AsText(location) as location_wkt FROM revalidation_evidences WHERE task_id=$1 ORDER BY submitted_at ASC',
+          'SELECT id, task_id, user_id, media_url, evidence_type, is_live_capture, accuracy_meters, heading_degrees, submission_id, submitted_at, ST_AsText(location) as location_wkt FROM revalidation_evidences WHERE task_id=$1 ORDER BY submitted_at ASC',
           [taskId],
         ).catch(() => []);
       }
@@ -929,6 +1256,10 @@ export class RevalidationService {
         isLiveCapture: Boolean(r.is_live_capture),
         accuracyMeters: r.accuracy_meters != null ? Number(r.accuracy_meters) : null,
         headingDegrees: r.heading_degrees != null ? Number(r.heading_degrees) : null,
+        submissionId: r.submission_id ?? null,
+        submission_id: r.submission_id ?? null,
+        submissionStatus: r.submission_status ?? null,
+        submission_status: r.submission_status ?? null,
         media_url: this.toS3Url(r.media_url, r.task_id),
         mediaUrl: this.toS3Url(r.media_url, r.task_id),
         decisions: decisionsMap.get(r.id) || [],
@@ -946,10 +1277,12 @@ export class RevalidationService {
         rows = await this.dataSource.query(
           `SELECT ev.id, ev.task_id, ev.user_id, u.full_name AS surveyor_name, u.email AS surveyor_email,
                   ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees,
+                  ev.submission_id, ss.status AS submission_status,
                   ev.submitted_at, ST_AsText(ev.location) as location_wkt
            FROM revalidation_evidences ev
            JOIN revalidation_tasks rt ON rt.id = ev.task_id
            LEFT JOIN users u ON u.id = ev.user_id
+           LEFT JOIN survey_submissions ss ON ss.id = ev.submission_id
            WHERE rt.verified_sign_id = $1
            ORDER BY ev.submitted_at DESC`,
           [signId],
@@ -957,7 +1290,7 @@ export class RevalidationService {
       } catch {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
         rows = await this.dataSource.query(
-          `SELECT ev.id, ev.task_id, ev.user_id, ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees, ev.submitted_at, ST_AsText(ev.location) as location_wkt
+          `SELECT ev.id, ev.task_id, ev.user_id, ev.media_url, ev.evidence_type, ev.is_live_capture, ev.accuracy_meters, ev.heading_degrees, ev.submission_id, ev.submitted_at, ST_AsText(ev.location) as location_wkt
            FROM revalidation_evidences ev
            JOIN revalidation_tasks rt ON rt.id = ev.task_id
            WHERE rt.verified_sign_id = $1
@@ -986,6 +1319,10 @@ export class RevalidationService {
         isLiveCapture: Boolean(r.is_live_capture),
         accuracyMeters: r.accuracy_meters != null ? Number(r.accuracy_meters) : null,
         headingDegrees: r.heading_degrees != null ? Number(r.heading_degrees) : null,
+        submissionId: r.submission_id ?? null,
+        submission_id: r.submission_id ?? null,
+        submissionStatus: r.submission_status ?? null,
+        submission_status: r.submission_status ?? null,
         media_url: this.toS3Url(r.media_url, r.task_id),
         mediaUrl: this.toS3Url(r.media_url, r.task_id),
       };
@@ -994,23 +1331,48 @@ export class RevalidationService {
 
   /**
    * Scenario #3 — reviewer evidence comparison queue (paginated).
-   * Excludes evidence the requesting reviewer has already judged.
+   * Only returns evidences for revalidation tasks actively claimed by the requesting reviewer,
+   * excluding items the reviewer has already judged or submitted.
    */
-  async listEvidenceQueue(reviewerId: string, page = 1, pageSize = 20) {
+  async listEvidenceQueue(reviewerId: string, page = 1, pageSize = 20, taskId?: string) {
     const p = Math.max(1, page), ps = Math.min(Math.max(1, pageSize), 100);
     const notVotedClause = `NOT EXISTS (
       SELECT 1 FROM revalidation_decisions mine
       WHERE mine.evidence_id = ev.id AND mine.reviewer_id = $1
     )`;
+    const claimedByMeClause = `EXISTS (
+      SELECT 1 FROM reviewer_quest_claims rqc
+      WHERE rqc.target_id = ev.task_id
+        AND rqc.target_type = 'REVALIDATION_TASK'
+        AND rqc.status = 'CLAIMED'
+        AND rqc.expires_at > NOW()
+        AND rqc.reviewer_id = $1
+    )`;
+    const whereParts = [
+      `rt.status IN ('OPEN', 'EVALUATING')`,
+      `ev.submission_id IS NULL`,
+      notVotedClause,
+      claimedByMeClause,
+      `(ev.user_id IS NULL OR ev.user_id != $1)`,
+    ];
+    const queryParams: any[] = [reviewerId];
+    if (taskId) {
+      queryParams.push(taskId);
+      whereParts.push(`ev.task_id = $${queryParams.length}`);
+    }
+    const whereClause = whereParts.join(' AND ');
+
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     const countRows: any[] = await this.dataSource.query(
       `SELECT COUNT(*)::int AS cnt
        FROM revalidation_evidences ev
        JOIN revalidation_tasks rt ON rt.id = ev.task_id
-       WHERE rt.status IN ('OPEN', 'EVALUATING') AND ${notVotedClause} AND (ev.user_id IS NULL OR ev.user_id != $1)`,
-      [reviewerId],
+       WHERE ${whereClause}`,
+      queryParams,
     );
     const total = countRows[0]?.cnt ?? 0;
+    const limitIdx = queryParams.length + 1;
+    const offsetIdx = queryParams.length + 2;
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     const rows: any[] = await this.dataSource.query(
       `SELECT
@@ -1040,10 +1402,19 @@ export class RevalidationService {
        JOIN revalidation_tasks rt ON rt.id = ev.task_id
        JOIN verified_traffic_signs vts ON vts.id = rt.verified_sign_id
        LEFT JOIN traffic_sign_types tst ON tst.id = vts.sign_type_id
-       WHERE rt.status IN ('OPEN', 'EVALUATING') AND ${notVotedClause} AND (ev.user_id IS NULL OR ev.user_id != $1)
-       ORDER BY ev.submitted_at ASC
-       LIMIT $2 OFFSET $3`,
-      [reviewerId, ps, (p - 1) * ps],
+       WHERE ${whereClause}
+       ORDER BY (
+         EXISTS (
+           SELECT 1 FROM reviewer_quest_claims mine_claim
+           WHERE mine_claim.target_id = ev.task_id
+             AND mine_claim.target_type = 'REVALIDATION_TASK'
+             AND mine_claim.status = 'CLAIMED'
+             AND mine_claim.expires_at > NOW()
+             AND mine_claim.reviewer_id = $1
+         )
+       ) DESC, ev.submitted_at ASC
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      [...queryParams, ps, (p - 1) * ps],
     );
     const items = rows.map((r) => ({
       evidenceId: r.evidence_id,
@@ -1075,12 +1446,24 @@ export class RevalidationService {
     return { items, total, page: p, pageSize: ps, totalPages: Math.ceil(total / ps) };
   }
 
-  async voteOnEvidence(evidenceId: string, reviewerId: string, dto: { decision: string; suggestedSignTypeId?: number; note?: string }) {
+  async voteOnEvidence(
+    evidenceId: string,
+    reviewerId: string,
+    dto: { decision: string; suggestedSignTypeId?: number; note?: string; questClaimId?: string },
+  ) {
     const ev = await this.evidences.findOne({ where: { id: evidenceId } });
     if (!ev) throw new NotFoundException('RevalidationEvidence ' + evidenceId + ' not found');
+    if (ev.submissionId) {
+      throw new BadRequestException(
+        'This CHANGED evidence has been queued into the AI pipeline and must be reviewed through the candidate review queue',
+      );
+    }
     if (ev.userId === reviewerId) {
       throw new ForbiddenException('You cannot vote on your own submitted evidence');
     }
+
+    const matchedClaim = await this.resolveRevalidationQuestClaim(reviewerId, ev.taskId, dto.questClaimId, true);
+
     const decision = this.assertDecision(dto.decision);
     if (dto.suggestedSignTypeId != null) {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
@@ -1109,15 +1492,21 @@ export class RevalidationService {
         decision,
         suggestedSignTypeId: dto.suggestedSignTypeId ?? null,
         note: dto.note ?? null,
+        questClaimId: matchedClaim ? matchedClaim.id : (dto.questClaimId ?? null),
       } as any);
       return manager.save(RevalidationDecision, row);
     });
+
+    await this.completeRevalidationQuestClaim(matchedClaim);
     if (this.dailyTasksService) {
       this.dailyTasksService.recordProgress(reviewerId, 'REVIEW', 1).catch(() => {});
     }
     let consensus: RevalidationConsensusSummary | null = null;
     try { consensus = await this.evaluateRevalidationConsensus(ev.taskId); }
     catch (e: any) { this.logger.warn('auto consensus failed for task ' + ev.taskId + ': ' + e?.message); }
+    if (consensus?.evaluated) {
+      await this.releaseRemainingRevalidationQuestClaims(ev.taskId);
+    }
     return { vote: saved, consensus };
   }
   async listDecisions(evidenceId: string) {
@@ -1171,6 +1560,11 @@ export class RevalidationService {
   async requestEvidenceRecapture(evidenceId: string, reviewerId: string, dto: { reason: string; note?: string }) {
     const ev = await this.evidences.findOne({ where: { id: evidenceId } });
     if (!ev) throw new NotFoundException('RevalidationEvidence ' + evidenceId + ' not found');
+    if (ev.submissionId) {
+      throw new BadRequestException(
+        'This CHANGED evidence has been queued into the AI pipeline and must be reviewed through the candidate review queue',
+      );
+    }
     if (ev.userId === reviewerId) {
       throw new ForbiddenException('You cannot request recapture on your own submitted evidence');
     }
@@ -1320,7 +1714,7 @@ export class RevalidationService {
     if (typeof this.dataSource?.query === 'function') {
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS verified sign existence check
       const signRows: any[] = await this.dataSource.query(
-        'SELECT id FROM verified_traffic_signs WHERE id = $1',
+        'SELECT id FROM verified_traffic_signs WHERE id = $1 AND is_deleted = FALSE',
         [dto.verifiedSignId],
       );
       if (signRows.length === 0) {
@@ -1479,6 +1873,7 @@ export class RevalidationService {
           `UPDATE revalidation_tasks SET status = 'OPEN' WHERE id = $1`,
           [task.id],
         );
+        await this.penalizeRejectedRevalidationSubmitters(task, evidenceRows, manager, true);
         return {
           evaluated: true,
           reason: 'EVIDENCE_REJECTED_REOPENED',
@@ -1504,6 +1899,7 @@ export class RevalidationService {
         manager,
       );
       const rewards = await this.creditRewards(task, decisions, evidenceRows, decision);
+      await this.applyRevalidationSurveyorReliability(task, evidenceRows, decision, manager);
 
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: mark resolved task COMPLETED
       await manager.query(
@@ -1679,8 +2075,9 @@ export class RevalidationService {
     let suggestedSignTypeId: number | null = null;
 
     if (activeCount === 0 && removedCount === 0 && changedCount === 0) {
-      // every decision was UNCLEAR / INVALID — staff must arbitrate
+      // every decision was UNCLEAR / INVALID — staff must arbitrate and surveyor evidence is rejected
       await this.escalateToModeration(task, 'No meaningful decision reached (all votes UNCLEAR/INVALID)', manager);
+      await this.penalizeRejectedRevalidationSubmitters(task, evidenceRows, manager, false);
       return { evaluated: true, reason: 'CONFLICT', totalVotes: decisionRows.length, minVotesRequired: minVotes, voteCounts, escalatedToModeration: true, taskId: task.id };
     }
 
@@ -1714,6 +2111,9 @@ export class RevalidationService {
         `Revalidation consensus conflict: UNCLEAR/INVALID votes (${unclearInvalidCount}) outweigh or tie leading decision ${top.name} (${top.count})`,
         manager,
       );
+      if (unclearInvalidCount > top.count) {
+        await this.penalizeRejectedRevalidationSubmitters(task, evidenceRows, manager, false);
+      }
       return { evaluated: true, reason: 'CONFLICT', totalVotes: decisionRows.length, minVotesRequired: minVotes, voteCounts, escalatedToModeration: true, taskId: task.id };
     }
     if (second && top.count === second.count) {
@@ -1811,6 +2211,7 @@ export class RevalidationService {
       manager,
     );
     const rewards = await this.creditRewards(task, decisionRows, evidenceRows, winningDecision);
+    await this.applyRevalidationSurveyorReliability(task, evidenceRows, winningDecision, manager);
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     await manager.query(
       `UPDATE revalidation_tasks
@@ -2168,13 +2569,247 @@ export class RevalidationService {
     } catch {}
   }
 
+  private async applyRevalidationSurveyorReliability(
+    task: RevalidationTask,
+    evidenceRows: EvidenceRow[],
+    winningDecision: RevalDecision,
+    manager?: EntityManager,
+  ): Promise<void> {
+    if (!evidenceRows.length) return;
+    const isDecommission = winningDecision === RevalDecision.MISSING || winningDecision === RevalDecision.REMOVED;
+    const isChanged = winningDecision === RevalDecision.CHANGED;
+    const alignedTypes = isChanged
+      ? ['CHANGED']
+      : isDecommission
+        ? ['REMOVED', 'MISSING']
+        : ['STILL_ACTIVE', 'UNCHANGED'];
+
+    const hasExplicitlyAligned = evidenceRows.some((e) =>
+      alignedTypes.includes(String(e.evidence_type ?? '').toUpperCase()),
+    );
+
+    const alignedSubmitters = new Set<string>();
+    const allSubmitters = new Set<string>();
+    for (const ev of evidenceRows) {
+      if (!ev.user_id) continue;
+      allSubmitters.add(ev.user_id);
+      const evType = String(ev.evidence_type ?? '').toUpperCase();
+      if (alignedTypes.includes(evType) || (!hasExplicitlyAligned && !evType)) {
+        alignedSubmitters.add(ev.user_id);
+      }
+    }
+
+    const repBoost = this.paramService
+      ? await this.paramService.getNumber('survey.revalidation_verified_reputation_boost', 0.2)
+      : 0.2;
+    const repDrop = this.paramService
+      ? await this.paramService.getNumber('survey.revalidation_rejected_reputation_drop', 0.1)
+      : 0.1;
+
+    for (const surveyorId of allSubmitters) {
+      if (alignedSubmitters.has(surveyorId)) {
+        await this.adjustSurveyorReliability(
+          surveyorId,
+          repBoost,
+          'REVALIDATION_SIGN_VERIFIED',
+          'revalidation_tasks',
+          task.id,
+          manager,
+        );
+      } else {
+        await this.adjustSurveyorReliability(
+          surveyorId,
+          -repDrop,
+          'REVALIDATION_EVIDENCE_REJECTED',
+          'revalidation_tasks',
+          task.id,
+          manager,
+        );
+      }
+    }
+  }
+
+  private async penalizeRejectedRevalidationSubmitters(
+    task: RevalidationTask,
+    evidenceRows: EvidenceRow[],
+    manager: EntityManager | undefined,
+    skipIfAlreadyPenalized: boolean,
+  ): Promise<void> {
+    if (!evidenceRows.length) return;
+    const repDrop = this.paramService
+      ? await this.paramService.getNumber('survey.revalidation_rejected_reputation_drop', 0.1)
+      : 0.1;
+
+    const latestByUser = new Map<string, EvidenceRow>();
+    for (const ev of evidenceRows) {
+      if (!ev.user_id) continue;
+      if (!latestByUser.has(ev.user_id)) {
+        latestByUser.set(ev.user_id, ev);
+      }
+    }
+
+    const queryRunner = manager && typeof manager.query === 'function' ? manager : this.dataSource;
+
+    for (const [surveyorId, latestEv] of latestByUser.entries()) {
+      if (skipIfAlreadyPenalized && typeof queryRunner?.query === 'function') {
+        try {
+          let existingRows: any[];
+          if (latestEv.submitted_at) {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: prevent double surveyor reliability deduction on escalated revalidation task
+            existingRows = await queryRunner.query(
+              `SELECT id FROM surveyor_reputation_history
+               WHERE surveyor_id = $1
+                 AND reference_entity_type = 'revalidation_tasks'
+                 AND reference_entity_id = $2
+                 AND change_reason = 'REVALIDATION_EVIDENCE_REJECTED'
+                 AND created_at >= $3
+               LIMIT 1`,
+              [surveyorId, task.id, latestEv.submitted_at],
+            );
+          } else {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: prevent double surveyor reliability deduction on escalated revalidation task
+            existingRows = await queryRunner.query(
+              `SELECT id FROM surveyor_reputation_history
+               WHERE surveyor_id = $1
+                 AND reference_entity_type = 'revalidation_tasks'
+                 AND reference_entity_id = $2
+                 AND change_reason = 'REVALIDATION_EVIDENCE_REJECTED'
+               LIMIT 1`,
+              [surveyorId, task.id],
+            );
+          }
+          if (Array.isArray(existingRows) && existingRows.length > 0) {
+            continue;
+          }
+        } catch {}
+      }
+
+      await this.adjustSurveyorReliability(
+        surveyorId,
+        -repDrop,
+        'REVALIDATION_EVIDENCE_REJECTED',
+        'revalidation_tasks',
+        task.id,
+        manager,
+      );
+    }
+  }
+
+  private async adjustSurveyorReliability(
+    surveyorId: string,
+    delta: number,
+    changeReason: string,
+    referenceEntityType: string,
+    referenceEntityId: string,
+    manager?: EntityManager,
+  ): Promise<void> {
+    try {
+      let prevScore = 1.0;
+      let newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+      const queryRunner = manager && typeof manager.query === 'function' ? manager : this.dataSource;
+
+      if (
+        this.surveyorProfiles &&
+        typeof this.surveyorProfiles.findOne === 'function' &&
+        typeof this.surveyorProfiles.save === 'function'
+      ) {
+        let profile = await this.surveyorProfiles.findOne({ where: { userId: surveyorId } });
+        if (!profile) {
+          const base = {
+            userId: surveyorId,
+            totalSubmissions: 0,
+            totalVerifiedSigns: 0,
+            totalCreditsEarned: 0,
+            reliabilityScore: 1.0,
+          };
+          profile =
+            typeof this.surveyorProfiles.create === 'function'
+              ? this.surveyorProfiles.create(base)
+              : (base as SurveyorProfile);
+        }
+        prevScore = Number(profile.reliabilityScore ?? 1.0);
+        newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+        profile.reliabilityScore = newScore;
+        await this.surveyorProfiles.save(profile);
+      } else if (typeof queryRunner?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: ensure surveyor profile exists before reliability adjustment
+        await queryRunner.query(
+          `INSERT INTO surveyor_profiles (user_id, total_submissions, total_verified_signs, total_credits_earned, reliability_score)
+           VALUES ($1, 0, 0, 0, 1.0)
+           ON CONFLICT (user_id) DO NOTHING`,
+          [surveyorId],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: load surveyor reliability score
+        const rows: any[] = await queryRunner.query(
+          `SELECT sp.reliability_score FROM surveyor_profiles sp WHERE sp.user_id = $1`,
+          [surveyorId],
+        );
+        prevScore = rows?.[0]?.reliability_score != null ? Number(rows[0].reliability_score) : 1.0;
+        newScore = Math.max(0.0, Math.min(1.0, Math.round((prevScore + delta) * 100) / 100));
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: update surveyor reliability score
+        await queryRunner.query(
+          `UPDATE surveyor_profiles
+           SET reliability_score = $1,
+               updated_at = NOW()
+           WHERE user_id = $2`,
+          [newScore, surveyorId],
+        );
+      } else {
+        return;
+      }
+
+      if (
+        this.surveyorReputationRepo &&
+        typeof this.surveyorReputationRepo.create === 'function' &&
+        typeof this.surveyorReputationRepo.save === 'function'
+      ) {
+        await this.surveyorReputationRepo.save(
+          this.surveyorReputationRepo.create({
+            surveyorId,
+            previousScore: prevScore,
+            newScore,
+            delta,
+            changeReason,
+            referenceEntityType,
+            referenceEntityId,
+          }),
+        );
+      } else if (typeof queryRunner?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: record surveyor reputation history
+        await queryRunner.query(
+          `INSERT INTO surveyor_reputation_history (
+             surveyor_id, previous_score, new_score, delta, change_reason,
+             reference_entity_type, reference_entity_id, created_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+          [surveyorId, prevScore, newScore, delta, changeReason, referenceEntityType, referenceEntityId],
+        );
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to adjust surveyor reliability for ${surveyorId}: ${e?.message}`);
+    }
+  }
+
   async createOrEscalateDisputeTask(
     signId: string,
     userId: string,
     photoUrl?: string,
     location?: { latitude: number; longitude: number },
     _note?: string,
+    options?: {
+      priority?: TaskPriority;
+      urgency?: number;
+      rewardCredits?: number;
+    },
   ): Promise<RevalidationTask> {
+    const targetPriority = options?.priority ?? TaskPriority.HIGH;
+    const targetRewardCredits = options?.rewardCredits ?? 15;
+    const targetUrgency = options?.urgency;
+    const priorityRank: Record<TaskPriority, number> = {
+      [TaskPriority.LOW]: 1,
+      [TaskPriority.MEDIUM]: 2,
+      [TaskPriority.HIGH]: 3,
+    };
+
     let task = await this.tasks.findOne({
       where: {
         verifiedSignId: signId,
@@ -2183,14 +2818,20 @@ export class RevalidationService {
     });
 
     if (task) {
-      task.priority = TaskPriority.HIGH;
-      task.rewardCredits = Math.max(task.rewardCredits, 15);
+      if ((priorityRank[targetPriority] ?? 0) > (priorityRank[task.priority] ?? 0)) {
+        task.priority = targetPriority;
+      }
+      task.rewardCredits = Math.max(task.rewardCredits, targetRewardCredits);
+      if (targetUrgency !== undefined) {
+        task.urgency = Math.max(Number(task.urgency ?? 0), targetUrgency);
+      }
       task = await this.tasks.save(task);
     } else {
       task = this.tasks.create({
         verifiedSignId: signId,
-        priority: TaskPriority.HIGH,
-        rewardCredits: 15,
+        priority: targetPriority,
+        rewardCredits: targetRewardCredits,
+        ...(targetUrgency !== undefined ? { urgency: targetUrgency } : {}),
         status: TaskStatus.OPEN,
       });
       task = await this.tasks.save(task);
@@ -2433,6 +3074,7 @@ export class RevalidationService {
       signId: task.verifiedSignId,
       mediaUrl: targetUrl,
       classification,
+      earlyClassification: classification,
       resolvedSignTypeId,
     };
   }

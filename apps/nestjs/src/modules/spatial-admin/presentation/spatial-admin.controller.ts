@@ -14,9 +14,9 @@ export class SpatialAdminController {
   ) {}
 
   @ApiOperation({
-    summary: 'Resolve GPS point to 2-tier administrative address and road name',
+    summary: 'Resolve GPS point to 2-tier administrative address, road name, and road axis bearings',
     description:
-      'Performs Point-in-Polygon against current Vietnamese 2-tier administrative boundary (QD 19/2025/QD-TTg) and snaps nearest OSM road segment.',
+      'Performs Point-in-Polygon against current Vietnamese 2-tier administrative boundary (QD 19/2025/QD-TTg), snaps nearest OSM road segment(s), and computes local road axis tangent bearings (0-179° and opposite 180-359°).',
   })
   @ApiQuery({ name: 'lat', type: Number, required: true, example: 10.8505 })
   @ApiQuery({ name: 'lon', type: Number, required: true, example: 106.7719 })

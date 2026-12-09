@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsEnum, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsNumber, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
 
 export enum DriverSignReportType {
   MISSING = 'MISSING',
@@ -24,6 +24,14 @@ export class ConfirmSignDto {
   @IsOptional()
   @IsEnum(DriverSignReportType)
   reportType?: DriverSignReportType;
+
+  @ApiPropertyOptional({
+    description: 'Active navigation session ID associated with the driver confirmation/discrepancy report',
+    example: '550e8400-e29b-41d4-a716-446655440000',
+  })
+  @IsOptional()
+  @IsUUID()
+  navigationSessionId?: string;
 
   @ApiPropertyOptional({
     description: 'GPS latitude of the surveyor/driver at confirmation time',

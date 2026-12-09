@@ -10,6 +10,11 @@ import {
   VerifiedSign,
 } from '../../domain/verified-sign';
 import { appliesToTrafficHeading } from '../../domain/traffic-direction';
+import {
+  bearingToCardinalDirection,
+  type CardinalDirection,
+  normalizeCardinalDirection,
+} from '../../domain/cardinal-direction';
 import { VerifiedSignOrmEntity } from './verified-sign.orm-entity';
 
 interface VerifiedSignRow {
@@ -18,6 +23,7 @@ interface VerifiedSignRow {
   longitude: number | string;
   latitude: number | string;
   traffic_direction: number | string | null;
+  cardinal_direction?: string | null;
   sign_crop_url: string;
   scene_photo_url?: string | null;
   best_frame_url?: string | null;
@@ -32,6 +38,7 @@ interface VerifiedSignRow {
   updated_at: Date | string;
   category_id: number | string;
   sign_code: string;
+  representative_image_key: string | null;
   name_vi: string;
   name_en: string;
   description: string | null;
@@ -54,6 +61,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
          ST_X(sign.location::geometry) AS longitude,
          ST_Y(sign.location::geometry) AS latitude,
          sign.traffic_direction,
+         sign.cardinal_direction,
          sign.sign_crop_url,
          candidate.best_frame_url AS best_frame_url,
          sign.status,
@@ -67,6 +75,15 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
          sign.updated_at,
          sign_type.category_id,
          sign_type.sign_code,
+         (
+           SELECT image.image_url
+           FROM sign_type_images image
+           WHERE image.sign_type_id = sign_type.id
+             AND image.image_type = 'REPRESENTATIVE'
+             AND image.is_primary = TRUE
+           ORDER BY image.uploaded_at DESC, image.id DESC
+           LIMIT 1
+         ) AS representative_image_key,
          sign_type.name_vi,
          sign_type.name_en,
          sign_type.description,
@@ -114,7 +131,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
   async findById(id: string): Promise<VerifiedSign | null> {
     const rows = (await this.queryWithHealing(
       `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
-       WHERE sign.id = $1`,
+       WHERE sign.id = $1 AND sign.is_deleted = FALSE`,
       [id],
     )) as VerifiedSignRow[];
     return rows[0] ? this.toDomain(rows[0]) : null;
@@ -128,6 +145,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
          origin_candidate_id,
          location,
          traffic_direction,
+         cardinal_direction,
          sign_crop_url,
          status,
          freshness_score,
@@ -141,12 +159,13 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
          ST_SetSRID(ST_MakePoint($3, $4), 4326),
          $5,
          $6,
+         $7,
          'ACTIVE',
          1,
-         $7,
          $8,
          $9,
-         $10
+         $10,
+         $11
        )
        RETURNING id`,
       [
@@ -155,6 +174,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
         sign.longitude,
         sign.latitude,
         sign.trafficDirection,
+        sign.cardinalDirection ?? bearingToCardinalDirection(sign.trafficDirection),
         sign.signCropUrl,
         sign.lastVerifiedAt,
         sign.communeCode ?? null,
@@ -187,6 +207,9 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
     if (sign.trafficDirection !== undefined) {
       assignments.push(`traffic_direction = ${parameter(sign.trafficDirection)}`);
     }
+    if (sign.cardinalDirection !== undefined) {
+      assignments.push(`cardinal_direction = ${parameter(sign.cardinalDirection)}`);
+    }
     if (sign.signCropUrl !== undefined) {
       assignments.push(`sign_crop_url = ${parameter(sign.signCropUrl)}`);
     }
@@ -213,7 +236,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
     const rows = (await this.repository.query(
       `UPDATE verified_traffic_signs
        SET ${assignments.join(', ')}
-       WHERE id = ${idParameter}
+       WHERE id = ${idParameter} AND is_deleted = FALSE
        RETURNING id`,
       parameters,
     )) as Array<{ id: string }>;
@@ -230,6 +253,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
       const rows = (await this.queryWithHealing(
         `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
          WHERE sign.status = 'ACTIVE'
+           AND sign.is_deleted = FALSE
            AND ST_DWithin(
              sign.location::geography,
              ST_GeomFromText($1, 4326)::geography,
@@ -268,6 +292,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
     const rows = (await this.queryWithHealing(
       `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
        WHERE sign.status = 'ACTIVE'
+         AND sign.is_deleted = FALSE
          AND sign.location && ST_MakeEnvelope($1, $2, $3, $4, 4326)
        ORDER BY sign.updated_at DESC
        LIMIT $5`,
@@ -292,6 +317,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
          ) AS distance_meters
        ${TypeOrmVerifiedSignRepository.FROM_JOIN_SIGN}
        WHERE sign.status = 'ACTIVE'
+         AND sign.is_deleted = FALSE
          AND ST_DWithin(
            sign.location::geography,
            ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography,
@@ -316,12 +342,18 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
   }
 
   private toDomain(row: VerifiedSignRow): VerifiedSign {
+    const trafficDirection =
+      row.traffic_direction == null ? null : Number(row.traffic_direction);
+    const cardinalDirection: CardinalDirection | null =
+      normalizeCardinalDirection(row.cardinal_direction) ??
+      bearingToCardinalDirection(trafficDirection);
     return {
       id: String(row.id),
       signType: {
         id: Number(row.sign_type_id),
         categoryId: Number(row.category_id),
         signCode: row.sign_code,
+        representativeImageKey: row.representative_image_key ?? null,
         nameVi: row.name_vi,
         nameEn: row.name_en,
         description: row.description,
@@ -340,8 +372,8 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
       },
       latitude: Number(row.latitude),
       longitude: Number(row.longitude),
-      trafficDirection:
-        row.traffic_direction == null ? null : Number(row.traffic_direction),
+      trafficDirection,
+      cardinalDirection,
       signCropUrl: row.sign_crop_url,
       scenePhotoUrl: row.scene_photo_url ?? null,
       frameUrl: row.best_frame_url ?? row.scene_photo_url ?? null,

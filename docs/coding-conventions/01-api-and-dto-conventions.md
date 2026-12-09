@@ -125,3 +125,16 @@ async def get_offline_tiles(
 ):
     ...
 ```
+
+## 6. Swagger Operation Metadata (NestJS)
+
+Every documented route must declare `@ApiOperation` with both a non-empty `summary` and a non-empty `description`. Use the summary to name the operation. Use the description to explain what the route returns or changes, including relevant access rules or filtering behavior.
+
+```typescript
+@ApiOperation({
+  summary: 'List bounty board quests',
+  description: 'Returns available quests by type for admins and staff, including reviewer counts and evidence submitters.',
+})
+```
+
+The [Swagger controller metadata suite](../../apps/nestjs/src/config/swagger-controller-metadata.spec.ts) checks both fields on every route of the controllers it covers. A missing field fails the Jest coverage step even when lint, build, and endpoint-specific tests pass.

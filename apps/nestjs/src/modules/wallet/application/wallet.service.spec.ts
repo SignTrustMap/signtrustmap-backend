@@ -1,5 +1,16 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
+import {
+  createMockDataSource,
+  createMockRepository,
+  MockDataSource,
+  MockRepository,
+} from '../../../common/test/mock-repository';
+import { RewardEngineService } from '../../rewards/application/reward-engine.service';
+import { CreditRule } from '../../rewards/infrastructure/persistence/credit-rule.entity';
+import { RewardRule } from '../../rewards/infrastructure/persistence/reward-rule.entity';
 import { WalletService } from './wallet.service';
 import { Wallet } from '../infrastructure/persistence/wallet.entity';
 import {
@@ -598,7 +609,7 @@ describe('WalletService (Phase 1 Ledger & Double-Entry Tests)', () => {
       expect(res.bankInfo.transferContent).toBe('STM-VQR-TEST');
     });
 
-    it('falls back to sandbox order when MoMo gateway fails with BadGatewayException', async () => {
+    it('propagates error when MoMo gateway fails instead of falling back to sandbox', async () => {
       packageRepo.findOne.mockResolvedValue({ id: 1, packageName: 'Starter', priceVnd: '50000', creditAmount: 50, isActive: true });
       walletRepo.findOne.mockResolvedValue({ id: 'w-1', userId: 'user-1', balance: '0' });
       const mockMomoService = {
@@ -633,11 +644,208 @@ describe('WalletService (Phase 1 Ledger & Double-Entry Tests)', () => {
         mockMomoService as any,
       );
 
-      const res: any = await serviceWithFailingMomo.topUp('user-1', { packageId: 1, gateway: 'MOMO' });
-      expect(res.paymentOrder.gateway).toBe('MOMO');
-      expect(res.qrCodeUrl).toBeDefined();
-      expect(res.payUrl).toContain('/payments/momo/simulate/');
-      expect(res.message).toContain('MoMo sandbox payment session created');
+      await expect(
+        serviceWithFailingMomo.topUp('user-1', { packageId: 1, gateway: 'MOMO' }),
+      ).rejects.toThrow('MoMo gateway timeout');
+    });
+
+    it('topUpCustom does not insert rows into topup_packages and listPackages excludes custom rows', async () => {
+      const qb: any = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([
+          { id: 1, packageName: 'Starter', priceVnd: '50000.00', creditAmount: 100, isActive: true },
+        ]),
+      };
+      packageRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      const pkgs = await service.listPackages();
+      expect(qb.andWhere).toHaveBeenCalledWith("pkg.packageName NOT ILIKE 'Custom % credits'");
+      expect(pkgs).toHaveLength(1);
+
+      walletRepo.findOne.mockResolvedValue({ id: 'w-1', userId: 'user-1', balance: '0' });
+      packageRepo.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 1, packageName: 'Starter', priceVnd: '50000.00', creditAmount: 100, isActive: true });
+      orderRepo.create.mockImplementation((dto: any) => ({ id: 'ord-custom-1', ...dto }));
+      orderRepo.save.mockImplementation(async (o: any) => ({ ...o, createdAt: new Date() }));
+
+      const res: any = await service.topUpCustom('user-1', { amount: 36, gateway: 'VIETQR' });
+
+      expect(packageRepo.create).not.toHaveBeenCalled();
+      expect(packageRepo.save).not.toHaveBeenCalled();
+      expect(res.paymentOrder.orderCode).toMatch(/^STM-CUSTOM-VQR-/);
+      expect(res.paymentOrder.packageId).toBe(1);
+      expect(res.paymentOrder.amountVnd).toBe('36000');
+    });
+  });
+
+  describe('DI module & extended branch coverage (transactions, freeze, daily claim, reward rules)', () => {
+    let diService: WalletService;
+    let diWalletRepo: MockRepository<Wallet>;
+    let diTxRepo: MockRepository<CreditTransaction>;
+    let diPackageRepo: MockRepository<TopupPackage>;
+    let diOrderRepo: MockRepository<PaymentOrder>;
+    let diMethodRepo: MockRepository<PaymentMethod>;
+    let diRewardRuleRepo: MockRepository<RewardRule>;
+    let diCreditRuleRepo: MockRepository<CreditRule>;
+    let diAuditRepo: MockRepository<AuditLog>;
+    let diDataSource: MockDataSource;
+    let rewardEngine: jest.Mocked<Pick<RewardEngineService, 'calculateReward'>>;
+
+    beforeEach(async () => {
+      diWalletRepo = createMockRepository<Wallet>();
+      diTxRepo = createMockRepository<CreditTransaction>();
+      diPackageRepo = createMockRepository<TopupPackage>();
+      diOrderRepo = createMockRepository<PaymentOrder>();
+      diMethodRepo = createMockRepository<PaymentMethod>();
+      diRewardRuleRepo = createMockRepository<RewardRule>();
+      diCreditRuleRepo = createMockRepository<CreditRule>();
+      diAuditRepo = createMockRepository<AuditLog>();
+      rewardEngine = { calculateReward: jest.fn() };
+
+      const repoMap = new Map<unknown, MockRepository>([
+        [Wallet, diWalletRepo],
+        [CreditTransaction, diTxRepo],
+        [AuditLog, diAuditRepo],
+      ]);
+      diDataSource = createMockDataSource(repoMap);
+
+      const moduleRef = await Test.createTestingModule({
+        providers: [
+          WalletService,
+          { provide: getRepositoryToken(Wallet), useValue: diWalletRepo },
+          { provide: getRepositoryToken(CreditTransaction), useValue: diTxRepo },
+          { provide: getRepositoryToken(TopupPackage), useValue: diPackageRepo },
+          { provide: getRepositoryToken(PaymentOrder), useValue: diOrderRepo },
+          { provide: getRepositoryToken(PaymentMethod), useValue: diMethodRepo },
+          { provide: DataSource, useValue: diDataSource },
+          { provide: RewardEngineService, useValue: rewardEngine },
+          { provide: getRepositoryToken(RewardRule), useValue: diRewardRuleRepo },
+          { provide: getRepositoryToken(CreditRule), useValue: diCreditRuleRepo },
+        ],
+      }).compile();
+
+      diService = moduleRef.get(WalletService);
+    });
+
+    it('listTransactions applies valid type/date filters and short-circuits invalid type', async () => {
+      diWalletRepo.findOne!.mockResolvedValue({ id: 'w-di', userId: 'u-1', balance: '100' });
+
+      const empty = await diService.listTransactions('u-1', { type: 'UNKNOWN_TYPE' });
+      expect(empty).toEqual({ items: [], total: 0, page: 1, pageSize: 20 });
+
+      const qb = diTxRepo.createQueryBuilder!();
+      qb.getManyAndCount.mockResolvedValueOnce([
+        [
+          {
+            id: 'tx-di-1',
+            amount: 10,
+            balanceAfter: '110',
+            transactionType: TransactionType.REVIEW_REWARD,
+            referenceType: 'candidate',
+            referenceId: 'c-1',
+            idempotencyKey: null,
+            metadata: {},
+            description: 'Reward',
+            createdAt: new Date('2026-11-01T00:00:00Z'),
+          },
+        ],
+        1,
+      ]);
+
+      const pageRes = await diService.listTransactions('u-1', {
+        page: 2,
+        pageSize: 10,
+        type: TransactionType.REVIEW_REWARD,
+        from: '2026-11-01T00:00:00Z',
+        to: '2026-11-30T23:59:59Z',
+      });
+
+      expect(qb.andWhere).toHaveBeenCalledWith('t.transactionType = :type', {
+        type: TransactionType.REVIEW_REWARD,
+      });
+      expect(qb.skip).toHaveBeenCalledWith(10);
+      expect(qb.take).toHaveBeenCalledWith(10);
+      expect(pageRes.total).toBe(1);
+      expect(pageRes.items[0].balanceAfter).toBe(110);
+    });
+
+    it('freezeWallet freezes target wallet with audit log and throws NotFoundException when missing', async () => {
+      diDataSource.manager.findOne.mockResolvedValueOnce(null);
+      await expect(diService.freezeWallet('admin-1', 'missing-w', true, 'Fraud')).rejects.toThrow(
+        NotFoundException,
+      );
+
+      diDataSource.manager.findOne.mockResolvedValueOnce({
+        id: 'w-di',
+        userId: 'u-1',
+        balance: '100',
+        isFrozen: false,
+      });
+      const res = await diService.freezeWallet('admin-1', 'w-di', true, 'Abuse', '127.0.0.1');
+      expect(res).toEqual({ walletId: 'w-di', userId: 'u-1', isFrozen: true });
+      expect(diAuditRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'FREEZE_WALLET',
+          resourceId: 'w-di',
+          userId: 'admin-1',
+        }),
+      );
+    });
+
+    it('claimDailyReward returns zero when already claimed today and credits 25 otherwise', async () => {
+      diWalletRepo.findOne!.mockResolvedValue({
+        id: 'w-di',
+        userId: 'u-1',
+        balance: '100',
+        isFrozen: false,
+        updatedAt: new Date(),
+      });
+      diTxRepo.find.mockResolvedValue([]);
+      diTxRepo.findOne!.mockResolvedValueOnce({ id: 'existing-claim' });
+
+      const already = await diService.claimDailyReward('u-1');
+      expect(already.creditsAdded).toBe(0);
+
+      diTxRepo.findOne!.mockResolvedValue(null);
+      diDataSource.manager.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 'w-di', userId: 'u-1', balance: '100', isFrozen: false });
+
+      const claimed = await diService.claimDailyReward('u-1');
+      expect(claimed.creditsAdded).toBe(25);
+    });
+
+    it('resolveRewardAmount respects RewardEngineService, RewardRule, CreditRule, and fallback', async () => {
+      rewardEngine.calculateReward.mockResolvedValueOnce({ eligible: true, amount: 42 } as never);
+      await expect(
+        diService.resolveRewardAmount(TransactionType.REVIEW_REWARD, 5, 'u-1'),
+      ).resolves.toBe(42);
+
+      rewardEngine.calculateReward.mockResolvedValueOnce({ eligible: false, amount: 0 } as never);
+      await expect(
+        diService.resolveRewardAmount(TransactionType.REVIEW_REWARD, 5, 'u-1'),
+      ).resolves.toBe(0);
+
+      diRewardRuleRepo.findOne!.mockResolvedValueOnce({ baseAmount: 18 });
+      await expect(
+        diService.resolveRewardAmount(TransactionType.SURVEY_REWARD, 5),
+      ).resolves.toBe(18);
+
+      diRewardRuleRepo.findOne!.mockResolvedValueOnce(null);
+      diCreditRuleRepo.findOne!.mockResolvedValueOnce({ rewardAmount: 12 });
+      await expect(
+        diService.resolveRewardAmount(TransactionType.SURVEY_REWARD, 5),
+      ).resolves.toBe(12);
+
+      diRewardRuleRepo.findOne!.mockResolvedValueOnce(null);
+      diCreditRuleRepo.findOne!.mockResolvedValueOnce(null);
+      await expect(
+        diService.resolveRewardAmount(TransactionType.SURVEY_REWARD, 7),
+      ).resolves.toBe(7);
     });
   });
 });

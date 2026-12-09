@@ -2,6 +2,21 @@
 # SignTrustMap — Production Backend & Gateway Stack for Coolify
 # =============================================================================
 services:
+  postgres-migrate:
+    build:
+      context: ./infra/postgres
+      dockerfile: Dockerfile.migrate
+    restart: "no"
+    environment:
+      PGHOST: ${POSTGRES_HOST:-postgres}
+      PGPORT: ${POSTGRES_PORT:-5432}
+      PGDATABASE: ${POSTGRES_DB:-signtrustmap}
+      PGUSER: ${POSTGRES_USER:-stm_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-stm_password}
+      PGCONNECT_TIMEOUT: 10
+    networks:
+      - stm-network
+
   gateway:
     build:
       context: ./infra/gateway
@@ -32,6 +47,8 @@ services:
       - "traefik.http.services.stm-gateway.loadbalancer.server.port=80"
 
   api-nestjs:
+    depends_on:
+      postgres-migrate: { condition: service_completed_successfully }
     build:
       context: ./apps/nestjs
       dockerfile: Dockerfile
@@ -53,11 +70,17 @@ services:
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-stm_internal_secret_dev}
       AI_INFERENCE_URL: ${AI_INFERENCE_URL:-https://ai.signmap.site}
+      AI_INFERENCE_FALLBACK_URL: ${AI_INFERENCE_FALLBACK_URL:-}
       AI_INFERENCE_TIMEOUT_MS: ${AI_INFERENCE_TIMEOUT_MS:-30000}
+      GEOCODING_PROVIDER: ${GEOCODING_PROVIDER:-photon}
+      GEOCODING_PHOTON_BASE_URL: ${GEOCODING_PHOTON_BASE_URL:-http://stm-photon:2322}
+      GEOCODING_PHOTON_TIMEOUT: ${GEOCODING_PHOTON_TIMEOUT:-5s}
       ROUTING_PROVIDER: ${ROUTING_PROVIDER:-OSRM}
       ROUTING_OSRM_BASE_URL: ${ROUTING_OSRM_BASE_URL:-http://osrm-routed:5000}
       ROUTING_OSRM_PROFILE: ${ROUTING_OSRM_PROFILE:-driving}
       ROUTING_OSRM_TIMEOUT: ${ROUTING_OSRM_TIMEOUT:-3s}
+      ROUTING_VALHALLA_ENABLED: ${ROUTING_VALHALLA_ENABLED:-true}
+      ROUTING_VALHALLA_BASE_URL: ${ROUTING_VALHALLA_BASE_URL:-http://stm-valhalla:8002}
       NAVIGATION_SIGN_CORRIDOR_WIDTH_METERS: ${NAVIGATION_SIGN_CORRIDOR_WIDTH_METERS:-30}
       NAVIGATION_SIGN_HEADING_TOLERANCE_DEGREES: ${NAVIGATION_SIGN_HEADING_TOLERANCE_DEGREES:-45}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-1083643481969-a1rnqdalbve66dslohq8f5o0cdujs9r4.apps.googleusercontent.com}
@@ -65,6 +88,20 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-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}
       GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-https://api.signmap.site/api/v1/auth/google/callback}
       WEB_URL: ${WEB_URL:-https://signmap.site}
+      OPS_URL: ${OPS_URL:-https://ops.signmap.site}
+      OAUTH_ALLOWED_ORIGINS: ${OAUTH_ALLOWED_ORIGINS:-}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      MOMO_ENDPOINT: ${MOMO_ENDPOINT:-https://test-payment.momo.vn/v2/gateway/api/create}
+      MOMO_QUERY_ENDPOINT: ${MOMO_QUERY_ENDPOINT:-https://test-payment.momo.vn/v2/gateway/api/query}
+      MOMO_REDIRECT_URL: ${MOMO_REDIRECT_URL:-https://signmap.site/wallet}
+      MOMO_IPN_URL: ${MOMO_IPN_URL:-https://api.signmap.site/api/v1/payments/momo/ipn}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_PAYMENT_URL: ${VNPAY_PAYMENT_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+      VNPAY_API_URL: ${VNPAY_API_URL:-https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
+      VNPAY_RETURN_URL: ${VNPAY_RETURN_URL:-https://signmap.site/wallet}
     ports:
       - "${NESTJS_PORT:-3000}:3000"
     healthcheck:
@@ -85,6 +122,8 @@ services:
           - stm-nestjs
 
   api-fastapi:
+    depends_on:
+      postgres-migrate: { condition: service_completed_successfully }
     build:
       context: ./apps/fastapi
       dockerfile: Dockerfile
@@ -126,6 +165,8 @@ services:
           - stm-fastapi
 
   celery-worker:
+    depends_on:
+      postgres-migrate: { condition: service_completed_successfully }
     build:
       context: ./apps/fastapi
       dockerfile: Dockerfile.worker
@@ -155,6 +196,8 @@ services:
           - stm-celery-worker
 
   celery-beat:
+    depends_on:
+      postgres-migrate: { condition: service_completed_successfully }
     build:
       context: ./apps/fastapi
       dockerfile: Dockerfile
@@ -174,9 +217,11 @@ services:
           - stm-celery-beat
 
   # ---------------------------------------------------------------------------
-  # AUTOMATED ENDPOINT FAILURE SENTINEL (Schemathesis)
+  # AUTOMATED ENDPOINT FAILURE SENTINEL (Schemathesis) — opt-in via --profile testing
   # ---------------------------------------------------------------------------
   schemathesis:
+    profiles:
+      - testing
     build:
       context: ./infra/schemathesis
       dockerfile: Dockerfile

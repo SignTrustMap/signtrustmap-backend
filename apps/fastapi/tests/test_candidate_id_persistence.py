@@ -43,7 +43,7 @@ class CandidateIdPersistenceIntegrationTests(unittest.TestCase):
                     submission_type="VIDEO_GPX",
                     status="QUEUED",
                     captured_at=datetime.now(timezone.utc),
-                    coordinate_source="GPX_FILE",
+                    coordinate_source="FILE_GPX",
                     validation_errors=[],
                     correction_requirements=[],
                     total_candidates_extracted=0,

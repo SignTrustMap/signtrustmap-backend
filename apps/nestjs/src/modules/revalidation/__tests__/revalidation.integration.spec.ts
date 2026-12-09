@@ -371,7 +371,7 @@ class RevalidationTestDatabase {
       const s = this.signs.get(String(params[0]));
       return s ? [{ id: s.id, sign_type_id: s.sign_type_id }] : [];
     }
-    if (norm.includes('WHERE vts.id <> $3 AND vts.sign_type_id = $4')) {
+    if (norm.includes('WHERE vts.id <> $3 AND vts.is_deleted = FALSE AND vts.sign_type_id = $4')) {
       return [];
     }
 
@@ -516,7 +516,7 @@ class RevalidationTestDatabase {
       }
       return closed;
     }
-    if (norm === 'SELECT id FROM verified_traffic_signs WHERE id = $1') {
+    if (norm === 'SELECT id FROM verified_traffic_signs WHERE id = $1 AND is_deleted = FALSE') {
       const s = this.signs.get(String(params[0]));
       return s ? [{ id: s.id }] : [];
     }
@@ -1028,6 +1028,47 @@ describe('Flow 3: Traffic Sign Revalidation — Supertest Integration Suite (Rep
       expect(db.tasks.get(TASK_OPEN)?.status).toBe(TaskStatus.EVALUATING);
       expect(db.uploadedObjects).toHaveLength(1);
       expect(db.activeLocks.has(`task:${TASK_OPEN}`)).toBe(true);
+    });
+
+    it('TC-REV-06b [PASS - No Change / Removed]: accepts STILL_ACTIVE and REMOVED evidence without photo or mediaUrl', async () => {
+      const resStillActive = await request(app.getHttpServer())
+        .post(`/api/v1/revalidation/tasks/${TASK_OPEN}/evidence`)
+        .set('x-test-user-id', SURVEYOR_1)
+        .set('x-test-user-role', 'SURVEYOR')
+        .field('latitude', '10.7770')
+        .field('longitude', '106.7009')
+        .field('evidenceType', 'STILL_ACTIVE')
+        .expect(201);
+
+      expect(resStillActive.body.evidenceType).toBe('STILL_ACTIVE');
+      expect(resStillActive.body.mediaUrl).toBeNull();
+      expect(db.tasks.get(TASK_OPEN)?.status).toBe(TaskStatus.EVALUATING);
+
+      const resRemoved = await request(app.getHttpServer())
+        .post(`/api/v1/revalidation/tasks/${TASK_OPEN}/evidence`)
+        .set('x-test-user-id', SURVEYOR_2)
+        .set('x-test-user-role', 'SURVEYOR')
+        .field('latitude', '10.7770')
+        .field('longitude', '106.7009')
+        .field('evidenceType', 'REMOVED')
+        .expect(201);
+
+      expect(resRemoved.body.evidenceType).toBe('REMOVED');
+      expect(resRemoved.body.mediaUrl).toBeNull();
+      expect(db.uploadedObjects).toHaveLength(0);
+    });
+
+    it('TC-REV-06c [FAIL - Photo Required for Changed]: rejects CHANGED evidence without photo or mediaUrl', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/api/v1/revalidation/tasks/${TASK_OPEN}/evidence`)
+        .set('x-test-user-id', SURVEYOR_1)
+        .set('x-test-user-role', 'SURVEYOR')
+        .field('latitude', '10.7770')
+        .field('longitude', '106.7009')
+        .field('evidenceType', 'CHANGED')
+        .expect(400);
+
+      expect(res.body.message).toMatch(/Provide mediaUrl or upload a file/i);
     });
 
     it('TC-REV-07 [FAIL - GPS Guardrail]: rejects evidence > 50m away from sign with 400 Bad Request', async () => {

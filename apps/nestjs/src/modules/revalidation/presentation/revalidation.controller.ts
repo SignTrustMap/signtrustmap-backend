@@ -129,7 +129,7 @@ export class RevalidationController {
   listEvidencesForSign(@Param('signId', ParseUUIDPipe) signId: string) { return this.svc.listEvidencesForSign(signId); }
 
   @ApiBearerAuth()
-  @Roles('SURVEYOR', 'ADMIN')
+  @Roles('SURVEYOR', 'ADMIN', 'REVIEWER')
   @ApiOperation({
     summary: 'Check on-site check-in eligibility',
     description: 'Verify if surveyor GPS position is within allowed proximity of target sign before unlocking live camera capture',
@@ -144,7 +144,7 @@ export class RevalidationController {
   }
 
   @ApiBearerAuth()
-  @Roles('SURVEYOR', 'ADMIN')
+  @Roles('SURVEYOR', 'ADMIN', 'REVIEWER')
   @ApiOperation({
     summary: 'Query on-site check-in eligibility via GET',
     description: 'Poll whether current device coordinates are within allowed proximity of target sign to enable camera capture button',
@@ -171,8 +171,8 @@ export class RevalidationController {
   }
 
   @ApiBearerAuth()
-  @Roles('SURVEYOR', 'ADMIN')
-  @ApiOperation({ summary: 'Submit task evidence', description: 'Upload photo evidence and location verification from on-site inspection' })
+  @Roles('SURVEYOR', 'ADMIN', 'REVIEWER')
+  @ApiOperation({ summary: 'Submit task evidence', description: 'Upload photo evidence and location verification from on-site inspection (photo optional when evidenceType is STILL_ACTIVE or REMOVED)' })
   @ApiConsumes('multipart/form-data')
   @Post('revalidation/tasks/:taskId/evidence')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }))
@@ -217,9 +217,23 @@ export class RevalidationController {
   @Roles('REVIEWER', 'ADMIN')
   @ApiOperation({ summary: 'Reviewer evidence queue', description: 'Paginated queue of evidence awaiting decision, excluding items the reviewer has already judged' })
   @Get('revalidation/evidence/queue')
-  evidenceQueue(@CurrentUser() user: any, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+  evidenceQueue(
+    @CurrentUser() user: any,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('taskId') taskId?: string,
+  ) {
     const p = page ? parseInt(page, 10) : 1, n = pageSize ? parseInt(pageSize, 10) : 20;
-    return this.svc.listEvidenceQueue(user.id, Number.isNaN(p) ? 1 : p, Number.isNaN(n) ? 20 : n);
+    const safePage = Number.isNaN(p) ? 1 : p;
+    const safeSize = Number.isNaN(n) ? 20 : n;
+    if (taskId != null && taskId !== '') {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(taskId);
+      if (!isUuid) {
+        throw new BadRequestException('taskId must be a valid UUID');
+      }
+      return this.svc.listEvidenceQueue(user.id, safePage, safeSize, taskId);
+    }
+    return this.svc.listEvidenceQueue(user.id, safePage, safeSize);
   }
 
   @ApiOperation({ summary: 'List evidence decisions', description: 'Retrieve history of consensus decisions for a specific evidence item' })

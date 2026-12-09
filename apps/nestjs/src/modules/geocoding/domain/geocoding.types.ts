@@ -35,3 +35,10 @@ export interface GeocodingSearchRequest {
   maxLatitude?: number;
   maxLongitude?: number;
 }
+
+export interface ResolvedReverseAddress {
+  displayAddress: string | null;
+  roadName: string | null;
+  displayName: string | null;
+  address: Readonly<Record<string, string>>;
+}

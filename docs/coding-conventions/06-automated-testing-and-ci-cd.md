@@ -58,3 +58,4 @@ Before merging a branch or deploying to Coolify:
    ```bash
    st run http://localhost:3000/docs-json -c not_a_server_error -n 10
    ```
+8. [ ] **Swagger Metadata Check**: For new or changed NestJS routes, verify each `@ApiOperation` includes a summary and description. Run `npm test -- --testPathPattern=swagger-controller-metadata` from the backend root. See the [Swagger operation metadata convention](01-api-and-dto-conventions.md#6-swagger-operation-metadata-nestjs).

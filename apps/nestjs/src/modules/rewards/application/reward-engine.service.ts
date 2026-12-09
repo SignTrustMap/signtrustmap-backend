@@ -1,9 +1,9 @@
-import { Injectable, NotFoundException, ConflictException, Logger, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { RewardRule } from '../infrastructure/persistence/reward-rule.entity';
 import { CreditRule } from '../infrastructure/persistence/credit-rule.entity';
-import { CreateRewardRuleDto, UpdateRewardRuleDto } from '../presentation/dto/reward-rule.dto';
+import { UpdateRewardRuleDto } from '../presentation/dto/reward-rule.dto';
 import { CreditTransaction, TransactionType } from '../../wallet/infrastructure/persistence/credit-transaction.entity';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 
@@ -257,24 +257,6 @@ export class RewardEngineService {
     const rule = await this.ruleRepo.findOne({ where: { id } });
     if (!rule) throw new NotFoundException(`Reward rule #${id} not found`);
     return rule;
-  }
-
-  async createRule(dto: CreateRewardRuleDto): Promise<RewardRule> {
-    const existing = await this.ruleRepo.findOne({ where: { activityType: dto.activityType } });
-    if (existing) {
-      throw new ConflictException(`Reward rule for activity '${dto.activityType}' already exists (ID #${existing.id})`);
-    }
-
-    const rule = this.ruleRepo.create({
-      activityType: dto.activityType,
-      baseAmount: dto.baseAmount,
-      dailyLimit: dto.dailyLimit,
-      multiplierConfig: dto.multiplierConfig ?? {},
-      isActive: dto.isActive ?? true,
-      effectiveFrom: dto.effectiveFrom ? new Date(dto.effectiveFrom) : new Date(),
-      effectiveTo: dto.effectiveTo ? new Date(dto.effectiveTo) : null,
-    });
-    return this.ruleRepo.save(rule);
   }
 
   async updateRule(id: number, dto: UpdateRewardRuleDto): Promise<RewardRule> {

@@ -18,7 +18,7 @@ from typing import Any, Sequence
 import httpx
 import redis
 from celery import shared_task
-from sqlalchemy import case, delete, func, insert, or_, select, text, update
+from sqlalchemy import and_, case, delete, func, insert, or_, select, text, update
 
 from app.config import settings
 from app.db_sync import get_sync_db
@@ -38,6 +38,7 @@ from app.models.pipeline import (
 )
 from app.tasks.gpx_sync import (
     GpxTrackPoint,
+    cardinal_to_bearing,
     estimate_sign_coordinates,
     interpolate_gpx_position,
     parse_gpx_content,
@@ -172,6 +173,7 @@ def _load_submission_metadata(submission_id: str) -> dict[str, Any] | None:
                 SurveySubmission.captured_at,
                 SurveySubmission.coordinate_source,
                 SurveySubmission.camera_profile_id,
+                SurveySubmission.cardinal_direction,
                 SurveySubmission.note,
             )
             .where(SurveySubmission.id == submission_id)
@@ -300,6 +302,40 @@ def _claim_submission(submission_id: str) -> str | None:
         return old_status
 
 
+def _reopen_revalidation_task_if_needed(submission_id: str) -> None:
+    """Reopen an EVALUATING revalidation task if its CHANGED AI submission failed or detected no signs."""
+    try:
+        with get_sync_db() as db:
+            db.execute(
+                text(
+                    """
+                    UPDATE revalidation_tasks rt
+                    SET status = 'OPEN'
+                    WHERE rt.status = 'EVALUATING'
+                      AND EXISTS (
+                        SELECT 1 FROM revalidation_evidences ev
+                        WHERE ev.task_id = rt.id AND ev.submission_id = :submission_id
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM revalidation_evidences other_ev
+                        LEFT JOIN survey_submissions other_ss ON other_ss.id = other_ev.submission_id
+                        WHERE other_ev.task_id = rt.id
+                          AND (other_ev.submission_id IS NULL OR other_ev.submission_id != :submission_id)
+                          AND (other_ev.submission_id IS NULL OR other_ss.status IS NULL OR other_ss.status NOT IN ('NO_SIGN_DETECTED', 'FAILED', 'REJECTED'))
+                          AND NOT EXISTS (
+                            SELECT 1 FROM revalidation_decisions rd
+                            WHERE rd.evidence_id = other_ev.id AND rd.decision IN ('UNCLEAR', 'INVALID')
+                          )
+                      )
+                    """
+                ),
+                {"submission_id": submission_id},
+            )
+            db.commit()
+    except Exception:
+        logger.debug("[ai] could not reopen revalidation task for submission %s", submission_id, exc_info=True)
+
+
 def _mark_failed(submission_id: str, reason: str) -> None:
     """Record FAILED terminal status with failure_reason."""
     reason = reason[:2000]
@@ -313,6 +349,7 @@ def _mark_failed(submission_id: str, reason: str) -> None:
                     .values(failure_reason=reason, updated_at=func.now())
                 )
                 db.commit()
+            _reopen_revalidation_task_if_needed(submission_id)
     except Exception:
         logger.exception("[ai] could not mark submission %s as FAILED", submission_id)
 
@@ -434,9 +471,11 @@ def task_dispatch_pending_batch_submissions(limit: int = 50) -> dict[str, int]:
     return {"pending": len(rows), "dispatched": dispatched}
 
 
-def _call_inference_engine(submission_id: str, media_objects: list[dict[str, str]]) -> dict:
-    url = f"{settings.AI_INFERENCE_URL.rstrip('/')}/api/v1/inference/submissions/{submission_id}"
-    timeout = httpx.Timeout(settings.AI_INFERENCE_TIMEOUT_SECONDS, connect=10.0)
+_FAILOVER_STATUSES = {502, 503, 504, 521, 522, 523, 524, 530}
+
+
+def _post_inference(base_url: str, submission_id: str, media_objects: list[dict[str, str]], timeout: httpx.Timeout) -> dict:
+    url = f"{base_url.rstrip('/')}/api/v1/inference/submissions/{submission_id}"
     with httpx.Client(timeout=timeout) as client:
         response = client.post(
             url,
@@ -444,7 +483,24 @@ def _call_inference_engine(submission_id: str, media_objects: list[dict[str, str
             headers={"X-Internal-Token": settings.INTERNAL_API_TOKEN},
         )
         response.raise_for_status()
-        payload = response.json()
+        return response.json()
+
+
+def _call_inference_engine(submission_id: str, media_objects: list[dict[str, str]]) -> dict:
+    timeout = httpx.Timeout(settings.AI_INFERENCE_TIMEOUT_SECONDS, connect=10.0)
+    fallback_url = settings.AI_INFERENCE_FALLBACK_URL.strip()
+    try:
+        payload = _post_inference(settings.AI_INFERENCE_URL, submission_id, media_objects, timeout)
+    except (httpx.ConnectError, httpx.TimeoutException) as exc:
+        if not fallback_url:
+            raise
+        logger.warning("Primary AI inference unreachable (%s), failing over to %s", exc, fallback_url)
+        payload = _post_inference(fallback_url, submission_id, media_objects, timeout)
+    except httpx.HTTPStatusError as exc:
+        if not fallback_url or exc.response.status_code not in _FAILOVER_STATUSES:
+            raise
+        logger.warning("Primary AI inference returned HTTP %s, failing over to %s", exc.response.status_code, fallback_url)
+        payload = _post_inference(fallback_url, submission_id, media_objects, timeout)
     if payload.get("submission_id") != submission_id or not isinstance(payload.get("signs"), list):
         raise ValueError("AI inference service returned an invalid submission response")
     return payload
@@ -505,26 +561,94 @@ def _complete_batch_submission(
 
 
 
+def _normalize_sign_label(value: Any) -> str:
+    """Collapse whitespace, hyphens, and underscores for catalog matching."""
+    return re.sub(r"[\s\-_]+", "_", str(value or "").strip().lower()).strip("_")
+
+
+def _extract_standard_code(sign: dict[str, Any]) -> str:
+    top1 = sign.get("top1")
+    top1_code = top1.get("standard_code") if isinstance(top1, dict) else None
+    return str(sign.get("standard_code") or top1_code or "").strip()
+
+
+def _build_code_match(db_sign_code, db_sign_code_norm, lowered: str, normalized: str):
+    clauses = [db_sign_code == lowered]
+    if normalized:
+        clauses.append(db_sign_code_norm == normalized)
+    return or_(*clauses)
+
+
 def _resolve_sign_type_id(db, sign: dict[str, Any]) -> int | None:
-    class_name = str(sign.get("class_name", "")).strip()
-    lowered = func.lower(class_name)
+    """Resolve an AI sign detection label or standard_code to an active traffic_sign_types.id."""
+    raw_class_name = str(sign.get("class_name") or "").strip()
+    raw_standard_code = _extract_standard_code(sign)
+    if not raw_class_name and not raw_standard_code:
+        return None
+
+    lowered_class = raw_class_name.lower()
+    normalized_class = _normalize_sign_label(raw_class_name)
+    lowered_code = raw_standard_code.lower()
+    normalized_code = _normalize_sign_label(raw_standard_code)
+
+    db_sign_code = func.lower(TrafficSignType.sign_code)
+    db_sign_code_norm = func.regexp_replace(db_sign_code, r"[\s\-_]+", "_", "g")
+    db_slug_norm = func.regexp_replace(
+        func.lower(func.coalesce(TrafficSignType.slug, "")), r"[\s\-_]+", "_", "g"
+    )
+    db_name_en = func.lower(func.coalesce(TrafficSignType.name_en, ""))
+    db_name_en_norm = func.regexp_replace(db_name_en, r"[\s\-_]+", "_", "g")
+
+    predicates = []
+    class_matches_code = None
+    class_matches_slug = None
+    class_matches_name_exact = None
+    class_matches_name_norm = None
+
+    if raw_class_name:
+        class_matches_code = _build_code_match(
+            db_sign_code, db_sign_code_norm, lowered_class, normalized_class
+        )
+        class_matches_name_exact = db_name_en == lowered_class
+        predicates.extend([class_matches_code, class_matches_name_exact])
+        if normalized_class:
+            class_matches_slug = db_slug_norm == normalized_class
+            class_matches_name_norm = db_name_en_norm == normalized_class
+            predicates.extend([class_matches_slug, class_matches_name_norm])
+
+    standard_matches_code = None
+    if raw_standard_code:
+        standard_matches_code = _build_code_match(
+            db_sign_code, db_sign_code_norm, lowered_code, normalized_code
+        )
+        predicates.append(standard_matches_code)
+
+    rank_cases = []
+    rank = 0
+    if class_matches_code is not None:
+        rank_cases.append((class_matches_code, rank))
+        rank += 1
+    if raw_class_name and standard_matches_code is not None:
+        class_name_or_slug = [
+            c for c in (class_matches_slug, class_matches_name_exact, class_matches_name_norm) if c is not None
+        ]
+        if class_name_or_slug:
+            rank_cases.append((and_(or_(*class_name_or_slug), standard_matches_code), rank))
+            rank += 1
+    for clause in (class_matches_slug, class_matches_name_exact, class_matches_name_norm, standard_matches_code):
+        if clause is not None:
+            rank_cases.append((clause, rank))
+            rank += 1
+
     stmt = (
         select(TrafficSignType.id)
         .where(
             TrafficSignType.is_active == True,  # noqa: E712
-            or_(
-                func.lower(TrafficSignType.slug) == lowered,
-                func.lower(TrafficSignType.sign_code) == lowered,
-                func.lower(func.replace(TrafficSignType.sign_code, "-", "_")) == lowered,
-                func.lower(func.replace(TrafficSignType.name_en, " ", "_")) == lowered,
-            ),
+            or_(*predicates),
         )
         .order_by(
-            case(
-                (func.lower(TrafficSignType.sign_code) == lowered, 0),
-                (func.lower(TrafficSignType.slug) == lowered, 1),
-                else_=2,
-            )
+            case(*rank_cases, else_=rank),
+            TrafficSignType.id.asc(),
         )
         .limit(1)
     )
@@ -590,16 +714,24 @@ def _persist_candidates(
             target_time = base_time + timedelta(seconds=timestamp_sec)
 
             # Interpolate vehicle GPS from GPX, note GPS metadata, or fallback
+            surveyor_cardinal_bearing = (
+                cardinal_to_bearing(metadata.get("cardinal_direction"))
+                if metadata
+                else None
+            )
             if gpx_points:
                 veh_lat, veh_lon, veh_bearing = interpolate_gpx_position(gpx_points, target_time)
+                if len(gpx_points) <= 1 and surveyor_cardinal_bearing is not None:
+                    veh_bearing = surveyor_cardinal_bearing
             else:
                 note_str = str(metadata.get("note") or "") if metadata else ""
                 gps_match = re.search(r"GPS:\s*([-\d.]+),\s*([-\d.]+)", note_str)
                 if gps_match:
                     veh_lat, veh_lon = float(gps_match.group(1)), float(gps_match.group(2))
-                    veh_bearing = 0.0
+                    veh_bearing = surveyor_cardinal_bearing if surveyor_cardinal_bearing is not None else 0.0
                 else:
-                    veh_lat, veh_lon, veh_bearing = 21.0285, 105.8342, 0.0
+                    veh_lat, veh_lon = 21.0285, 105.8342
+                    veh_bearing = surveyor_cardinal_bearing if surveyor_cardinal_bearing is not None else 0.0
 
             box = sign.get("box_xyxy") or [None, None, None, None]
             geo = estimate_sign_coordinates(
@@ -654,6 +786,7 @@ def _persist_candidates(
                     estimated_distance=geo["estimated_distance"],
                     bearing_angle=geo["bearing_angle"],
                     traffic_direction=geo["traffic_direction"],
+                    cardinal_direction=geo["cardinal_direction"],
                     projection_method=geo["projection_method"],
                 )
             )
@@ -740,6 +873,7 @@ def task_process_submission_pipeline(
                     )
                 )
                 db.commit()
+            _reopen_revalidation_task_if_needed(submission_id)
             try:
                 _notify_no_signs(submission_id, note)
             except Exception as exc:

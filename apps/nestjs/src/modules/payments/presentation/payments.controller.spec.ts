@@ -2,15 +2,19 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from '../application/payments.service';
 import { MomoPaymentService } from '../application/momo-payment.service';
+import { VnpayPaymentService } from '../application/vnpay-payment.service';
 
 describe('PaymentsController (Payment Webhook & MoMo Sandbox Gateway)', () => {
   let controller: PaymentsController;
   let service: jest.Mocked<PaymentsService>;
   let momoService: jest.Mocked<MomoPaymentService>;
+  let vnpayService: jest.Mocked<VnpayPaymentService>;
 
   beforeEach(() => {
     service = {
       listPackages: jest.fn(),
+      listMyOrders: jest.fn(),
+      getMyOrder: jest.fn(),
       handleWebhook: jest.fn(),
     } as unknown as jest.Mocked<PaymentsService>;
 
@@ -20,7 +24,14 @@ describe('PaymentsController (Payment Webhook & MoMo Sandbox Gateway)', () => {
       queryTransaction: jest.fn(),
     } as unknown as jest.Mocked<MomoPaymentService>;
 
-    controller = new PaymentsController(service, momoService);
+    vnpayService = {
+      createPayment: jest.fn(),
+      handleIpn: jest.fn(),
+      handleReturn: jest.fn(),
+      queryTransaction: jest.fn(),
+    } as unknown as jest.Mocked<VnpayPaymentService>;
+
+    controller = new PaymentsController(service, momoService, vnpayService);
   });
 
   it('listPackages delegates to service.listPackages', async () => {
@@ -142,48 +153,110 @@ describe('PaymentsController (Payment Webhook & MoMo Sandbox Gateway)', () => {
         controllerWithoutMomo.queryMomoTransaction('STM-100'),
       ).toThrow(ServiceUnavailableException);
     });
+  });
 
-    it('renderSimulatePage renders html checkout page', async () => {
-      const mockRes = {
-        setHeader: jest.fn(),
-        send: jest.fn((content) => content),
-      };
-      (momoService as any).renderSimulationPage = jest.fn().mockResolvedValue('<html>checkout</html>');
+  describe('user payment order history', () => {
+    const user = { id: 'user-1', email: 'driver@test.com', role: 'DRIVER' };
 
-      await controller.renderSimulatePage('STM-MOMO-100', mockRes as any);
+    it('listMyOrders forwards authenticated user ID and query params', async () => {
+      const expected = { items: [], total: 0, page: 1, pageSize: 20, totalPages: 0 };
+      service.listMyOrders.mockResolvedValue(expected as any);
 
-      expect(mockRes.setHeader).toHaveBeenCalledWith('Content-Type', 'text/html; charset=utf-8');
-      expect(mockRes.send).toHaveBeenCalledWith('<html>checkout</html>');
+      const query = { page: 2, pageSize: 10, gateway: 'MOMO' };
+      const result = await controller.listMyOrders(user, query);
+
+      expect(service.listMyOrders).toHaveBeenCalledWith('user-1', query);
+      expect(result).toBe(expected);
     });
 
-    it('completeSimulatedPayment completes order and redirects', async () => {
-      const mockRes = {
-        redirect: jest.fn(),
-        json: jest.fn(),
+    it('getMyOrder forwards authenticated user ID and orderCode', async () => {
+      const expected = { orderCode: 'STM-1001', amountVnd: 50000 };
+      service.getMyOrder.mockResolvedValue(expected as any);
+
+      const result = await controller.getMyOrder(user, 'STM-1001');
+
+      expect(service.getMyOrder).toHaveBeenCalledWith('user-1', 'STM-1001');
+      expect(result).toBe(expected);
+    });
+  });
+
+  describe('VNPay Gateway Endpoints', () => {
+    const user = { id: 'usr-123', email: 'test@signmap.site' };
+
+    it('createVnpayPayment delegates to vnpayService.createPayment', async () => {
+      const dto = { packageId: 1, bankCode: 'NCB' };
+      const expected = {
+        payUrl: 'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?vnp_TxnRef=STM-VNPAY-100',
+        orderId: 'STM-VNPAY-100',
       };
-      (momoService as any).completeSimulatedPayment = jest.fn().mockResolvedValue({
-        success: true,
-        redirectUrl: 'http://localhost:3979/wallet?payment=success',
-      });
+      vnpayService.createPayment.mockResolvedValue(expected as any);
 
-      await controller.completeSimulatedPayment('STM-MOMO-100', mockRes as any);
+      const result = await controller.createVnpayPayment(user, dto);
 
-      expect(mockRes.redirect).toHaveBeenCalledWith('http://localhost:3979/wallet?payment=success');
+      expect(vnpayService.createPayment).toHaveBeenCalledWith(user.id, dto);
+      expect(result).toBe(expected);
     });
 
-    it('cancelSimulatedPayment cancels order and redirects', async () => {
-      const mockRes = {
-        redirect: jest.fn(),
-        json: jest.fn(),
+    it('handleVnpayIpn delegates to vnpayService.handleIpn', async () => {
+      const query = {
+        vnp_TxnRef: 'STM-VNPAY-100',
+        vnp_Amount: '5000000',
+        vnp_ResponseCode: '00',
+        vnp_SecureHash: 'valid-hash',
       };
-      (momoService as any).cancelSimulatedPayment = jest.fn().mockResolvedValue({
-        success: false,
-        redirectUrl: 'http://localhost:3979/wallet?payment=cancelled',
-      });
+      const expected = { RspCode: '00', Message: 'Confirm Success' };
+      vnpayService.handleIpn.mockResolvedValue(expected as any);
 
-      await controller.cancelSimulatedPayment('STM-MOMO-100', mockRes as any);
+      const result = await controller.handleVnpayIpn(query);
 
-      expect(mockRes.redirect).toHaveBeenCalledWith('http://localhost:3979/wallet?payment=cancelled');
+      expect(vnpayService.handleIpn).toHaveBeenCalledWith(query);
+      expect(result).toBe(expected);
+    });
+
+    it('handleVnpayReturn delegates to vnpayService.handleReturn', async () => {
+      const query = {
+        vnp_TxnRef: 'STM-VNPAY-100',
+        vnp_Amount: '5000000',
+        vnp_ResponseCode: '00',
+        vnp_SecureHash: 'valid-hash',
+      };
+      const expected = { success: true, orderCode: 'STM-VNPAY-100', status: 'SUCCESS' };
+      vnpayService.handleReturn.mockResolvedValue(expected as any);
+
+      const result = await controller.handleVnpayReturn(query);
+
+      expect(vnpayService.handleReturn).toHaveBeenCalledWith(query);
+      expect(result).toBe(expected);
+    });
+
+    it('queryVnpayTransaction delegates to vnpayService.queryTransaction', async () => {
+      const expected = { vnp_ResponseCode: '00', vnp_TxnRef: 'STM-VNPAY-100' };
+      vnpayService.queryTransaction.mockResolvedValue(expected as any);
+
+      const result = await controller.queryVnpayTransaction('STM-VNPAY-100', { ip: '127.0.0.1' });
+
+      expect(vnpayService.queryTransaction).toHaveBeenCalledWith('STM-VNPAY-100', '127.0.0.1');
+      expect(result).toBe(expected);
+    });
+
+    it('throws ServiceUnavailableException if vnpayService is not provided', () => {
+      const controllerWithoutVnpay = new PaymentsController(service, momoService, undefined);
+
+      expect(() =>
+        controllerWithoutVnpay.createVnpayPayment(user, { packageId: 1 }),
+      ).toThrow(ServiceUnavailableException);
+
+      expect(() =>
+        controllerWithoutVnpay.handleVnpayIpn({} as any),
+      ).toThrow(ServiceUnavailableException);
+
+      expect(() =>
+        controllerWithoutVnpay.handleVnpayReturn({} as any),
+      ).toThrow(ServiceUnavailableException);
+
+      expect(() =>
+        controllerWithoutVnpay.queryVnpayTransaction('STM-VNPAY-100'),
+      ).toThrow(ServiceUnavailableException);
     });
   });
 });

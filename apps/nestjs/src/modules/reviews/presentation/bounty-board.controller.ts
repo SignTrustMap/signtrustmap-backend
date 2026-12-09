@@ -15,6 +15,8 @@ import { BountyBoardService } from '../application/bounty-board.service';
 import {
   ClaimQuestDto,
   QueryAvailableQuestsDto,
+  QueryBountyBoardOverviewDto,
+  QueryMyClaimsDto,
   AbandonQuestDto,
 } from './dto/bounty-board.dto';
 
@@ -25,10 +27,20 @@ export class BountyBoardController {
   constructor(private readonly bountyService: BountyBoardService) {}
 
   @ApiOperation({
+    summary: 'List bounty board quests with review counts and evidence submitters',
+    description: 'Returns a paginated list of available quests by type for admins and staff, including unique reviewer counts and the identities of users who submitted evidence.',
+  })
+  @Roles('ADMIN', 'STAFF')
+  @Get('overview')
+  getOverview(@Query() query: QueryBountyBoardOverviewDto) {
+    return this.bountyService.getOverview(query);
+  }
+
+  @ApiOperation({
     summary: 'List available on-site verification bounty quests',
     description: 'Returns pending traffic sign candidates and open revalidation tasks within spatial proximity eligible for claiming.',
   })
-  @ApiResponse({ status: 200, description: 'Available quests list' })
+  @ApiResponse({ status: 200, description: 'Available quests, each with the configured timeLimitMinutes for a new claim' })
   @Get('available')
   async getAvailableQuests(
     @CurrentUser() user: any,
@@ -39,12 +51,15 @@ export class BountyBoardController {
 
   @ApiOperation({
     summary: 'List current user quest claims',
-    description: 'Returns active and past bounty quest claims for the authenticated reviewer.',
+    description: 'Returns active and past bounty quest claims for the authenticated reviewer with enriched target sign, location, image, and reward details.',
   })
-  @ApiResponse({ status: 200, description: 'User quest claims' })
+  @ApiResponse({ status: 200, description: 'Enriched user quest claims' })
   @Get('my-claims')
-  async getMyClaims(@CurrentUser() user: any) {
-    return this.bountyService.getMyClaims(user.id);
+  async getMyClaims(
+    @CurrentUser() user: any,
+    @Query() query: QueryMyClaimsDto,
+  ) {
+    return this.bountyService.getMyClaims(user.id, query);
   }
 
   @ApiOperation({

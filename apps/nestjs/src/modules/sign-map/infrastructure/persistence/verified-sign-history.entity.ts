@@ -1,4 +1,5 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, Index } from 'typeorm';
+import type { CardinalDirection } from '../../domain/cardinal-direction';
 
 @Entity('verified_sign_history')
 export class VerifiedSignHistory {
@@ -17,6 +18,9 @@ export class VerifiedSignHistory {
 
   @Column({ name: 'previous_traffic_direction', type: 'float', nullable: true })
   previousTrafficDirection?: number | null;
+
+  @Column({ name: 'previous_cardinal_direction', type: 'varchar', length: 4, nullable: true })
+  previousCardinalDirection?: CardinalDirection | null;
 
   @Column({ name: 'previous_crop_url', type: 'varchar', length: 500, nullable: true })
   previousCropUrl?: string | null;

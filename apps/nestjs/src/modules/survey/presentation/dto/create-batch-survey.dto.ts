@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  IsIn,
   IsISO8601,
   IsNotEmpty,
   IsNumber,
@@ -13,8 +14,12 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  CARDINAL_DIRECTIONS,
+  type CardinalDirection,
+} from '../../../sign-map/domain/cardinal-direction';
 import { CoordinateSource } from '../../domain/submission-contract';
 
 export class BatchImageItemDto {
@@ -41,6 +46,16 @@ export class BatchImageItemDto {
   @Min(0)
   @Max(360)
   bearing?: number;
+
+  @ApiPropertyOptional({
+    enum: CARDINAL_DIRECTIONS,
+    description: '8-point cardinal direction for this image (N, NE, E, SE, S, SW, W, NW)',
+    example: 'E',
+  })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsIn(CARDINAL_DIRECTIONS)
+  cardinalDirection?: CardinalDirection;
 
   @ApiPropertyOptional({ description: 'Capture timestamp in milliseconds', example: 1718000000000 })
   @IsOptional()
@@ -74,6 +89,16 @@ export class CreateBatchSurveyDto {
   @IsString()
   @MaxLength(2000)
   note?: string;
+
+  @ApiPropertyOptional({
+    enum: CARDINAL_DIRECTIONS,
+    description: '8-point cardinal direction fallback for the batch (N, NE, E, SE, S, SW, W, NW)',
+    example: 'E',
+  })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsIn(CARDINAL_DIRECTIONS)
+  cardinalDirection?: CardinalDirection;
 
   @ApiProperty({ type: [BatchImageItemDto], description: 'List of images with geo-tagging and storage references' })
   @IsArray()

@@ -60,13 +60,13 @@ export class TopUpDto {
   @Max(2147483647)
   packageId: number;
 
-  @ApiPropertyOptional({ description: 'Payment gateway (e.g. MOCK, MOMO, VIETQR)', example: 'VIETQR' })
+  @ApiPropertyOptional({ description: 'Payment gateway (e.g. MOCK, MOMO, VNPAY, VIETQR)', example: 'VNPAY' })
   @IsOptional()
   @IsString()
   @MaxLength(50)
   gateway?: string;
 
-  @ApiPropertyOptional({ description: 'Payment method alias (e.g. vietqr, momo, mock)', example: 'vietqr' })
+  @ApiPropertyOptional({ description: 'Payment method alias (e.g. vnpay, vietqr, momo, mock)', example: 'vnpay' })
   @IsOptional()
   @IsString()
   @MaxLength(50)
@@ -94,13 +94,13 @@ export class CustomTopUpDto {
   @MaxLength(500)
   description?: string;
 
-  @ApiPropertyOptional({ description: 'Payment gateway (e.g. MOCK, MOMO, VIETQR)', example: 'VIETQR' })
+  @ApiPropertyOptional({ description: 'Payment gateway (e.g. MOCK, MOMO, VNPAY, VIETQR)', example: 'VNPAY' })
   @IsOptional()
   @IsString()
   @MaxLength(50)
   gateway?: string;
 
-  @ApiPropertyOptional({ description: 'Payment method alias (e.g. vietqr, momo, mock)', example: 'vietqr' })
+  @ApiPropertyOptional({ description: 'Payment method alias (e.g. vnpay, vietqr, momo, mock)', example: 'vnpay' })
   @IsOptional()
   @IsString()
   @MaxLength(50)

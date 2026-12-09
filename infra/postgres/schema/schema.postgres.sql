@@ -22,6 +22,7 @@ CREATE TYPE "coordinate_source" AS ENUM (
   'IMAGE_EXIF',
   'DEVICE_GPS',
   'MANUAL',
+  'FILE_GPX',
   'GPX_FILE',
   'LIVE_STREAM'
 );
@@ -45,6 +46,7 @@ CREATE TYPE "submission_status" AS ENUM (
 CREATE TYPE "candidate_status" AS ENUM (
   'PENDING_REVIEW',
   'IN_CONSENSUS',
+  'WAITING_FOR_GPS',
   'VERIFIED',
   'REJECTED',
   'ESCALATED_MODERATION',
@@ -199,6 +201,7 @@ CREATE TABLE "users" (
   "password_hash" varchar(255),
   "full_name" varchar(100) NOT NULL,
   "phone" varchar(20),
+  "address" varchar(500),
   "avatar_url" varchar(500),
   "status" user_status NOT NULL DEFAULT 'ACTIVE',
   "created_at" timestamptz NOT NULL DEFAULT (now()),
@@ -327,6 +330,7 @@ CREATE TABLE "traffic_sign_types" (
   "shape" varchar(30),
   "color_scheme" varchar(30),
   "is_active" boolean NOT NULL DEFAULT true,
+  "is_deleted" boolean NOT NULL DEFAULT false,
   "allowed_vehicles" text[] NOT NULL DEFAULT ARRAY['CAR','MOTORCYCLE','TRUCK','BUS','BICYCLE','PEDESTRIAN']::text[],
   "created_at" timestamptz NOT NULL DEFAULT (now()),
   "updated_at" timestamptz NOT NULL DEFAULT (now())
@@ -422,6 +426,7 @@ CREATE TABLE "survey_submissions" (
   "captured_at" timestamptz NOT NULL,
   "coordinate_source" coordinate_source NOT NULL,
   "camera_profile_id" uuid,
+  "cardinal_direction" varchar(4),
   "note" text,
   "validation_errors" jsonb NOT NULL DEFAULT '[]'::jsonb,
   "correction_requirements" jsonb NOT NULL DEFAULT '[]'::jsonb,
@@ -492,6 +497,7 @@ CREATE TABLE "unverified_sign_candidates" (
   "spatial_confidence" spatial_confidence_level NOT NULL DEFAULT 'HIGH',
   "active_learning_priority" float NOT NULL DEFAULT 0,
   "status" candidate_status NOT NULL DEFAULT 'PENDING_REVIEW',
+  "review_round" int NOT NULL DEFAULT 1,
   "created_at" timestamptz NOT NULL DEFAULT (now())
 );
 
@@ -541,6 +547,7 @@ CREATE TABLE "candidate_geo_estimations" (
   "estimated_distance" float NOT NULL,
   "bearing_angle" float NOT NULL,
   "traffic_direction" float,
+  "cardinal_direction" varchar(4),
   "projection_method" varchar(50) NOT NULL DEFAULT 'spherical_trig'
 );
 
@@ -573,6 +580,7 @@ CREATE TABLE "candidate_reviews" (
   "id" uuid PRIMARY KEY DEFAULT (gen_random_uuid()),
   "candidate_id" uuid NOT NULL,
   "reviewer_id" uuid NOT NULL,
+  "review_round" int NOT NULL DEFAULT 1,
   "vote" smallint NOT NULL,
   "suggested_sign_type_id" int,
   "decline_reason" varchar(50),
@@ -594,6 +602,7 @@ CREATE TABLE "consensus_configs" (
   "approval_threshold" float NOT NULL,
   "rejection_threshold" float NOT NULL,
   "min_votes_required" int NOT NULL DEFAULT 3,
+  "gps_verification_required_count" int NOT NULL DEFAULT 3,
   "alpha_smoothing_factor" float NOT NULL DEFAULT 0.1,
   "weight_correct" float NOT NULL DEFAULT 1.0,
   "penalty_false" float NOT NULL DEFAULT 2.0,
@@ -646,8 +655,10 @@ CREATE TABLE "verified_traffic_signs" (
   "origin_candidate_id" uuid UNIQUE NOT NULL,
   "location" geometry(Point,4326) NOT NULL,
   "traffic_direction" float,
+  "cardinal_direction" varchar(4),
   "sign_crop_url" varchar(500) NOT NULL,
   "status" sign_lifecycle_status NOT NULL DEFAULT 'ACTIVE',
+  "is_deleted" boolean NOT NULL DEFAULT false,
   "freshness_score" float NOT NULL DEFAULT 1,
   "confirmation_count" int NOT NULL DEFAULT 0,
   "last_verified_at" timestamptz NOT NULL DEFAULT (now()),
@@ -671,6 +682,7 @@ CREATE TABLE "verified_sign_history" (
   "previous_sign_type_id" int,
   "previous_location" geometry(Point,4326),
   "previous_traffic_direction" float,
+  "previous_cardinal_direction" varchar(4),
   "previous_crop_url" varchar(500),
   "change_reason" sign_history_change_reason NOT NULL,
   "changed_at" timestamptz NOT NULL DEFAULT (now())
@@ -711,7 +723,7 @@ CREATE TABLE "revalidation_evidences" (
   "id" uuid PRIMARY KEY DEFAULT (gen_random_uuid()),
   "task_id" uuid NOT NULL,
   "user_id" uuid NOT NULL,
-  "media_url" varchar(500) NOT NULL,
+  "media_url" varchar(500),
   "location" geometry(Point,4326) NOT NULL,
   "evidence_type" varchar(32) NOT NULL DEFAULT 'STILL_ACTIVE',
   "submitted_at" timestamptz NOT NULL DEFAULT (now())
@@ -1057,7 +1069,7 @@ CREATE INDEX ON "candidate_geo_estimations" USING GIST ("sign_location");
 
 CREATE INDEX ON "candidate_embeddings" USING IVFFLAT ("clip_embedding");
 
-CREATE UNIQUE INDEX ON "candidate_reviews" ("candidate_id", "reviewer_id");
+CREATE UNIQUE INDEX ON "candidate_reviews" ("candidate_id", "reviewer_id", "review_round");
 
 CREATE INDEX ON "review_flags" ("review_id");
 

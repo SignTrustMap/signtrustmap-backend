@@ -60,6 +60,16 @@ describe('MinioStorageService', () => {
       const url = service.getPublicUrl('/stm-sign-crops/', '/candidate-2.jpg');
       expect(url).toBe('https://s3.signmap.site/stm-sign-crops/candidate-2.jpg');
     });
+
+    it('uses https for public s3Domain even when internal minio.useSSL is false', () => {
+      configService.get.mockImplementation((key: string) => {
+        if (key === 'minio.s3Domain') return 's3.signmap.site';
+        if (key === 'minio.useSSL') return false;
+        return undefined;
+      });
+      const url = service.getPublicUrl('stm-sign-crops', 'catalog/support-shots/P.102-shot.jpg');
+      expect(url).toBe('https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-shot.jpg');
+    });
   });
 
   describe('putObject', () => {
@@ -79,6 +89,27 @@ describe('MinioStorageService', () => {
       mockMinioClient.putObject.mockRejectedValueOnce(new Error('Bucket not found'));
       await expect(service.putObject('missing-bucket', 'file.txt', Buffer.from('x'))).rejects.toThrow(
         'Bucket not found',
+      );
+    });
+
+    it('detects image/svg+xml content type from SVG buffer or .svg extension', async () => {
+      const svgBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>', 'utf8');
+      await service.putObject('stm-sign-crops', 'catalog/representative/12/hash-uuid', svgBuf, 'application/octet-stream');
+      expect(mockMinioClient.putObject).toHaveBeenCalledWith(
+        'stm-sign-crops',
+        'catalog/representative/12/hash-uuid',
+        svgBuf,
+        svgBuf.length,
+        { 'Content-Type': 'image/svg+xml' },
+      );
+
+      await service.putObject('stm-sign-crops', 'catalog/representative/P.102.svg', Buffer.from('fallback'), undefined);
+      expect(mockMinioClient.putObject).toHaveBeenLastCalledWith(
+        'stm-sign-crops',
+        'catalog/representative/P.102.svg',
+        expect.any(Buffer),
+        8,
+        { 'Content-Type': 'image/svg+xml' },
       );
     });
   });

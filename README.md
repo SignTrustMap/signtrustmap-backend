@@ -430,6 +430,20 @@ Each pull request and push to `preview` and `main` triggers:
 - **NestJS CI**: Environment setup with Node.js 22, clean `npm ci`, ESLint zero-warnings check (`npm run lint`), TypeScript build (`npm run build`), Jest test suite with coverage gating (`npm run test:cov`), and coverage report artifact uploading.
 - **FastAPI CI**: Python 3.11 environment, syntax check (`python -m py_compile`), dependency installation, and full Pytest execution with coverage reporting.
 
+### PostgreSQL migrations on Coolify
+
+`docker-compose.coolify.yml` runs `postgres-migrate` before starting the APIs
+and Celery services. It connects to the existing PostgreSQL service using the
+stack's PostgreSQL environment variables.
+
+The database must already have the legacy schema through migration 060. The
+runner manages numbered SQL files from 061 onward in
+`infra/postgres/migrations/`. Each file runs in a transaction with its entry
+in `public.schema_migrations`. Keep applied files intact and put changes in
+new files. For PostgreSQL changes that must commit before subsequent
+statements can use them, such as a new enum value, use separate migration
+files.
+
 ### Migrating data from the Spring backend
 
 Once the NestJS schema has been initialized and its roles seeded, run the

@@ -23,8 +23,8 @@ export class RevalidationEvidence {
   @Column({ name: 'user_id', type: 'uuid' })
   userId: string;
 
-  @Column({ name: 'media_url', type: 'varchar', length: 500 })
-  mediaUrl: string;
+  @Column({ name: 'media_url', type: 'varchar', length: 500, nullable: true })
+  mediaUrl?: string | null;
 
   @Column({ name: 'evidence_type', type: 'varchar', length: 32, default: 'STILL_ACTIVE' })
   evidenceType: string;
@@ -37,6 +37,9 @@ export class RevalidationEvidence {
 
   @Column({ name: 'heading_degrees', type: 'float', nullable: true })
   headingDegrees?: number | null;
+
+  @Column({ name: 'submission_id', type: 'uuid', nullable: true })
+  submissionId?: string | null;
 
   @CreateDateColumn({ name: 'submitted_at', type: 'timestamptz' })
   submittedAt: Date;

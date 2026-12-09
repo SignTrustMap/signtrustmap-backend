@@ -164,7 +164,7 @@ describe('SurveyService submission contract', () => {
       },
       VIDEO_GPX: {
         requiredMediaTypes: [MediaFileType.VIDEO, MediaFileType.GPX],
-        allowedCoordinateSources: [CoordinateSource.GPX_FILE],
+        allowedCoordinateSources: [CoordinateSource.FILE_GPX],
       },
       LIVE_TRIP: {
         requiredMediaTypes: [MediaFileType.VIDEO],
@@ -174,7 +174,7 @@ describe('SurveyService submission contract', () => {
         requiredMediaTypes: [MediaFileType.FRAME_SEQUENCE],
         allowedCoordinateSources: [
           CoordinateSource.DEVICE_GPS,
-          CoordinateSource.GPX_FILE,
+          CoordinateSource.FILE_GPX,
           CoordinateSource.IMAGE_EXIF,
         ],
       },
@@ -240,7 +240,7 @@ describe('SurveyService submission contract', () => {
     const result = await service.createSubmission(userId, {
       submissionType: SubmissionType.VIDEO_GPX,
       capturedAt: new Date(Date.now() - 3600000).toISOString(),
-      coordinateSource: CoordinateSource.GPX_FILE,
+      coordinateSource: CoordinateSource.FILE_GPX,
       note: 'Morning survey',
     });
 
@@ -261,7 +261,7 @@ describe('SurveyService submission contract', () => {
     await service.createSubmission(userId, {
       submissionType: SubmissionType.VIDEO_GPX,
       capturedAt: new Date(Date.now() - 3600000).toISOString(),
-      coordinateSource: CoordinateSource.GPX_FILE,
+      coordinateSource: CoordinateSource.FILE_GPX,
       idempotencyKey: 'submission-retry-1',
     });
 
@@ -269,7 +269,7 @@ describe('SurveyService submission contract', () => {
     const replay = await service.createSubmission(userId, {
       submissionType: SubmissionType.VIDEO_GPX,
       capturedAt: new Date(Date.now() - 3600000).toISOString(),
-      coordinateSource: CoordinateSource.GPX_FILE,
+      coordinateSource: CoordinateSource.FILE_GPX,
       idempotencyKey: 'submission-retry-1',
     });
 
@@ -356,7 +356,7 @@ describe('SurveyService submission contract', () => {
 
   it('returns correction requirements for missing VIDEO_GPX media', async () => {
     submission.submissionType = SubmissionType.VIDEO_GPX;
-    submission.coordinateSource = CoordinateSource.GPX_FILE;
+    submission.coordinateSource = CoordinateSource.FILE_GPX;
     manager.find.mockImplementation(async (entity: unknown) => {
       if (entity === SubmissionMediaFile) {
         return [{ mediaType: MediaFileType.VIDEO }] as SubmissionMediaFile[];
@@ -401,7 +401,7 @@ describe('SurveyService submission contract', () => {
 
   it('reports invalid coordinate source and future capture time as correctable errors', async () => {
     submission.submissionType = SubmissionType.LIVE_TRIP;
-    submission.coordinateSource = CoordinateSource.GPX_FILE;
+    submission.coordinateSource = CoordinateSource.FILE_GPX;
     submission.capturedAt = new Date(Date.now() + 10 * 60 * 1000);
     manager.find.mockImplementation(async (entity: unknown) => {
       if (entity === SubmissionMediaFile) {
@@ -642,7 +642,7 @@ describe('SurveyService submission contract', () => {
 
   it('persists empty GPX track as PENDING_CORRECTION', async () => {
     submission.submissionType = SubmissionType.VIDEO_GPX;
-    submission.coordinateSource = CoordinateSource.GPX_FILE;
+    submission.coordinateSource = CoordinateSource.FILE_GPX;
 
     const mp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
     const emptyGpx = Buffer.from('<?xml version="1.0"?><gpx version="1.1"><trk><name>empty</name></trk></gpx>');
@@ -685,7 +685,7 @@ describe('SurveyService submission contract', () => {
 
   it('persists out-of-bounds GPS coordinates as PENDING_CORRECTION', async () => {
     submission.submissionType = SubmissionType.VIDEO_GPX;
-    submission.coordinateSource = CoordinateSource.GPX_FILE;
+    submission.coordinateSource = CoordinateSource.FILE_GPX;
 
     const mp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
     const invalidGpsGpx = Buffer.from(`<?xml version="1.0"?>
@@ -733,7 +733,7 @@ describe('SurveyService submission contract', () => {
 
   it('persists timestamp range mismatch as PENDING_CORRECTION', async () => {
     submission.submissionType = SubmissionType.VIDEO_GPX;
-    submission.coordinateSource = CoordinateSource.GPX_FILE;
+    submission.coordinateSource = CoordinateSource.FILE_GPX;
     submission.capturedAt = new Date('2026-09-08T02:00:00.000Z');
 
     const mp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
@@ -784,7 +784,7 @@ describe('SurveyService submission contract', () => {
 
   it('transitions valid VIDEO_GPX submission to QUEUED when media and telemetry align', async () => {
     submission.submissionType = SubmissionType.VIDEO_GPX;
-    submission.coordinateSource = CoordinateSource.GPX_FILE;
+    submission.coordinateSource = CoordinateSource.FILE_GPX;
     submission.capturedAt = new Date('2026-09-08T02:00:00.000Z');
 
     const mp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
@@ -1070,5 +1070,31 @@ describe('SurveyService submission contract', () => {
         totalChunks: 1,
       }),
     ).rejects.toThrow('Total file size');
+  });
+
+  it('stores and updates 8-point cardinalDirection on a submission and exposes degree equivalent', async () => {
+    const createdAtRecent = new Date(Date.now() - 60_000).toISOString();
+    const created = await service.createSubmission(userId, {
+      submissionType: SubmissionType.SINGLE_IMAGE,
+      capturedAt: createdAtRecent,
+      coordinateSource: CoordinateSource.IMAGE_EXIF,
+      latitude: 10.7725,
+      longitude: 106.698,
+      cardinalDirection: 'NE',
+    });
+
+    expect(submissionRepo.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cardinalDirection: 'NE',
+      }),
+    );
+    expect(created.cardinalDirection).toBe('NE');
+    expect(created.trafficDirectionDegrees).toBe(45);
+
+    const updated = await service.updateSubmission(userId, submissionId, {
+      cardinalDirection: 'SW',
+    });
+    expect(updated.cardinalDirection).toBe('SW');
+    expect(updated.trafficDirectionDegrees).toBe(225);
   });
 });

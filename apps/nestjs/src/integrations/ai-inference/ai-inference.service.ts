@@ -45,12 +45,17 @@ export interface EarlyClassificationResult {
 export class AiInferenceService {
   private readonly logger = new Logger(AiInferenceService.name);
   private readonly baseUrl: string;
+  private readonly fallbackUrl: string;
+  private fallbackUntil = 0;
+  private static readonly FAILOVER_STATUSES = new Set([502, 503, 504, 521, 522, 523, 524, 530]);
+  private static readonly FALLBACK_TTL_MS = 60_000;
   private readonly timeoutMs: number;
   private readonly internalToken: string;
 
   constructor(config: ConfigService) {
-    const cfg = config.get<{ baseUrl: string; timeoutMs: number; internalToken: string }>('aiInference') ?? ({} as any);
+    const cfg = config.get<{ baseUrl: string; fallbackUrl?: string; timeoutMs: number; internalToken: string }>('aiInference') ?? ({} as any);
     this.baseUrl = (cfg.baseUrl || process.env.AI_INFERENCE_URL || 'https://ai.signmap.site').replace(/\/+$/, '');
+    this.fallbackUrl = (cfg.fallbackUrl || process.env.AI_INFERENCE_FALLBACK_URL || '').replace(/\/+$/, '');
     this.timeoutMs = cfg.timeoutMs || 30000;
     this.internalToken = cfg.internalToken || process.env.INTERNAL_TOKEN || process.env.INTERNAL_API_TOKEN || '';
   }
@@ -74,18 +79,56 @@ export class AiInferenceService {
       }
 
       try {
-        const res = await fetch(`${this.baseUrl}/api/v1/inference/early-classification`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            media_url: req.mediaUrl,
-            bucket: req.bucket,
-            object_key: req.objectKey,
-            sign_id: req.signId,
-            task_id: req.taskId,
-          }),
-          signal: controller.signal,
+        const targetUrl = this.fallbackUrl && Date.now() < this.fallbackUntil ? this.fallbackUrl : this.baseUrl;
+        const body = JSON.stringify({
+          media_url: req.mediaUrl,
+          bucket: req.bucket,
+          object_key: req.objectKey,
+          sign_id: req.signId,
+          task_id: req.taskId,
         });
+        let res: Response;
+        try {
+          res = await fetch(`${targetUrl}/api/v1/inference/early-classification`, {
+            method: 'POST',
+            headers,
+            body,
+            signal: controller.signal,
+          });
+          if (
+            this.fallbackUrl &&
+            targetUrl !== this.fallbackUrl &&
+            AiInferenceService.FAILOVER_STATUSES.has(res.status)
+          ) {
+            this.fallbackUntil = Date.now() + AiInferenceService.FALLBACK_TTL_MS;
+            this.logger.warn(`Primary AI server returned HTTP ${res.status}, failing over to ${this.fallbackUrl}`);
+            res = await fetch(`${this.fallbackUrl}/api/v1/inference/early-classification`, {
+              method: 'POST',
+              headers,
+              body,
+              signal: controller.signal,
+            });
+          }
+        } catch (err) {
+          if (this.fallbackUrl && targetUrl !== this.fallbackUrl) {
+            this.fallbackUntil = Date.now() + AiInferenceService.FALLBACK_TTL_MS;
+            this.logger.warn(`Primary AI server unreachable, failing over to ${this.fallbackUrl}`);
+            const fbController = new AbortController();
+            const fbTimer = setTimeout(() => fbController.abort(), this.timeoutMs);
+            try {
+              res = await fetch(`${this.fallbackUrl}/api/v1/inference/early-classification`, {
+                method: 'POST',
+                headers,
+                body,
+                signal: fbController.signal,
+              });
+            } finally {
+              clearTimeout(fbTimer);
+            }
+          } else {
+            throw err;
+          }
+        }
 
         if (!res.ok) {
           const errorText = await res.text().catch(() => '');

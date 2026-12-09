@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import * as Minio from 'minio';
 import { Readable } from 'stream';
+import { isSvgBuffer } from '../../modules/survey/domain/media-validator';
 
 export const STM_BUCKETS = {
   VIDEO: 'stm-raw-videos',
@@ -77,7 +78,7 @@ export class MinioStorageService {
 
     if (s3Domain) {
       const isLocal = s3Domain.includes('localhost') || s3Domain.includes('127.0.0.1');
-      const useSSL = this.configService.get<boolean>('minio.useSSL') ?? !isLocal;
+      const useSSL = isLocal ? Boolean(this.configService.get<boolean>('minio.useSSL')) : true;
       const protocol = useSSL ? 'https' : 'http';
       return `${protocol}://${s3Domain}/${fullPath}`;
     }
@@ -103,7 +104,9 @@ export class MinioStorageService {
     if (
       !resolvedContentType ||
       resolvedContentType === 'text/plain' ||
-      resolvedContentType === 'application/octet-stream'
+      resolvedContentType === 'application/octet-stream' ||
+      resolvedContentType === 'text/xml' ||
+      resolvedContentType === 'application/xml'
     ) {
       if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xd8) {
         resolvedContentType = 'image/jpeg';
@@ -121,11 +124,23 @@ export class MinioStorageService {
         buffer.toString('ascii', 8, 12) === 'WEBP'
       ) {
         resolvedContentType = 'image/webp';
+      } else if (
+        buffer.length >= 6 &&
+        (buffer.toString('ascii', 0, 6) === 'GIF87a' ||
+          buffer.toString('ascii', 0, 6) === 'GIF89a')
+      ) {
+        resolvedContentType = 'image/gif';
+      } else if (isSvgBuffer(buffer)) {
+        resolvedContentType = 'image/svg+xml';
       } else {
         const ext = objectName.split('.').pop()?.toLowerCase();
         if (ext === 'jpg' || ext === 'jpeg') resolvedContentType = 'image/jpeg';
         else if (ext === 'png') resolvedContentType = 'image/png';
         else if (ext === 'webp') resolvedContentType = 'image/webp';
+        else if (ext === 'gif') resolvedContentType = 'image/gif';
+        else if (ext === 'heic') resolvedContentType = 'image/heic';
+        else if (ext === 'heif') resolvedContentType = 'image/heif';
+        else if (ext === 'svg') resolvedContentType = 'image/svg+xml';
         else if (ext === 'mp4') resolvedContentType = 'video/mp4';
         else if (ext === 'gpx') resolvedContentType = 'application/gpx+xml';
       }

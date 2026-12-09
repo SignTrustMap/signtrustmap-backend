@@ -43,6 +43,18 @@ describe('MediaValidator (Domain Logic)', () => {
       expect(res.detectedFormat).toBe('WEBP');
     });
 
+    it('detects GIF87a and GIF89a formats', () => {
+      const gif87a = Buffer.from('GIF87a\x01\x00\x01\x00', 'ascii');
+      const res87a = validateFileSignature(MediaFileType.IMAGE, gif87a);
+      expect(res87a.valid).toBe(true);
+      expect(res87a.detectedFormat).toBe('GIF');
+
+      const gif89a = Buffer.from('GIF89a\x01\x00\x01\x00', 'ascii');
+      const res89a = validateFileSignature(MediaFileType.IMAGE, gif89a);
+      expect(res89a.valid).toBe(true);
+      expect(res89a.detectedFormat).toBe('GIF');
+    });
+
     it('detects HEIF format', () => {
       const buf = Buffer.concat([
         Buffer.from([0x00, 0x00, 0x00, 0x20]),
@@ -52,6 +64,43 @@ describe('MediaValidator (Domain Logic)', () => {
       const res = validateFileSignature(MediaFileType.IMAGE, buf);
       expect(res.valid).toBe(true);
       expect(res.detectedFormat).toBe('HEIF');
+    });
+
+    it('detects SVG format with or without XML declaration and comments', () => {
+      const simpleSvg = Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40"/></svg>',
+        'utf8',
+      );
+      expect(validateFileSignature(MediaFileType.IMAGE, simpleSvg)).toEqual({
+        valid: true,
+        detectedFormat: 'SVG',
+      });
+
+      const xmlSvg = Buffer.from(
+        '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- sign icon -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64"/></svg>',
+        'utf8',
+      );
+      expect(validateFileSignature(MediaFileType.IMAGE, xmlSvg)).toEqual({
+        valid: true,
+        detectedFormat: 'SVG',
+      });
+
+      const selfClosingSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" />', 'utf8');
+      expect(validateFileSignature(MediaFileType.IMAGE, selfClosingSvg)).toEqual({
+        valid: true,
+        detectedFormat: 'SVG',
+      });
+    });
+
+    it('rejects non-SVG XML and invalid SVG buffers', () => {
+      const htmlWithSvg = Buffer.from('<?xml version="1.0"?><html><body><svg></svg></body></html>', 'utf8');
+      expect(validateFileSignature(MediaFileType.IMAGE, htmlWithSvg).valid).toBe(false);
+
+      const unclosedSvg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle/>', 'utf8');
+      expect(validateFileSignature(MediaFileType.IMAGE, unclosedSvg).valid).toBe(false);
+
+      const binaryWithSvg = Buffer.concat([Buffer.from([0x00, 0x00]), Buffer.from('<svg></svg>', 'utf8')]);
+      expect(validateFileSignature(MediaFileType.IMAGE, binaryWithSvg).valid).toBe(false);
     });
 
     it('rejects unsupported image format', () => {

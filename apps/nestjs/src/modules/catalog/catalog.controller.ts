@@ -9,13 +9,16 @@ import {
   Post,
   Query,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CatalogService } from './catalog.service';
+import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { InternalTokenGuard } from '../../common/guards/internal-token.guard';
 import {
   CreateSignCategoryDto,
   CreateSignTypeDto,
@@ -142,9 +145,23 @@ export class CatalogController {
   }
 
   @Roles('ADMIN')
-  @ApiOperation({ summary: 'Delete sign type', description: 'Admin operation to soft-delete or remove a sign type' })
+  @ApiOperation({
+    summary: 'Soft-delete a catalog sign type',
+    description: 'Hide a sign type from catalog access while retaining its record and references. Repeated requests return the same success response.',
+  })
   @Delete('catalog/sign-types/:id')
   deleteSignType(@Param('id', ParseIntPipe) id: number) { return this.svc.deleteSignType(id); }
+
+  @Roles('ADMIN')
+  @ApiOperation({
+    summary: 'Hard-delete a catalog sign type',
+    description:
+      'Permanently remove a sign type and recursively clean up or delete all foreign-key dependent rows across the database.',
+  })
+  @Delete('catalog/sign-types/:id/hard')
+  hardDeleteSignType(@Param('id', ParseIntPipe) id: number) {
+    return this.svc.hardDeleteSignType(id);
+  }
 
 
 
@@ -155,6 +172,14 @@ export class CatalogController {
   @Get('catalog/sign-types/:id/support-shots')
   listSupportShots(@Param('id', ParseIntPipe) id: number) {
     return this.svc.listSupportShots(id);
+  }
+
+  @Public()
+  @UseGuards(InternalTokenGuard)
+  @ApiOperation({ summary: 'Internal list all catalog support shots for AI sync', description: 'Returns all active REAL_PHOTO support shots across all sign types' })
+  @Get('catalog/internal/support-shots')
+  listAllInternalSupportShots() {
+    return this.svc.listAllInternalSupportShots();
   }
 
   @Roles('ADMIN', 'STAFF')

@@ -152,10 +152,7 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
         qrCodeUrl: 'momo://app?action=payWithApp&isScanQR=true&sid=abc',
       };
 
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => mockMomoResponse,
-      } as any);
+      global.fetch = jest.fn().mockResolvedValue(Response.json(mockMomoResponse));
 
       const result = await service.createPayment('user-1', { packageId: 1 });
 
@@ -197,13 +194,11 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
         payUrl: 'https://test-payment.momo.vn/pay?t=xyz',
       };
 
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => mockMomoResponse,
-      } as any);
+      global.fetch = jest.fn().mockResolvedValue(Response.json(mockMomoResponse));
 
       const result = await service.createPayment('user-1', { customAmount: 100 });
 
+      expect(result.paymentOrder.orderCode).toMatch(/^STM-CUSTOM-MOMO-/);
       expect(result.paymentOrder.amountVnd).toBe('100000');
       expect(result.paymentOrder.creditAmount).toBe(100);
       expect(result.payUrl).toBe(mockMomoResponse.payUrl);
@@ -250,17 +245,35 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
       });
       walletRepo.findOne.mockResolvedValue({ id: 'wallet-1', userId: 'user-1', balance: '0' });
 
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          resultCode: 11007,
-          message: 'Invalid signature',
-        }),
-      } as any);
+      global.fetch = jest.fn().mockResolvedValue(
+        Response.json({ resultCode: 11007, message: 'Invalid signature' }, { status: 400 }),
+      );
 
       await expect(
         service.createPayment('user-1', { packageId: 1 }),
-      ).rejects.toThrow(BadGatewayException);
+      ).rejects.toThrow('MoMo error: Invalid signature (code 11007)');
+    });
+
+    it.each([
+      ['HTML', 'text/html; charset=UTF-8', '<html><title>403 Forbidden</title></html>', 403],
+      ['malformed JSON', 'application/json', '{', 502],
+      ['invalid JSON shape', 'application/json', '{"error":"unavailable"}', 200],
+    ])('handles %s without exposing the gateway body', async (_, contentType, body, status) => {
+      packageRepo.findOne.mockResolvedValue({
+        id: 1,
+        priceVnd: '50000',
+        creditAmount: 50,
+        isActive: true,
+      });
+      walletRepo.findOne.mockResolvedValue({ id: 'wallet-1', userId: 'user-1', balance: '0' });
+      global.fetch = jest.fn().mockResolvedValue(
+        new Response(body, { status, headers: { 'Content-Type': contentType } }),
+      );
+
+      await expect(service.createPayment('user-1', { packageId: 1 })).rejects.toMatchObject({
+        message: `MoMo create gateway returned HTTP ${status} without a valid API response`,
+        status: 502,
+      });
     });
 
     it('throws BadGatewayException if network request fails', async () => {
@@ -425,6 +438,32 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
       expect(result.creditAmount).toBe(50);
       expect(dataSource.transaction).toHaveBeenCalled();
     });
+
+    it('credits custom amount based on order amountVnd for STM-CUSTOM-MOMO orders with fallback packageId', async () => {
+      const dto = generateValidIpnDto({
+        orderId: 'STM-CUSTOM-MOMO-250',
+        amount: 250000,
+      });
+      orderRepo.findOne.mockResolvedValue({
+        id: 'order-custom-momo',
+        orderCode: dto.orderId,
+        userId: 'user-1',
+        packageId: 1,
+        amountVnd: '250000',
+        status: PaymentStatus.PENDING,
+      });
+      packageRepo.findOne.mockResolvedValue({
+        id: 1,
+        packageName: 'Starter Pack',
+        creditAmount: 100,
+      });
+
+      const result: any = await service.handleIpn(dto);
+
+      expect(result.resultCode).toBe(0);
+      expect(result.credited).toBe(true);
+      expect(result.creditAmount).toBe(250);
+    });
   });
 
   describe('queryTransaction', () => {
@@ -438,10 +477,7 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
         message: 'Giao dịch thành công.',
       };
 
-      global.fetch = jest.fn().mockResolvedValue({
-        ok: true,
-        json: async () => mockQueryResponse,
-      } as any);
+      global.fetch = jest.fn().mockResolvedValue(Response.json(mockQueryResponse));
 
       const result = await service.queryTransaction('STM-MOMO-100', 'REQ-100');
 
@@ -453,6 +489,16 @@ describe('MomoPaymentService (MoMo Sandbox Gateway Integration)', () => {
         }),
       );
       expect(result).toEqual(mockQueryResponse);
+    });
+
+    it('reports the upstream HTTP status when the query response is HTML', async () => {
+      global.fetch = jest.fn().mockResolvedValue(
+        new Response('<html>Forbidden</html>', { status: 403, headers: { 'Content-Type': 'text/html' } }),
+      );
+
+      await expect(service.queryTransaction('STM-MOMO-100')).rejects.toThrow(
+        'MoMo query gateway returned HTTP 403 without a valid API response',
+      );
     });
 
     it('throws BadGatewayException if query fails or times out', async () => {

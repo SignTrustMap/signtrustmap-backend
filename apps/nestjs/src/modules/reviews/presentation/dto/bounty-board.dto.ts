@@ -13,7 +13,10 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { QuestTargetType } from '../../infrastructure/persistence/reviewer-quest-claim.entity';
+import {
+  QuestClaimStatus,
+  QuestTargetType,
+} from '../../infrastructure/persistence/reviewer-quest-claim.entity';
 
 export class ClaimQuestDto {
   @ApiProperty({
@@ -73,6 +76,57 @@ export class QueryAvailableQuestsDto {
   targetType?: QuestTargetType;
 }
 
+export class QueryBountyBoardOverviewDto {
+  @ApiPropertyOptional({ enum: QuestTargetType, default: QuestTargetType.CANDIDATE_VALIDATION })
+  @IsOptional()
+  @IsEnum(QuestTargetType)
+  targetType?: QuestTargetType;
+
+  @ApiPropertyOptional({ default: 1, minimum: 1, maximum: 2147483647 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  page?: number;
+}
+
+export class QueryMyClaimsDto {
+  @ApiPropertyOptional({
+    description: 'Filter claims by status (e.g., CLAIMED, COMPLETED, EXPIRED, ABANDONED)',
+    enum: QuestClaimStatus,
+    example: QuestClaimStatus.CLAIMED,
+  })
+  @IsOptional()
+  @IsEnum(QuestClaimStatus)
+  status?: QuestClaimStatus;
+
+  @ApiPropertyOptional({
+    description: 'Filter claims by target quest type',
+    enum: QuestTargetType,
+    example: QuestTargetType.CANDIDATE_VALIDATION,
+  })
+  @IsOptional()
+  @IsEnum(QuestTargetType)
+  targetType?: QuestTargetType;
+
+  @ApiPropertyOptional({ description: 'Reviewer current latitude (-90 to 90)', example: 10.7769 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude?: number;
+
+  @ApiPropertyOptional({ description: 'Reviewer current longitude (-180 to 180)', example: 106.7009 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude?: number;
+}
+
 export class AbandonQuestDto {
   @ApiPropertyOptional({
     description: 'Optional reason for abandoning the active quest claim',
@@ -118,4 +172,26 @@ export class UpdateVoteDto {
   @IsString()
   @MaxLength(500)
   declineNote?: string;
+}
+
+export class CheckInCandidateDto {
+  @ApiProperty({ description: 'Current latitude of reviewer', example: 10.77689 })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  latitude: number;
+
+  @ApiProperty({ description: 'Current longitude of reviewer', example: 106.7009 })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  longitude: number;
+
+  @ApiPropertyOptional({ description: 'Current horizontal GPS accuracy in meters reported by device', example: 5.0 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  accuracyMeters?: number;
 }

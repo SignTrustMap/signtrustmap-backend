@@ -11,6 +11,7 @@ import { TrafficSignType } from '../../catalog/traffic-sign-type.entity';
 import { VoteDto, RequestRecaptureDto, SelectSignRemedyDto } from '../presentation/dto/vote.dto';
 import { ConsensusService } from '../../consensus/application/consensus.service';
 import { SpatialAdminService } from '../../spatial-admin/application/spatial-admin.service';
+import { GeocodingService } from '../../geocoding/application/geocoding.service';
 import { ReviewerSkippedCandidate } from '../infrastructure/persistence/reviewer-skipped-candidate.entity';
 import { ReviewerProfile } from '../infrastructure/persistence/reviewer-profile.entity';
 import { ReviewFlag } from '../infrastructure/persistence/review-flag.entity';
@@ -24,9 +25,20 @@ import { validateFileSignature, decodeMedia } from '../../survey/domain/media-va
 import { AiInferenceService, TopCandidateResult } from '../../../integrations/ai-inference/ai-inference.service';
 import { SignRemedySuggestion } from './sign-remedies.constants';
 import { SystemSwitchService } from '../../admin/system-switch.service';
-import { ReviewerQuestClaim, QuestClaimStatus } from '../infrastructure/persistence/reviewer-quest-claim.entity';
+import { ReviewerQuestClaim, QuestClaimStatus, QuestTargetType } from '../infrastructure/persistence/reviewer-quest-claim.entity';
 import { SystemParametersService } from '../../system-parameters/system-parameters.service';
 import { UpdateVoteDto } from '../presentation/dto/bounty-board.dto';
+import {
+  bearingToCardinalDirection,
+  type CardinalDirection,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
+import {
+  CONSENSUS_MIN_VOTES_REQUIRED_PARAM,
+  DEFAULT_REQUIRED_VERIFICATIONS,
+  GPS_VERIFICATION_REQUIRED_COUNT_PARAM,
+  resolvePositiveIntegerParam,
+} from './review-parameter.helper';
 
 const RECAPTURE_GEOFENCE_METERS = 100;
 const RECAPTURE_QUEST_RADIUS_KM = 5;
@@ -74,7 +86,46 @@ export class ReviewsService {
     @Optional() private readonly systemSwitchService?: SystemSwitchService,
     @Optional() @InjectRepository(ReviewerQuestClaim) private readonly questClaimRepo?: Repository<ReviewerQuestClaim>,
     @Optional() private readonly paramService?: SystemParametersService,
+    @Optional() private readonly geocodingService?: GeocodingService,
   ) {}
+
+  private async resolveCandidateAddress(
+    latitude: number,
+    longitude: number,
+  ): Promise<{
+    displayAddress: string | null;
+    roadName: string | null;
+    address: Readonly<Record<string, string>> | null;
+  }> {
+    let displayAddress: string | null = null;
+    let roadName: string | null = null;
+    let address: Readonly<Record<string, string>> | null = null;
+
+    if (this.spatialAdminService) {
+      try {
+        const loc = await this.spatialAdminService.resolveLocation(latitude, longitude);
+        if (loc?.displayAddress?.trim()) displayAddress = loc.displayAddress.trim();
+        if (loc?.roadName?.trim()) roadName = loc.roadName.trim();
+      } catch {}
+    }
+
+    if (this.geocodingService && (!displayAddress || !roadName)) {
+      const reversed = await this.geocodingService.reverseAddress(latitude, longitude);
+      if (reversed) {
+        if (!displayAddress && reversed.displayAddress) {
+          displayAddress = reversed.displayAddress;
+        }
+        if (!roadName && reversed.roadName) {
+          roadName = reversed.roadName;
+        }
+        if (Object.keys(reversed.address).length > 0) {
+          address = reversed.address;
+        }
+      }
+    }
+
+    return { displayAddress, roadName, address };
+  }
 
   async getSignRemedies(candidateId: string): Promise<{ candidateId: string; items: SignRemedySuggestion[] }> {
     const candidate = await this.candidateRepo.findOne({ where: { id: candidateId } });
@@ -152,7 +203,7 @@ export class ReviewsService {
       .leftJoinAndSelect('candidate.predictedSignType', 'predictedSignType')
       .leftJoinAndSelect('candidate.submission', 'submission')
       .where('candidate.status IN (:...statuses)', {
-        statuses: [CandidateStatus.PENDING_REVIEW, CandidateStatus.IN_CONSENSUS],
+        statuses: [CandidateStatus.PENDING_REVIEW, CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS],
       });
 
     if (!allowSelfReview && reviewerId) {
@@ -166,7 +217,9 @@ export class ReviewsService {
       query.andWhere(
           `NOT EXISTS (
             SELECT 1 FROM candidate_reviews review
-            WHERE review.candidate_id = candidate.id AND review.reviewer_id = :reviewerId
+            WHERE review.candidate_id = candidate.id
+              AND review.reviewer_id = :reviewerId
+              AND review.review_round = candidate.review_round
           )`,
           { reviewerId },
         )
@@ -189,12 +242,53 @@ export class ReviewsService {
             WHERE rsc.candidate_id = candidate.id AND rsc.reviewer_id = :reviewerId
           )`,
           { reviewerId },
+        )
+        .andWhere(
+          `EXISTS (
+            SELECT 1 FROM reviewer_quest_claims rqc
+            WHERE rqc.target_id = candidate.id
+              AND rqc.target_type = 'CANDIDATE_VALIDATION'
+              AND rqc.status = 'CLAIMED'
+              AND rqc.expires_at > NOW()
+              AND rqc.reviewer_id = :reviewerId
+          )`,
+          { reviewerId },
         );
+    } else {
+      query.andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM reviewer_quest_claims rqc
+          WHERE rqc.target_id = candidate.id
+            AND rqc.target_type = 'CANDIDATE_VALIDATION'
+            AND rqc.status = 'CLAIMED'
+            AND rqc.expires_at > NOW()
+        )`,
+      );
+    }
+
+    if (reviewerId && typeof (query as any).addSelect === 'function') {
+      query
+        .addSelect(
+          `CASE WHEN EXISTS (
+            SELECT 1 FROM reviewer_quest_claims my_claim
+            WHERE my_claim.target_id = candidate.id
+              AND my_claim.target_type = 'CANDIDATE_VALIDATION'
+              AND my_claim.status = 'CLAIMED'
+              AND my_claim.expires_at > NOW()
+              AND my_claim.reviewer_id = :reviewerId
+          ) THEN 1 ELSE 0 END`,
+          'is_claimed_by_me',
+        )
+        .orderBy('is_claimed_by_me', 'DESC')
+        .addOrderBy('candidate.activeLearningPriority', 'DESC')
+        .addOrderBy('candidate.createdAt', 'ASC');
+    } else {
+      query
+        .orderBy('candidate.activeLearningPriority', 'DESC')
+        .addOrderBy('candidate.createdAt', 'ASC');
     }
 
     query
-      .orderBy('candidate.activeLearningPriority', 'DESC')
-      .addOrderBy('candidate.createdAt', 'ASC')
       .skip((safePage - 1) * safeSize)
       .take(safeSize);
 
@@ -207,7 +301,17 @@ export class ReviewsService {
       return { items: [], total: 0, page: safePage, pageSize: safeSize, totalPages: 0 };
     }
 
+    const hasWaitingForGps = items.some((item) => item.status === CandidateStatus.WAITING_FOR_GPS);
+    const requiredGpsVerifications = hasWaitingForGps
+      ? await resolvePositiveIntegerParam(this.paramService, GPS_VERIFICATION_REQUIRED_COUNT_PARAM)
+      : DEFAULT_REQUIRED_VERIFICATIONS;
+
     for (const item of items) {
+      const isGpsOnly = item.status === CandidateStatus.WAITING_FOR_GPS;
+      (item as any).targetStatus = item.status;
+      (item as any).verificationMode = isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS';
+      (item as any).requiresClassVote = !isGpsOnly;
+      (item as any).requiredGpsVerifications = isGpsOnly ? requiredGpsVerifications : null;
       try {
         const possibleSigns = await this.resolveTopPossibleSigns(item, { allowNetwork: false });
         (item as any).possibleSigns = possibleSigns;
@@ -218,6 +322,140 @@ export class ReviewsService {
     }
     return { items, total, page: safePage, pageSize: safeSize, totalPages: Math.ceil(total / safeSize) };
   }
+
+  /**
+   * Resolve and validate an active CANDIDATE_VALIDATION quest claim for a reviewer.
+   * Rejects expired claims with reputation penalty, blocks claims held by others,
+   * and rejects reviewing when the reviewer has not claimed the quest.
+   */
+  private async resolveCandidateQuestClaim(
+    reviewerId: string,
+    candidateId: string,
+    questClaimId?: string,
+  ): Promise<ReviewerQuestClaim | null> {
+    if (!this.questClaimRepo) {
+      return null;
+    }
+
+    let matchedClaim: ReviewerQuestClaim | null = null;
+    if (questClaimId) {
+      matchedClaim = await this.questClaimRepo.findOne({
+        where: { id: questClaimId, reviewerId },
+      });
+      if (!matchedClaim) {
+        throw new NotFoundException(`Quest claim '${questClaimId}' not found.`);
+      }
+      if (
+        (matchedClaim.targetType && matchedClaim.targetType !== QuestTargetType.CANDIDATE_VALIDATION) ||
+        matchedClaim.targetId !== candidateId
+      ) {
+        throw new BadRequestException(
+          `Quest claim '${questClaimId}' does not match candidate '${candidateId}'.`,
+        );
+      }
+    } else {
+      matchedClaim = await this.questClaimRepo.findOne({
+        where: {
+          targetType: QuestTargetType.CANDIDATE_VALIDATION,
+          targetId: candidateId,
+          reviewerId,
+          status: QuestClaimStatus.CLAIMED,
+        },
+      });
+    }
+
+    if (matchedClaim) {
+      if (matchedClaim.status === QuestClaimStatus.EXPIRED) {
+        throw new BadRequestException('Quest claim has expired. You cannot submit late results.');
+      }
+      if (matchedClaim.status !== QuestClaimStatus.CLAIMED) {
+        throw new BadRequestException(`Quest claim is already ${matchedClaim.status.toLowerCase()}.`);
+      }
+
+      // Strict Timeout Guard: Check if claim has expired
+      if (new Date() > new Date(matchedClaim.expiresAt)) {
+        matchedClaim.status = QuestClaimStatus.EXPIRED;
+        matchedClaim.penaltyApplied = true;
+        const penaltyScore = this.paramService
+          ? await this.paramService.getNumber('reviewer.quest_timeout_penalty_score', 5.0)
+          : 5.0;
+        matchedClaim.penaltyNotes = `Quest expired uncompleted after ${matchedClaim.timeLimitMinutes} minutes. Penalty: -${penaltyScore} score.`;
+        await this.questClaimRepo.save(matchedClaim);
+
+        try {
+          if (this.dataSource && typeof this.dataSource.query === 'function') {
+            // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+            await this.dataSource.query(
+              `UPDATE reviewer_profiles 
+               SET reliability_score = GREATEST(0, reliability_score - $1),
+                   updated_at = NOW()
+               WHERE user_id = $2`,
+              [penaltyScore, reviewerId],
+            );
+          }
+        } catch (e: any) {
+          this.logger.warn(`Failed to penalize reviewer ${reviewerId}: ${e?.message}`);
+        }
+
+        throw new BadRequestException('Quest claim has expired. You cannot submit late results.');
+      }
+
+      return matchedClaim;
+    }
+
+    const otherActiveClaim = await this.questClaimRepo.findOne({
+      where: {
+        targetType: QuestTargetType.CANDIDATE_VALIDATION,
+        targetId: candidateId,
+        status: QuestClaimStatus.CLAIMED,
+      },
+    });
+    if (
+      otherActiveClaim &&
+      otherActiveClaim.reviewerId !== reviewerId &&
+      new Date(otherActiveClaim.expiresAt) > new Date()
+    ) {
+      throw new ConflictException('This candidate is currently claimed by another reviewer.');
+    }
+
+    throw new ForbiddenException('You can only review signs that you have accepted a quest for.');
+  }
+
+  private async completeCandidateQuestClaim(matchedClaim: ReviewerQuestClaim | null): Promise<void> {
+    if (!matchedClaim || matchedClaim.status !== QuestClaimStatus.CLAIMED || !this.questClaimRepo) {
+      return;
+    }
+    try {
+      matchedClaim.status = QuestClaimStatus.COMPLETED;
+      matchedClaim.completedAt = new Date();
+      await this.questClaimRepo.save(matchedClaim);
+    } catch (err: any) {
+      this.logger.warn(`Failed to mark quest claim ${matchedClaim.id} completed: ${err?.message}`);
+    }
+  }
+
+  private async releaseRemainingCandidateQuestClaims(candidateId: string): Promise<void> {
+    if (!this.questClaimRepo || typeof this.questClaimRepo.update !== 'function') {
+      return;
+    }
+    try {
+      await this.questClaimRepo.update(
+        {
+          targetType: QuestTargetType.CANDIDATE_VALIDATION,
+          targetId: candidateId,
+          status: QuestClaimStatus.CLAIMED,
+        },
+        {
+          status: QuestClaimStatus.ABANDONED,
+          penaltyApplied: false,
+          penaltyNotes: 'Quest closed after consensus was reached.',
+        },
+      );
+    } catch (err: any) {
+      this.logger.warn(`Failed to release remaining quest claims for candidate ${candidateId}: ${err?.message}`);
+    }
+  }
+
   async vote(reviewerId: string, candidateId: string, dto: VoteDto, allowSelfReview = false) {
     const candidate = await this.candidateRepo.findOne({
       where: { id: candidateId },
@@ -281,10 +519,18 @@ export class ReviewsService {
       if (e instanceof ForbiddenException) throw e;
     }
 
-    if (candidate.status !== CandidateStatus.PENDING_REVIEW && candidate.status !== CandidateStatus.IN_CONSENSUS) throw new BadRequestException('Candidate ' + candidateId + ' is not pending review (status=' + candidate.status + ')');
-    const existing = await this.reviewRepo.findOne({ where: { candidateId, reviewerId } });
+    const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
+    if (
+      candidate.status !== CandidateStatus.PENDING_REVIEW &&
+      candidate.status !== CandidateStatus.IN_CONSENSUS &&
+      !isGpsOnly
+    ) {
+      throw new BadRequestException('Candidate ' + candidateId + ' is not pending review (status=' + candidate.status + ')');
+    }
+    const currentRound = candidate.reviewRound ?? 1;
+    const existing = await this.reviewRepo.findOne({ where: { candidateId, reviewerId, reviewRound: currentRound } });
     if (existing) throw new ConflictException('You have already voted on this candidate');
-    if (dto.suggestedSignTypeId != null) {
+    if (!isGpsOnly && dto.suggestedSignTypeId != null) {
       const typeExists = await this.signTypeRepo.findOne({ where: { id: dto.suggestedSignTypeId } });
       if (!typeExists) throw new BadRequestException('suggestedSignTypeId ' + dto.suggestedSignTypeId + ' does not exist');
     }
@@ -293,24 +539,45 @@ export class ReviewsService {
     }
 
     // Physical On-Site Verification (GPS Geofence) Check
-    const isGpsEnforced = this.paramService
-      ? await this.paramService.getBoolean('reviewer.gps_enforcement_enabled', false)
-      : false;
+    // Flow 4 (WAITING_FOR_GPS): GPS geofence enforcement is mandatory regardless of gps_enforcement_enabled flag.
+    const isGpsEnforced = isGpsOnly
+      ? true
+      : this.paramService
+        ? await this.paramService.getBoolean('reviewer.gps_enforcement_enabled', false)
+        : false;
     const maxGeofenceRadius = this.paramService
       ? await this.paramService.getNumber('reviewer.gps_geofence_radius_meters', 50.0)
       : 50.0;
+
+    let hasExistingGeoEstimation = false;
+    const geoQueryRunner =
+      this.dataSource && typeof this.dataSource.query === 'function'
+        ? this.dataSource
+        : isGpsOnly && typeof (this.candidateRepo?.manager as any)?.query === 'function'
+          ? (this.candidateRepo.manager as any)
+          : null;
 
     if (isGpsEnforced) {
       if (dto.latitude == null || dto.longitude == null) {
         throw new BadRequestException('Physical coordinates (latitude, longitude) are required for on-site verification.');
       }
+      if (
+        !Number.isFinite(dto.latitude) ||
+        !Number.isFinite(dto.longitude) ||
+        dto.latitude < -90 ||
+        dto.latitude > 90 ||
+        dto.longitude < -180 ||
+        dto.longitude > 180
+      ) {
+        throw new BadRequestException('Invalid latitude/longitude coordinates.');
+      }
 
-      if (this.dataSource && typeof this.dataSource.query === 'function') {
+      if (geoQueryRunner) {
         // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
-        const geoRows: any[] = await this.dataSource.query(
+        const geoRows: any[] = await geoQueryRunner.query(
           `SELECT ST_DistanceSphere(
              ST_SetSRID(ST_MakePoint($1, $2), 4326),
-             sign_location
+             COALESCE(sign_location, vehicle_location)
            ) AS distance_meters
            FROM candidate_geo_estimations
            WHERE candidate_id = $3`,
@@ -318,6 +585,7 @@ export class ReviewsService {
         );
 
         if (geoRows.length > 0 && geoRows[0].distance_meters != null) {
+          hasExistingGeoEstimation = true;
           const dist = parseFloat(geoRows[0].distance_meters);
           if (dist > maxGeofenceRadius) {
             throw new BadRequestException(
@@ -328,11 +596,15 @@ export class ReviewsService {
       }
     }
 
+    // Quest Claim Guard & Strict Timeout Check
+    const matchedClaim = await this.resolveCandidateQuestClaim(reviewerId, candidateId, dto.questClaimId);
+
     const review: any = this.reviewRepo.create({
       candidateId,
       reviewerId,
+      reviewRound: currentRound,
       vote: dto.vote,
-      suggestedSignTypeId: dto.suggestedSignTypeId ?? null,
+      suggestedSignTypeId: isGpsOnly ? null : (dto.suggestedSignTypeId ?? null),
       declineReason: (dto as any).declineReason ?? null,
       declineNote: (dto as any).declineNote ?? null,
       reviewerLocation:
@@ -340,7 +612,7 @@ export class ReviewsService {
           ? () => `ST_SetSRID(ST_MakePoint(${dto.longitude}, ${dto.latitude}), 4326)`
           : null,
       accuracyMeters: dto.accuracyMeters ?? null,
-      questClaimId: dto.questClaimId ?? null,
+      questClaimId: matchedClaim ? matchedClaim.id : (dto.questClaimId ?? null),
     } as any);
     let saved: any;
     try { saved = await this.reviewRepo.save(review); } catch (err: any) {
@@ -348,43 +620,67 @@ export class ReviewsService {
       throw err;
     }
 
-    // Complete active bounty quest claim if applicable
-    try {
-      if (this.questClaimRepo) {
-        const claim = dto.questClaimId
-          ? await this.questClaimRepo.findOne({ where: { id: dto.questClaimId, reviewerId } })
-          : await this.questClaimRepo.findOne({
-              where: {
-                targetId: candidateId,
-                reviewerId,
-                status: QuestClaimStatus.CLAIMED,
-              },
-            });
-        if (claim && claim.status === QuestClaimStatus.CLAIMED) {
-          claim.status = QuestClaimStatus.COMPLETED;
-          claim.completedAt = new Date();
-          await this.questClaimRepo.save(claim);
-        }
+    // Anchor real GPS coordinates into candidate_geo_estimations if candidate initially had none
+    if (
+      isGpsOnly &&
+      dto.vote === 1 &&
+      !hasExistingGeoEstimation &&
+      dto.latitude != null &&
+      dto.longitude != null &&
+      geoQueryRunner
+    ) {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS geometry upsert
+        await geoQueryRunner.query(
+          `INSERT INTO candidate_geo_estimations (
+             candidate_id, vehicle_location, sign_location, estimated_distance, bearing_angle, projection_method
+           ) VALUES (
+             $1,
+             ST_SetSRID(ST_MakePoint($2, $3), 4326),
+             ST_SetSRID(ST_MakePoint($2, $3), 4326),
+             0,
+             0,
+             'reviewer_gps_verified'
+           )
+           ON CONFLICT (candidate_id) DO UPDATE SET
+             sign_location = COALESCE(candidate_geo_estimations.sign_location, EXCLUDED.sign_location),
+             vehicle_location = COALESCE(candidate_geo_estimations.vehicle_location, EXCLUDED.vehicle_location)`,
+          [candidateId, dto.longitude, dto.latitude],
+        );
+      } catch (geoErr: any) {
+        this.logger.warn(`Failed to persist verified GPS anchor for candidate ${candidateId}: ${geoErr?.message}`);
       }
-    } catch {}
+    }
+
+    // Complete active bounty quest claim if applicable
+    await this.completeCandidateQuestClaim(matchedClaim);
 
     // Track candidate votes count and bounty promotion
-    try {
-      const newVotes = (candidate.votesCount || 0) + 1;
-      const updateData: any = {
-        votesCount: newVotes,
-        firstVotedAt: candidate.firstVotedAt || new Date(),
-      };
-      if (newVotes > 0 && newVotes < 3) {
-        updateData.isPromoted = true;
-        updateData.promotedAt = candidate.promotedAt || new Date();
-      }
-      await this.candidateRepo.update(candidateId, updateData);
-    } catch {}
+    if (!isGpsOnly || dto.vote === 1) {
+      try {
+        const promotionThreshold = await resolvePositiveIntegerParam(
+          this.paramService,
+          isGpsOnly ? GPS_VERIFICATION_REQUIRED_COUNT_PARAM : CONSENSUS_MIN_VOTES_REQUIRED_PARAM,
+        );
+        const newVotes = (candidate.votesCount || 0) + 1;
+        const updateData: any = {
+          votesCount: newVotes,
+          firstVotedAt: candidate.firstVotedAt || new Date(),
+        };
+        if (newVotes > 0 && newVotes < promotionThreshold) {
+          updateData.isPromoted = true;
+          updateData.promotedAt = candidate.promotedAt || new Date();
+        }
+        await this.candidateRepo.update(candidateId, updateData);
+      } catch {}
+    }
 
     // trigger consensus evaluation (fire-and-forget style but await to surface log if needed)
     let consensusLog = null;
     try { consensusLog = await this.consensusService.evaluate(candidateId); } catch (e) { /* consensus failure must not rollback the vote */ }
+    if (consensusLog) {
+      await this.releaseRemainingCandidateQuestClaims(candidateId);
+    }
 
     // Advance daily task progress for review contribution
     if (this.dailyTasksService) {
@@ -392,6 +688,127 @@ export class ReviewsService {
     }
 
     return { review: saved, consensusLog };
+  }
+
+  /**
+   * Pre-flight GPS proximity check to determine if reviewer is eligible to trigger on-site verification camera.
+   * Mirrors revalidation check-in behavior.
+   */
+  async checkInEligibility(
+    candidateId: string,
+    reviewerId: string,
+    coords: { latitude: number; longitude: number; accuracyMeters?: number },
+  ) {
+    const candidate = await this.candidateRepo.findOne({
+      where: { id: candidateId },
+    });
+    if (!candidate) throw new NotFoundException('Candidate ' + candidateId + ' not found');
+
+    const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
+    if (
+      candidate.status !== CandidateStatus.PENDING_REVIEW &&
+      candidate.status !== CandidateStatus.IN_CONSENSUS &&
+      !isGpsOnly
+    ) {
+      return {
+        eligible: false,
+        canVote: false,
+        candidateId,
+        candidateStatus: candidate.status,
+        verificationMode: 'CLASS_AND_GPS',
+        requiresClassVote: true,
+        isWithinProximity: false,
+        distanceMeters: null,
+        maxGeofenceRadius: null,
+        remainingDistanceMeters: null,
+        message: `Biển báo #${candidateId} hiện không ở trạng thái chờ đánh giá (trạng thái: ${candidate.status}).`,
+      };
+    }
+
+    const isGpsEnforced = isGpsOnly
+      ? true
+      : this.paramService
+        ? await this.paramService.getBoolean('reviewer.gps_enforcement_enabled', false)
+        : false;
+    const maxGeofenceRadius = this.paramService
+      ? await this.paramService.getNumber('reviewer.gps_geofence_radius_meters', 50.0)
+      : 50.0;
+
+    let distanceMeters: number | null = null;
+    let targetLocation: { latitude: number; longitude: number } | null = null;
+
+    const geoQueryRunner =
+      this.dataSource && typeof this.dataSource.query === 'function'
+        ? this.dataSource
+        : isGpsOnly && typeof (this.candidateRepo?.manager as any)?.query === 'function'
+          ? (this.candidateRepo.manager as any)
+          : null;
+
+    if (geoQueryRunner) {
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
+      const geoRows: any[] = await geoQueryRunner.query(
+        `SELECT ST_DistanceSphere(
+           ST_SetSRID(ST_MakePoint($1, $2), 4326),
+           COALESCE(sign_location, vehicle_location)
+         ) AS distance_meters,
+         ST_Y(COALESCE(sign_location, vehicle_location)::geometry) AS target_lat,
+         ST_X(COALESCE(sign_location, vehicle_location)::geometry) AS target_lon
+         FROM candidate_geo_estimations
+         WHERE candidate_id = $3`,
+        [coords.longitude, coords.latitude, candidateId],
+      );
+
+      if (geoRows.length > 0 && geoRows[0].distance_meters != null) {
+        distanceMeters = Math.round(parseFloat(geoRows[0].distance_meters) * 10) / 10;
+        if (geoRows[0].target_lat != null && geoRows[0].target_lon != null) {
+          targetLocation = {
+            latitude: parseFloat(geoRows[0].target_lat),
+            longitude: parseFloat(geoRows[0].target_lon),
+          };
+        }
+      }
+    }
+
+    const isWithinProximity = distanceMeters == null || !isGpsEnforced || distanceMeters <= maxGeofenceRadius;
+    const remainingDistanceMeters =
+      distanceMeters != null && distanceMeters > maxGeofenceRadius
+        ? Math.round((distanceMeters - maxGeofenceRadius) * 10) / 10
+        : 0;
+
+    const eligible = isWithinProximity;
+    let message = '';
+    if (!isGpsEnforced) {
+      message = 'GPS enforcement is currently disabled by system configuration.';
+    } else if (distanceMeters == null) {
+      message = isGpsOnly
+        ? 'Ứng viên chưa có tọa độ GPS ước tính. Vị trí GPS thực tế của bạn sẽ được ghi nhận làm mốc cho biển báo này.'
+        : 'Sign candidate has no estimated geographic location.';
+    } else if (isWithinProximity) {
+      message = `Vị trí hợp lệ để xác thực tại hiện trường (cách biển báo ${distanceMeters}m <= ${maxGeofenceRadius}m).`;
+    } else {
+      message = `Bạn đang cách biển báo ${distanceMeters}m. Vui lòng di chuyển lại gần thêm ${remainingDistanceMeters}m (tối đa ${maxGeofenceRadius}m) để mở máy ảnh/xác thực.`;
+    }
+
+    return {
+      eligible,
+      canVote: eligible,
+      candidateId,
+      candidateStatus: candidate.status,
+      verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
+      requiresClassVote: !isGpsOnly,
+      gpsEnforced: isGpsEnforced,
+      distanceMeters,
+      maxGeofenceRadius,
+      isWithinProximity,
+      remainingDistanceMeters,
+      targetLocation,
+      reviewerLocation: {
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+      },
+      accuracyMeters: coords.accuracyMeters ?? null,
+      message,
+    };
   }
 
   /**
@@ -410,18 +827,6 @@ export class ReviewsService {
       throw new BadRequestException('Vote updates are currently disabled by platform administrator.');
     }
 
-    const existingReview = await this.reviewRepo.findOne({ where: { candidateId, reviewerId } });
-    if (!existingReview) {
-      throw new NotFoundException('No prior vote found to update.');
-    }
-
-    const elapsedMinutes = (Date.now() - new Date(existingReview.reviewedAt).getTime()) / (1000 * 60);
-    if (elapsedMinutes > maxWindowMinutes) {
-      throw new BadRequestException(
-        `Vote update window expired (${elapsedMinutes.toFixed(0)}m > ${maxWindowMinutes}m limit).`,
-      );
-    }
-
     const candidate = await this.candidateRepo.findOne({ where: { id: candidateId } });
     if (!candidate) {
       throw new NotFoundException(`Candidate '${candidateId}' not found.`);
@@ -432,6 +837,21 @@ export class ReviewsService {
       candidate.status !== CandidateStatus.IN_CONSENSUS
     ) {
       throw new BadRequestException('Consensus has already finalized for this candidate. Vote is locked.');
+    }
+
+    const currentRound = candidate.reviewRound ?? 1;
+    const existingReview = await this.reviewRepo.findOne({
+      where: { candidateId, reviewerId, reviewRound: currentRound },
+    });
+    if (!existingReview) {
+      throw new NotFoundException('No prior vote found to update.');
+    }
+
+    const elapsedMinutes = (Date.now() - new Date(existingReview.reviewedAt).getTime()) / (1000 * 60);
+    if (elapsedMinutes > maxWindowMinutes) {
+      throw new BadRequestException(
+        `Vote update window expired (${elapsedMinutes.toFixed(0)}m > ${maxWindowMinutes}m limit).`,
+      );
     }
 
     if (dto.suggestedSignTypeId != null) {
@@ -814,6 +1234,15 @@ export class ReviewsService {
     return fallback5;
   }
 
+  private getSubmissionNoteCoordinates(note?: string | null) {
+    const match = note?.match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/);
+    if (!match) return null;
+
+    const latitude = Number.parseFloat(match[1]);
+    const longitude = Number.parseFloat(match[2]);
+    return Number.isFinite(latitude) && Number.isFinite(longitude) ? { latitude, longitude } : null;
+  }
+
   async getCandidateDetail(candidateId: string) {
     const candidate = await this.candidateRepo.findOne({ where: { id: candidateId }, relations: ['predictedSignType', 'submission'] });
     if (!candidate) throw new NotFoundException('Candidate ' + candidateId + ' not found');
@@ -896,18 +1325,25 @@ export class ReviewsService {
     let locationContext: {
       coordinates: { latitude: number; longitude: number } | null;
       displayLocation: string;
+      displayAddress: string | null;
+      roadName: string | null;
       nearbyRoad: string | null;
+      address: Readonly<Record<string, string>> | null;
       direction: number | null;
+      cardinalDirection: CardinalDirection | null;
     } | null = null;
 
     try {
       let lat: number | null = null;
       let lon: number | null = null;
       let direction: number | null = null;
+      let cardinalDirection: CardinalDirection | null = null;
 
       // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
       const geoRows: any[] = await (this.candidateRepo.manager as any).query(
-        `SELECT ST_X(sign_location::geometry) AS lon, ST_Y(sign_location::geometry) AS lat, traffic_direction
+        `SELECT COALESCE(ST_X(sign_location::geometry), ST_X(vehicle_location::geometry)) AS lon,
+                COALESCE(ST_Y(sign_location::geometry), ST_Y(vehicle_location::geometry)) AS lat,
+                traffic_direction, cardinal_direction
          FROM candidate_geo_estimations WHERE candidate_id = $1`,
         [candidateId],
       );
@@ -915,35 +1351,41 @@ export class ReviewsService {
         lat = parseFloat(geoRows[0].lat);
         lon = parseFloat(geoRows[0].lon);
         direction = geoRows[0].traffic_direction != null ? Number(geoRows[0].traffic_direction) : null;
-      } else if (submissionExtra?.note) {
-        const m = String(submissionExtra.note).match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/);
-        if (m) {
-          lat = parseFloat(m[1]);
-          lon = parseFloat(m[2]);
-        }
+        cardinalDirection =
+          normalizeCardinalDirection(geoRows[0].cardinal_direction) ??
+          bearingToCardinalDirection(direction);
+      } else {
+        const coordinates = this.getSubmissionNoteCoordinates(submissionExtra?.note);
+        lat = coordinates?.latitude ?? null;
+        lon = coordinates?.longitude ?? null;
       }
 
       if (lat != null && lon != null) {
-        let displayLocation = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
-        let nearbyRoad: string | null = null;
-        if (this.spatialAdminService) {
-          try {
-            const loc = await this.spatialAdminService.resolveLocation(lat, lon);
-            if (loc?.displayAddress) displayLocation = loc.displayAddress;
-            if (loc?.roadName) nearbyRoad = loc.roadName;
-          } catch {}
-        }
+        const resolved = await this.resolveCandidateAddress(lat, lon);
+        const displayLocation = resolved.displayAddress ?? `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
         locationContext = {
           coordinates: { latitude: lat, longitude: lon },
           displayLocation,
-          nearbyRoad,
+          displayAddress: resolved.displayAddress,
+          roadName: resolved.roadName,
+          nearbyRoad: resolved.roadName,
+          address: resolved.address,
           direction,
+          cardinalDirection,
         };
       }
     } catch {}
 
     // Resolve top 5 possible signs from the AI model
     const possibleSigns = await this.resolveTopPossibleSigns(candidate, { allowNetwork: true });
+    const isGpsOnly = candidate.status === CandidateStatus.WAITING_FOR_GPS;
+    const requiredGpsVerifications = isGpsOnly
+      ? await resolvePositiveIntegerParam(this.paramService, GPS_VERIFICATION_REQUIRED_COUNT_PARAM)
+      : null;
+    (candidate as any).targetStatus = candidate.status;
+    (candidate as any).verificationMode = isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS';
+    (candidate as any).requiresClassVote = !isGpsOnly;
+    (candidate as any).requiredGpsVerifications = requiredGpsVerifications;
     (candidate as any).possibleSigns = possibleSigns;
     (candidate as any).top5 = possibleSigns;
     (candidate as any).remedySigns = possibleSigns;
@@ -955,9 +1397,15 @@ export class ReviewsService {
     (candidate as any).surveyor = submissionExtra?.surveyor || null;
     (candidate as any).reviews = reviews;
     (candidate as any).recaptures = recaptures;
+    (candidate as any).displayAddress = locationContext?.displayAddress ?? null;
+    (candidate as any).roadName = locationContext?.roadName ?? null;
 
     return {
       candidate,
+      targetStatus: candidate.status,
+      verificationMode: isGpsOnly ? 'GPS_ONLY' : 'CLASS_AND_GPS',
+      requiresClassVote: !isGpsOnly,
+      requiredGpsVerifications,
       possibleSigns,
       top5: possibleSigns,
       remedySigns: possibleSigns,
@@ -967,6 +1415,8 @@ export class ReviewsService {
       reviews,
       recaptures,
       locationContext,
+      displayAddress: locationContext?.displayAddress ?? null,
+      roadName: locationContext?.roadName ?? null,
       surveyorId: submissionExtra?.surveyorId || null,
       surveyor_id: submissionExtra?.surveyorId || null,
       surveyorName: submissionExtra?.surveyorName || null,
@@ -991,7 +1441,7 @@ export class ReviewsService {
     else if (status === 'rejected') qb.andWhere('r.vote = -1');
     else if (status === 'unsure') qb.andWhere('r.vote = 0');
     else if (status === 'unprocessed' || status === 'Chưa xử lý') qb.andWhere('c.status = :cs', { cs: CandidateStatus.PENDING_REVIEW });
-    else if (status === 'in_review' || status === 'Đang xem xét' || status === 'in_consensus') qb.andWhere('c.status = :cs', { cs: CandidateStatus.IN_CONSENSUS });
+    else if (status === 'in_review' || status === 'Đang xem xét' || status === 'in_consensus') qb.andWhere('c.status IN (:...cs)', { cs: [CandidateStatus.IN_CONSENSUS, CandidateStatus.WAITING_FOR_GPS] });
     else if (status === 'reviewed' || status === 'Đã giải quyết') qb.andWhere('c.status IN (:...cs)', { cs: [CandidateStatus.VERIFIED, CandidateStatus.REJECTED, CandidateStatus.ESCALATED_MODERATION] });
     if (surveyorId) qb.andWhere('sub.surveyorId = :surveyorId', { surveyorId });
     if (search) {
@@ -1060,7 +1510,7 @@ export class ReviewsService {
     return { items: enrichedItems, total, page: p, pageSize: ps, totalPages: Math.ceil(total / ps) };
   }
 
-  normalizeStatusTag(raw?: string): 'ALL' | 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'RESOLVED' {
+  normalizeStatusTag(raw?: string): 'ALL' | 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'WAITING_FOR_GPS' | 'RESOLVED' {
     if (!raw) return 'ALL';
     const s = raw
       .trim()
@@ -1078,6 +1528,9 @@ export class ReviewsService {
     if (['unprocessed', 'chua_xu_ly', 'pending', 'pending_review'].includes(s)) {
       return 'PENDING_REVIEW';
     }
+    if (['waiting_for_gps', 'cho_gps', 'waiting_gps'].includes(s)) {
+      return 'WAITING_FOR_GPS';
+    }
     if (['in_review', 'in_consensus', 'under_review', 'dang_xem_xet'].includes(s)) {
       return 'IN_CONSENSUS';
     }
@@ -1087,7 +1540,12 @@ export class ReviewsService {
     return 'ALL';
   }
 
-  getCandidateStatusTag(status: CandidateStatus | string): 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'RESOLVED' {
+  getCandidateStatusTag(
+    status: CandidateStatus | string,
+  ): 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'WAITING_FOR_GPS' | 'RESOLVED' {
+    if (status === CandidateStatus.WAITING_FOR_GPS) {
+      return 'WAITING_FOR_GPS';
+    }
     if (status === CandidateStatus.IN_CONSENSUS) {
       return 'IN_CONSENSUS';
     }
@@ -1101,7 +1559,7 @@ export class ReviewsService {
     return 'PENDING_REVIEW';
   }
 
-  getCandidateStatusTagVi(tag: 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'RESOLVED' | string): string {
+  getCandidateStatusTagVi(tag: 'PENDING_REVIEW' | 'IN_CONSENSUS' | 'WAITING_FOR_GPS' | 'RESOLVED' | string): string {
     switch (tag) {
       case 'PENDING_REVIEW':
       case 'unprocessed':
@@ -1109,6 +1567,10 @@ export class ReviewsService {
       case 'IN_CONSENSUS':
       case 'in_review':
         return 'Đang xem xét';
+      case 'WAITING_FOR_GPS':
+      case 'waiting_for_gps':
+      case 'cho_gps':
+        return 'Chờ GPS';
       case 'RESOLVED':
       case 'reviewed':
         return 'Đã giải quyết';
@@ -1135,15 +1597,17 @@ export class ReviewsService {
     const safeSize = Math.min(Math.max(1, pageSize), 100);
     const normStatus = this.normalizeStatusTag(status);
 
-    // 1. Compute category counts for the 4 status tags
+    // 1. Compute category counts for the 5 status tags
     let counts = {
       ALL: 0,
       PENDING_REVIEW: 0,
       IN_CONSENSUS: 0,
+      WAITING_FOR_GPS: 0,
       RESOLVED: 0,
       all: 0,
       unprocessed: 0,
       inReview: 0,
+      waitingForGps: 0,
       reviewed: 0,
     };
 
@@ -1170,6 +1634,7 @@ export class ReviewsService {
             'COUNT(*)::int AS "all"',
             `COUNT(CASE WHEN c.status = '${CandidateStatus.PENDING_REVIEW}' THEN 1 END)::int AS "pendingReview"`,
             `COUNT(CASE WHEN c.status = '${CandidateStatus.IN_CONSENSUS}' THEN 1 END)::int AS "inConsensus"`,
+            `COUNT(CASE WHEN c.status = '${CandidateStatus.WAITING_FOR_GPS}' THEN 1 END)::int AS "waitingForGps"`,
             `COUNT(CASE WHEN c.status IN ('${CandidateStatus.VERIFIED}', '${CandidateStatus.REJECTED}', '${CandidateStatus.ESCALATED_MODERATION}') THEN 1 END)::int AS "resolved"`,
           ])
           .getRawOne();
@@ -1178,16 +1643,19 @@ export class ReviewsService {
           const totalAll = Number(countResult.all) || 0;
           const pendingReview = Number(countResult.pendingReview) || 0;
           const inConsensus = Number(countResult.inConsensus) || 0;
+          const waitingForGps = Number(countResult.waitingForGps) || 0;
           const resolved = Number(countResult.resolved) || 0;
 
           counts = {
             ALL: totalAll,
             PENDING_REVIEW: pendingReview,
             IN_CONSENSUS: inConsensus,
+            WAITING_FOR_GPS: waitingForGps,
             RESOLVED: resolved,
             all: totalAll,
             unprocessed: pendingReview,
             inReview: inConsensus,
+            waitingForGps,
             reviewed: resolved,
           };
         }
@@ -1211,7 +1679,9 @@ export class ReviewsService {
     if (normStatus === 'PENDING_REVIEW') {
       qb.andWhere('c.status = :cStatus', { cStatus: CandidateStatus.PENDING_REVIEW });
     } else if (normStatus === 'IN_CONSENSUS') {
-      qb.andWhere('c.status = :cStatus', { cStatus: CandidateStatus.IN_CONSENSUS });
+      qb.andWhere('c.status = :inConsensusStatus', { inConsensusStatus: CandidateStatus.IN_CONSENSUS });
+    } else if (normStatus === 'WAITING_FOR_GPS') {
+      qb.andWhere('c.status = :waitingForGpsStatus', { waitingForGpsStatus: CandidateStatus.WAITING_FOR_GPS });
     } else if (normStatus === 'RESOLVED') {
       qb.andWhere('c.status IN (:...resolvedStatuses)', {
         resolvedStatuses: [
@@ -1239,8 +1709,9 @@ export class ReviewsService {
         `CASE 
           WHEN c.status = '${CandidateStatus.PENDING_REVIEW}' THEN 1 
           WHEN c.status = '${CandidateStatus.IN_CONSENSUS}' THEN 2 
-          WHEN c.status IN ('${CandidateStatus.VERIFIED}', '${CandidateStatus.REJECTED}', '${CandidateStatus.ESCALATED_MODERATION}') THEN 3 
-          ELSE 4 END`,
+          WHEN c.status = '${CandidateStatus.WAITING_FOR_GPS}' THEN 3 
+          WHEN c.status IN ('${CandidateStatus.VERIFIED}', '${CandidateStatus.REJECTED}', '${CandidateStatus.ESCALATED_MODERATION}') THEN 4 
+          ELSE 5 END`,
         safeOrder,
       );
     } else {
@@ -1266,6 +1737,7 @@ export class ReviewsService {
           { id: 'ALL', label: 'Tất cả trạng thái', count: counts.ALL },
           { id: 'PENDING_REVIEW', label: 'Chưa xử lý', count: counts.PENDING_REVIEW },
           { id: 'IN_CONSENSUS', label: 'Đang xem xét', count: counts.IN_CONSENSUS },
+          { id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: counts.WAITING_FOR_GPS },
           { id: 'RESOLVED', label: 'Đã giải quyết', count: counts.RESOLVED },
         ],
       };
@@ -1277,6 +1749,29 @@ export class ReviewsService {
     }
 
     // 3. Map to candidate-centric items enriched with review data
+    const candidateIds = [...new Set(reviews.map((review) => review.candidateId))];
+    const coordinatesByCandidate = new Map<string, { latitude: number; longitude: number }>();
+    if (candidateIds.length > 0) {
+      try {
+        const rows: { candidate_id: string; latitude: number; longitude: number }[] =
+          // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: PostGIS coordinate extraction
+          await this.candidateRepo.manager.query(
+            `SELECT candidate_id,
+                    ST_Y(COALESCE(sign_location, vehicle_location)::geometry) AS latitude,
+                    ST_X(COALESCE(sign_location, vehicle_location)::geometry) AS longitude
+             FROM candidate_geo_estimations
+             WHERE candidate_id = ANY($1::uuid[])
+               AND COALESCE(sign_location, vehicle_location) IS NOT NULL`,
+            [candidateIds],
+          );
+        for (const { candidate_id, latitude, longitude } of rows) {
+          coordinatesByCandidate.set(candidate_id, { latitude, longitude });
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed loading reviewed candidate coordinates: ${err?.message}`);
+      }
+    }
+
     const surveyorIds = Array.from(new Set(
       reviews.map((r) => r.candidate?.submission?.surveyorId).filter(Boolean),
     ));
@@ -1299,6 +1794,26 @@ export class ReviewsService {
         const candidate = review.candidate || ({} as any);
         const statusTag = this.getCandidateStatusTag(candidate.status);
         const statusTagVi = this.getCandidateStatusTagVi(statusTag);
+        const coordinates = coordinatesByCandidate.get(review.candidateId)
+          ?? this.getSubmissionNoteCoordinates(candidate.submission?.note);
+        let locationContext: {
+          coordinates: { latitude: number; longitude: number };
+          displayLocation: string;
+          displayAddress: string | null;
+          roadName: string | null;
+          nearbyRoad: string | null;
+        } | null = null;
+        if (coordinates) {
+          const resolved = await this.resolveCandidateAddress(coordinates.latitude, coordinates.longitude);
+          locationContext = {
+            coordinates,
+            displayLocation:
+              resolved.displayAddress ?? `${coordinates.latitude.toFixed(4)}, ${coordinates.longitude.toFixed(4)}`,
+            displayAddress: resolved.displayAddress,
+            roadName: resolved.roadName,
+            nearbyRoad: resolved.roadName,
+          };
+        }
 
         const survId = candidate.submission?.surveyorId;
         const survUser = survId ? userMap.get(survId) : null;
@@ -1351,6 +1866,7 @@ export class ReviewsService {
           createdAt: candidate.createdAt,
           predictedSignType: candidate.predictedSignType,
           submission: candidate.submission,
+          locationContext,
           surveyorId: survId || null,
           surveyor_id: survId || null,
           surveyorName: survName,
@@ -1389,6 +1905,7 @@ export class ReviewsService {
       { id: 'ALL', label: 'Tất cả trạng thái', count: counts.ALL },
       { id: 'PENDING_REVIEW', label: 'Chưa xử lý', count: counts.PENDING_REVIEW },
       { id: 'IN_CONSENSUS', label: 'Đang xem xét', count: counts.IN_CONSENSUS },
+      { id: 'WAITING_FOR_GPS', label: 'Chờ GPS', count: counts.WAITING_FOR_GPS },
       { id: 'RESOLVED', label: 'Đã giải quyết', count: counts.RESOLVED },
     ];
 
@@ -1486,7 +2003,10 @@ export class ReviewsService {
     if (candidate && candidate.status !== CandidateStatus.PENDING_REVIEW && candidate.status !== CandidateStatus.IN_CONSENSUS) {
       throw new BadRequestException('Cannot undo vote: candidate status is ' + candidate.status);
     }
-    await this.reviewRepo.delete({ candidateId, reviewerId } as any);
+    const deleteCriteria: any = candidate?.reviewRound != null
+      ? { candidateId, reviewerId, reviewRound: candidate.reviewRound }
+      : { candidateId, reviewerId };
+    await this.reviewRepo.delete(deleteCriteria);
     return { undone: true, candidateId, reviewerId };
   }
 
@@ -1527,21 +2047,28 @@ export class ReviewsService {
     if (candidate.status !== CandidateStatus.PENDING_REVIEW && candidate.status !== CandidateStatus.IN_CONSENSUS) {
       throw new BadRequestException('Candidate ' + candidateId + ' is not pending review (status=' + candidate.status + ')');
     }
-    const existing = await this.reviewRepo.findOne({ where: { candidateId, reviewerId } });
+    const currentRound = candidate.reviewRound ?? 1;
+    const existing = await this.reviewRepo.findOne({ where: { candidateId, reviewerId, reviewRound: currentRound } });
     if (existing) throw new ConflictException('You have already voted on this candidate');
+    const matchedClaim = await this.resolveCandidateQuestClaim(reviewerId, candidateId);
     // UNSURE = vote 0
     const review: any = this.reviewRepo.create({
-      candidateId, reviewerId, vote: 0, suggestedSignTypeId: null,
+      candidateId, reviewerId, reviewRound: currentRound, vote: 0, suggestedSignTypeId: null,
       declineReason: 'Other', declineNote: note?.trim().slice(0, 500) ?? 'Cannot identify',
+      questClaimId: matchedClaim ? matchedClaim.id : null,
     } as any);
     let saved: any;
     try { saved = await this.reviewRepo.save(review); } catch (err: any) {
       if (err?.code === '23505' || String(err?.message).includes('duplicate')) throw new ConflictException('You have already voted on this candidate');
       throw err;
     }
+    await this.completeCandidateQuestClaim(matchedClaim);
     // Consensus may still evaluate (but vote=0 usually does not tip the outcome)
     let consensusLog: any = null;
     try { consensusLog = await this.consensusService.evaluate(candidateId); } catch {}
+    if (consensusLog) {
+      await this.releaseRemainingCandidateQuestClaims(candidateId);
+    }
     return { review: saved, consensusLog };
   }
   // -- Flow 14: Active Learning orchestration stubs --
@@ -1573,6 +2100,72 @@ export class ReviewsService {
     // Filter to those with default priority (0) — candidates the AL engine has not yet scored
     const unscored = items.filter(c => !c.activeLearningPriority || c.activeLearningPriority === 0);
     return { items: unscored, totalUnscored: unscored.length, totalPending: total, limit: n };
+  }
+
+  async getInternalVerifiedCandidates() {
+    const maxSamplesPerClass = 12;
+    // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: CTE with ROW_NUMBER() window function for per-class sample cap
+    const rows = await this.dataSource.query(
+      `
+      WITH ranked AS (
+        SELECT
+          vts.origin_candidate_id AS candidate_id,
+          COALESCE(NULLIF(vts.sign_crop_url, ''), cand.sign_crop_url) AS s3_key,
+          tst.id AS sign_type_id,
+          tst.sign_code AS sign_code,
+          tst.name_vi AS name_vi,
+          tst.name_en AS name_en,
+          sc.code AS category,
+          COALESCE(vts.last_verified_at, vts.created_at) AS verified_at,
+          ROW_NUMBER() OVER (
+            PARTITION BY vts.sign_type_id
+            ORDER BY
+              CASE vts.status
+                WHEN 'ACTIVE' THEN 0
+                WHEN 'STALE' THEN 1
+                WHEN 'NEEDS_REVALIDATION' THEN 2
+                WHEN 'REVALIDATION_REQUIRED' THEN 2
+                WHEN 'MODERATED_OVERRIDE' THEN 3
+                ELSE 4
+              END ASC,
+              COALESCE(vts.last_verified_at, vts.created_at) DESC
+          ) AS rn
+        FROM verified_traffic_signs vts
+        INNER JOIN traffic_sign_types tst ON tst.id = vts.sign_type_id
+        LEFT JOIN sign_categories sc ON sc.id = tst.category_id
+        LEFT JOIN unverified_sign_candidates cand ON cand.id = vts.origin_candidate_id
+        WHERE vts.origin_candidate_id IS NOT NULL
+          AND vts.is_deleted = FALSE
+          AND vts.status NOT IN ('DECOMMISSIONED', 'RETIRED')
+      )
+      SELECT
+        candidate_id,
+        s3_key,
+        sign_type_id,
+        sign_code,
+        name_vi,
+        name_en,
+        category,
+        verified_at
+      FROM ranked
+      WHERE rn <= $1
+      ORDER BY verified_at ASC
+      `,
+      [maxSamplesPerClass],
+    );
+    return {
+      total: rows.length,
+      items: rows.map((r: any) => ({
+        candidateId: r.candidate_id,
+        s3Key: r.s3_key,
+        signTypeId: Number(r.sign_type_id),
+        signCode: r.sign_code,
+        nameVi: r.name_vi,
+        nameEn: r.name_en,
+        category: r.category,
+        verifiedAt: r.verified_at ? new Date(r.verified_at).toISOString() : null,
+      })),
+    };
   }
 
   /**
@@ -1627,17 +2220,24 @@ export class ReviewsService {
     } catch {}
 
     // Reset status to PENDING_REVIEW if candidate was already processed or stuck
-    if (candidate.status !== CandidateStatus.PENDING_REVIEW && candidate.status !== CandidateStatus.IN_CONSENSUS) {
+    if (
+      candidate.status !== CandidateStatus.PENDING_REVIEW &&
+      candidate.status !== CandidateStatus.IN_CONSENSUS &&
+      candidate.status !== CandidateStatus.WAITING_FOR_GPS
+    ) {
       await this.candidateRepo.update(candidateId, { status: CandidateStatus.PENDING_REVIEW });
     }
 
+    const currentRound = candidate.reviewRound ?? 1;
+
     // Delete any prior review from this reviewer to allow re-testing
-    await this.reviewRepo.delete({ candidateId, reviewerId } as any);
+    await this.reviewRepo.delete({ candidateId, reviewerId, reviewRound: currentRound } as any);
 
     // Save vote
     const review: any = this.reviewRepo.create({
       candidateId,
       reviewerId,
+      reviewRound: currentRound,
       vote: dto.vote,
       suggestedSignTypeId: dto.suggestedSignTypeId ?? null,
       declineReason: dto.declineReason ?? null,

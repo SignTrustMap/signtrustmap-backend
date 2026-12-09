@@ -16,7 +16,7 @@ export enum CoordinateSource {
   IMAGE_EXIF = 'IMAGE_EXIF',
   DEVICE_GPS = 'DEVICE_GPS',
   MANUAL = 'MANUAL',
-  GPX_FILE = 'GPX_FILE',
+  FILE_GPX = 'FILE_GPX',
   LIVE_STREAM = 'LIVE_STREAM',
 }
 
@@ -101,7 +101,7 @@ export const SUBMISSION_TYPE_CONTRACTS: Readonly<
   },
   [SubmissionType.VIDEO_GPX]: {
     requiredMediaTypes: [MediaFileType.VIDEO, MediaFileType.GPX],
-    allowedCoordinateSources: [CoordinateSource.GPX_FILE],
+    allowedCoordinateSources: [CoordinateSource.FILE_GPX],
   },
   [SubmissionType.LIVE_TRIP]: {
     requiredMediaTypes: [MediaFileType.VIDEO],
@@ -111,7 +111,7 @@ export const SUBMISSION_TYPE_CONTRACTS: Readonly<
     requiredMediaTypes: [MediaFileType.FRAME_SEQUENCE],
     allowedCoordinateSources: [
       CoordinateSource.DEVICE_GPS,
-      CoordinateSource.GPX_FILE,
+      CoordinateSource.FILE_GPX,
       CoordinateSource.IMAGE_EXIF,
     ],
   },

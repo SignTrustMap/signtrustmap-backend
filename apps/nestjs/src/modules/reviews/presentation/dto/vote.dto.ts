@@ -241,9 +241,9 @@ export class ReviewerCandidatesQueryDto {
   @ApiPropertyOptional({
     required: false,
     default: 'ALL',
-    enum: ['ALL', 'PENDING_REVIEW', 'IN_CONSENSUS', 'RESOLVED'],
+    enum: ['ALL', 'PENDING_REVIEW', 'IN_CONSENSUS', 'WAITING_FOR_GPS', 'RESOLVED'],
     description:
-      'Filter by consensus lifecycle status: ALL, PENDING_REVIEW (Chưa xử lý), IN_CONSENSUS (Đang xem xét), RESOLVED (Đã giải quyết). Also accepts aliases: unprocessed, in_review, reviewed and Vietnamese labels.',
+      'Filter by consensus lifecycle status: ALL, PENDING_REVIEW (Chưa xử lý), IN_CONSENSUS (Đang xem xét), WAITING_FOR_GPS (Chờ GPS), RESOLVED (Đã giải quyết). Also accepts aliases: unprocessed, in_review, waiting_for_gps, cho_gps, reviewed and Vietnamese labels.',
   })
   @IsOptional()
   @IsString()

@@ -64,3 +64,29 @@ export class GeocodingSearchQueryDto {
   @Max(180)
   maxLon?: number;
 }
+
+export class GeocodingReverseQueryDto {
+  @ApiProperty({
+    description: 'Latitude coordinate (-90 to 90)',
+    example: 10.7769,
+    minimum: -90,
+    maximum: 90,
+  })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat: number;
+
+  @ApiProperty({
+    description: 'Longitude coordinate (-180 to 180)',
+    example: 106.7009,
+    minimum: -180,
+    maximum: 180,
+  })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lon: number;
+}

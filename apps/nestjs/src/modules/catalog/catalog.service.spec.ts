@@ -99,7 +99,8 @@ describe('CatalogService', () => {
       size: 10,
     });
 
-    expect(query.where).toHaveBeenCalledWith('signType.isActive = :isActive', {
+    expect(query.where).toHaveBeenCalledWith('signType.isDeleted = FALSE');
+    expect(query.andWhere).toHaveBeenCalledWith('signType.isActive = :isActive', {
       isActive: true,
     });
     expect(query.andWhere).toHaveBeenCalledWith(
@@ -121,6 +122,200 @@ describe('CatalogService', () => {
       size: 10,
       totalElements: 23,
       totalPages: 3,
+    });
+  });
+
+  it('marks a sign type deleted and inactive without removing its record', async () => {
+    signTypes.update.mockResolvedValue({ affected: 1, raw: [], generatedMaps: [] });
+
+    await expect(service.deleteSignType(42)).resolves.toMatchObject({ deleted: true, id: 42 });
+
+    expect(signTypes.update).toHaveBeenCalledWith(
+      { id: 42, isDeleted: false },
+      { isDeleted: true, isActive: false, updatedAt: expect.any(Date) },
+    );
+    expect(signTypes.delete).not.toHaveBeenCalled();
+    expect(signTypes.remove).not.toHaveBeenCalled();
+  });
+
+  it('allows retrying a soft delete and rejects an unknown sign type ID', async () => {
+    signTypes.update.mockResolvedValue({ affected: 0, raw: [], generatedMaps: [] });
+    signTypes.existsBy.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    await expect(service.deleteSignType(42)).resolves.toMatchObject({ deleted: true, id: 42 });
+    await expect(service.deleteSignType(43)).rejects.toThrow('TrafficSignType #43 not found');
+    expect(signTypes.existsBy).toHaveBeenCalledWith({ id: 42, isDeleted: true });
+  });
+
+  it('hard-deletes a sign type by recursively deleting all FK and polymorphic dependents without leaving null/orphan rows', async () => {
+    const typeRepository = repository<TrafficSignType>();
+    typeRepository.findOne.mockResolvedValue(
+      entity<TrafficSignType>({ id: 42, signCode: 'P.102', isDeleted: true }),
+    );
+    typeRepository.delete.mockResolvedValue({ affected: 1, raw: [] });
+
+    const executedSql: string[] = [];
+    const managerQuery = jest.fn(async (sql: string, params?: unknown[]) => {
+      executedSql.push(sql);
+      if (sql.includes('FROM pg_constraint')) {
+        return [
+          {
+            constraint_name: 'fk_images_sign_type',
+            child_table: 'sign_type_images',
+            child_column: 'sign_type_id',
+            parent_table: 'traffic_sign_types',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_candidates_predicted',
+            child_table: 'unverified_sign_candidates',
+            child_column: 'predicted_sign_type_id',
+            parent_table: 'traffic_sign_types',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_reviews_candidate',
+            child_table: 'candidate_reviews',
+            child_column: 'candidate_id',
+            parent_table: 'unverified_sign_candidates',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_flags_review',
+            child_table: 'review_flags',
+            child_column: 'review_id',
+            parent_table: 'candidate_reviews',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_reports_merged',
+            child_table: 'new_sign_type_reports',
+            child_column: 'merged_into_sign_type_id',
+            parent_table: 'traffic_sign_types',
+            parent_column: 'id',
+          },
+          {
+            constraint_name: 'fk_mod_actions_case',
+            child_table: 'moderation_actions',
+            child_column: 'case_id',
+            parent_table: 'moderation_cases',
+            parent_column: 'id',
+          },
+        ];
+      }
+      if (sql.startsWith('SELECT DISTINCT "id" FROM "unverified_sign_candidates"')) {
+        expect(params).toEqual([42]);
+        return [{ id: 'cand-1' }];
+      }
+      if (sql.startsWith('SELECT DISTINCT "id" FROM "candidate_reviews"')) {
+        expect(params).toEqual(['cand-1']);
+        return [{ id: 'rev-1' }];
+      }
+      if (sql.startsWith('SELECT DISTINCT "id" FROM "new_sign_type_reports"')) {
+        expect(params).toEqual([42]);
+        return [{ id: 'report-1' }];
+      }
+      if (sql.startsWith('SELECT DISTINCT "id" FROM "moderation_cases"')) {
+        if (params?.[0] === 'report-1') return [{ id: 'case-1' }];
+        return [];
+      }
+      return [];
+    });
+    const manager = {
+      getRepository: jest.fn(() => typeRepository),
+      query: managerQuery,
+    } as unknown as EntityManager;
+    (dataSource.transaction as jest.Mock).mockImplementation(
+      (callback: (transactionManager: EntityManager) => unknown) => callback(manager),
+    );
+
+    const res = await service.hardDeleteSignType(42);
+
+    expect(res).toEqual({ deleted: true, hardDeleted: true, id: 42, signCode: 'P.102' });
+    expect(typeRepository.findOne).toHaveBeenCalledWith({ where: { id: 42 } });
+    // Never leaves orphaned rows by setting nullable FKs to NULL
+    expect(executedSql.some((s) => s.startsWith('UPDATE '))).toBe(false);
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "sign_type_images" WHERE "sign_type_id" IN ($1)',
+      [42],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "review_flags" WHERE "review_id" IN ($1)',
+      ['rev-1'],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "candidate_reviews" WHERE "candidate_id" IN ($1)',
+      ['cand-1'],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "unverified_sign_candidates" WHERE "predicted_sign_type_id" IN ($1)',
+      [42],
+    );
+    // Polymorphic moderation cases + their FK actions + notifications are deleted before the report
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "moderation_actions" WHERE "case_id" IN ($1)',
+      ['case-1'],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "notifications" WHERE "related_entity_id" IN ($1)',
+      ['case-1'],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "moderation_cases" WHERE "target_entity_id" IN ($1)',
+      ['report-1'],
+    );
+    expect(managerQuery).toHaveBeenCalledWith(
+      'DELETE FROM "new_sign_type_reports" WHERE "merged_into_sign_type_id" IN ($1)',
+      [42],
+    );
+    // Grandchildren must be deleted before children, and children before parent
+    const deleteFlagsIdx = executedSql.findIndex((s) => s.startsWith('DELETE FROM "review_flags"'));
+    const deleteReviewsIdx = executedSql.findIndex((s) =>
+      s.startsWith('DELETE FROM "candidate_reviews"'),
+    );
+    const deleteCandidatesIdx = executedSql.findIndex((s) =>
+      s.startsWith('DELETE FROM "unverified_sign_candidates"'),
+    );
+    const deleteActionsIdx = executedSql.findIndex((s) =>
+      s.startsWith('DELETE FROM "moderation_actions"'),
+    );
+    const deleteCasesIdx = executedSql.findIndex((s) =>
+      s.startsWith('DELETE FROM "moderation_cases"'),
+    );
+    const deleteReportsIdx = executedSql.findIndex((s) =>
+      s.startsWith('DELETE FROM "new_sign_type_reports"'),
+    );
+    expect(deleteFlagsIdx).toBeGreaterThan(-1);
+    expect(deleteFlagsIdx).toBeLessThan(deleteReviewsIdx);
+    expect(deleteReviewsIdx).toBeLessThan(deleteCandidatesIdx);
+    expect(deleteActionsIdx).toBeGreaterThan(-1);
+    expect(deleteActionsIdx).toBeLessThan(deleteCasesIdx);
+    expect(deleteCasesIdx).toBeLessThan(deleteReportsIdx);
+    expect(typeRepository.delete).toHaveBeenCalledWith(42);
+  });
+
+  it('rejects hard-deleting an unknown or invalid sign type ID', async () => {
+    const typeRepository = repository<TrafficSignType>();
+    typeRepository.findOne.mockResolvedValue(null);
+    const manager = {
+      getRepository: jest.fn(() => typeRepository),
+      query: jest.fn(),
+    } as unknown as EntityManager;
+    (dataSource.transaction as jest.Mock).mockImplementation(
+      (callback: (transactionManager: EntityManager) => unknown) => callback(manager),
+    );
+
+    await expect(service.hardDeleteSignType(0)).rejects.toThrow('TrafficSignType #0 not found');
+    await expect(service.hardDeleteSignType(999)).rejects.toThrow('TrafficSignType #999 not found');
+  });
+
+  it('excludes deleted sign types from admin detail requests', async () => {
+    signTypes.findOne.mockResolvedValue(null);
+
+    await expect(service.getSignType(42, { roles: ['ADMIN'] })).rejects.toThrow('TrafficSignType #42 not found');
+    expect(signTypes.findOne).toHaveBeenCalledWith({
+      where: { id: 42, isDeleted: false },
+      relations: ['category'],
     });
   });
 
@@ -508,11 +703,15 @@ describe('CatalogService', () => {
       images.save.mockResolvedValue(entity<SignTypeImage>({ id: 'img-2', imageUrl: 's3/img2.jpg', isPrimary: true }));
 
       const res = await service.addSupportShot(1, { imageUrl: 's3/img2.jpg', isPrimary: true });
-      expect(images.update).toHaveBeenCalledWith({ signTypeId: 1 }, { isPrimary: false });
+      expect(images.update).toHaveBeenCalledWith(
+        { signTypeId: 1, imageType: 'REAL_PHOTO', isPrimary: true },
+        { isPrimary: false },
+      );
       expect(res.id).toBe('img-2');
     });
 
     it('deleteSupportShot checks existence and removes shot', async () => {
+      signTypes.existsBy.mockResolvedValue(true);
       images.findOne.mockResolvedValueOnce(null);
       await expect(service.deleteSupportShot(1, 'img-missing')).rejects.toThrow();
 
@@ -526,6 +725,7 @@ describe('CatalogService', () => {
     });
 
     it('setSupportShotPinned updates pin status', async () => {
+      signTypes.existsBy.mockResolvedValue(true);
       images.findOne.mockResolvedValueOnce(null);
       await expect(service.setSupportShotPinned(1, 'img-missing', true)).rejects.toThrow();
 
@@ -539,6 +739,109 @@ describe('CatalogService', () => {
 
     it('triggerPrototypeRebuild throws if catalogSyncService is missing', async () => {
       await expect(service.triggerPrototypeRebuild()).rejects.toThrow();
+    });
+
+    it('listAllInternalSupportShots returns catalog metadata and active CLIP prompts', async () => {
+      const uploadedAt = new Date('2026-12-01T10:00:00.000Z');
+      const qb = {
+        innerJoin: jest.fn(),
+        select: jest.fn(),
+        where: jest.fn(),
+        andWhere: jest.fn(),
+        orderBy: jest.fn(),
+        addOrderBy: jest.fn(),
+        getRawMany: jest.fn().mockResolvedValue([
+          {
+            id: 'shot-1',
+            signTypeId: '407',
+            signCode: 'I.407b',
+            nameEn: 'One way street',
+            nameVi: 'Đường một chiều',
+            slug: 'I.407B',
+            imageUrl: 'catalog/support-shots/I.407b-1.jpg',
+            imageType: 'REAL_PHOTO',
+            role: 'ANCHOR',
+            isPrimary: true,
+            isPinned: true,
+            sharpness: 88.5,
+            uploadedAt,
+          },
+          {
+            id: 'shot-2',
+            signTypeId: '408',
+            signCode: 'I.408a',
+            nameEn: 'Parking lot',
+            nameVi: 'Nơi đỗ xe',
+            slug: 'I.408A',
+            imageUrl: 'catalog/support-shots/I.408a-1.jpg',
+            imageType: 'REAL_PHOTO',
+            role: 'MEDOID',
+            isPrimary: false,
+            isPinned: false,
+            sharpness: null,
+            uploadedAt: null,
+          },
+        ]),
+      };
+      for (const m of ['innerJoin', 'select', 'where', 'andWhere', 'orderBy', 'addOrderBy'] as const) {
+        (qb as any)[m].mockReturnValue(qb);
+      }
+      images.createQueryBuilder.mockReturnValue(qb as any);
+      aiPrompts.find.mockResolvedValueOnce([
+        entity<SignTypeAiPrompt>({
+          id: '10',
+          signTypeId: 407,
+          promptText: 'a photo of a blue one way street traffic sign.',
+          targetModel: 'CLIP',
+          version: 2,
+          isActive: true,
+        }),
+        entity<SignTypeAiPrompt>({
+          id: '9',
+          signTypeId: 407,
+          promptText: 'older prompt',
+          targetModel: 'CLIP',
+          version: 1,
+          isActive: true,
+        }),
+      ]);
+
+      const res = await service.listAllInternalSupportShots();
+      expect(res.total).toBe(2);
+      expect(res.items).toEqual([
+        {
+          id: 'shot-1',
+          signTypeId: 407,
+          signCode: 'I.407b',
+          nameEn: 'One way street',
+          nameVi: 'Đường một chiều',
+          slug: 'I.407B',
+          prompt: 'a photo of a blue one way street traffic sign.',
+          imageUrl: 'catalog/support-shots/I.407b-1.jpg',
+          imageType: 'REAL_PHOTO',
+          role: 'ANCHOR',
+          isPrimary: true,
+          isPinned: true,
+          sharpness: 88.5,
+          uploadedAt: '2026-12-01T10:00:00.000Z',
+        },
+        {
+          id: 'shot-2',
+          signTypeId: 408,
+          signCode: 'I.408a',
+          nameEn: 'Parking lot',
+          nameVi: 'Nơi đỗ xe',
+          slug: 'I.408A',
+          prompt: null,
+          imageUrl: 'catalog/support-shots/I.408a-1.jpg',
+          imageType: 'REAL_PHOTO',
+          role: 'MEDOID',
+          isPrimary: false,
+          isPinned: false,
+          sharpness: null,
+          uploadedAt: null,
+        },
+      ]);
     });
   });
 
@@ -559,7 +862,7 @@ describe('CatalogService', () => {
         undefined,
         storage,
       );
-      signTypes.findOne.mockResolvedValue(entity<TrafficSignType>({ id: 12 }));
+      signTypes.existsBy.mockResolvedValue(true);
 
       await expect(uploadService.uploadRepresentativeImage(12, {
         buffer: Buffer.from('not-an-image'),
@@ -587,7 +890,7 @@ describe('CatalogService', () => {
         undefined,
         storage,
       );
-      signTypes.findOne.mockResolvedValue(entity<TrafficSignType>({ id: 12 }));
+      signTypes.existsBy.mockResolvedValue(true);
       const file = {
         buffer: Buffer.from([0xff, 0xd8, 0xff, 0x00]),
         size: 4,
@@ -598,6 +901,132 @@ describe('CatalogService', () => {
       expect(storage.putObject).toHaveBeenCalledTimes(1);
       expect(storage.removeObject).toHaveBeenCalledTimes(1);
       expect(storage.removeObject.mock.calls[0][0].bucket).toBe('stm-sign-crops');
+    });
+
+    it('accepts and stores an SVG representative image via direct upload', async () => {
+      const storage = {
+        putObject: jest.fn().mockResolvedValue(undefined),
+        getPublicUrl: jest.fn().mockImplementation((bucket: string, key: string) => `https://s3.test/${bucket}/${key}`),
+      } as any;
+      const uploadService = new CatalogService(
+        categories,
+        signTypes,
+        parameters,
+        aiPrompts,
+        osmMappings,
+        images,
+        dataSource,
+        undefined,
+        storage,
+      );
+      const svgBuffer = Buffer.from(
+        '<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30"/></svg>',
+        'utf8',
+      );
+      const url = await uploadService.uploadRepresentativeImage(
+        {
+          buffer: svgBuffer,
+          size: svgBuffer.length,
+          mimetype: 'image/svg+xml; charset=utf-8',
+          originalname: 'P.102.svg',
+        } as Express.Multer.File,
+        'P.102',
+      );
+
+      expect(storage.putObject).toHaveBeenCalledWith(
+        'stm-sign-crops',
+        expect.stringMatching(/^catalog\/representative\/P\.102-.*-P\.102\.svg$/),
+        svgBuffer,
+        'image/svg+xml',
+      );
+      expect(url).toMatch(/^https:\/\/s3\.test\/stm-sign-crops\/catalog\/representative\/P\.102-.*\.svg$/);
+    });
+
+    it('accepts an SVG when replacing representative image for an existing sign type', async () => {
+      const storage = {
+        putObject: jest.fn().mockResolvedValue(undefined),
+        removeObject: jest.fn().mockResolvedValue(undefined),
+        getPublicUrl: jest.fn().mockImplementation((bucket: string, key: string) => `https://s3.test/${bucket}/${key}`),
+      } as any;
+      const txImages = {
+        update: jest.fn().mockResolvedValue(undefined),
+        create: jest.fn().mockImplementation((x) => x),
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+      const uploadDataSource = {
+        transaction: jest.fn().mockImplementation(async (cb: any) =>
+          cb({ getRepository: () => txImages }),
+        ),
+      } as any;
+      const uploadService = new CatalogService(
+        categories,
+        signTypes,
+        parameters,
+        aiPrompts,
+        osmMappings,
+        images,
+        uploadDataSource,
+        undefined,
+        storage,
+      );
+      signTypes.existsBy.mockResolvedValue(true);
+      const getSignTypeSpy = jest.spyOn(uploadService, 'getSignType').mockResolvedValue({
+        id: 12,
+        representativeImageKey: 'https://s3.test/stm-sign-crops/catalog/representative/12/mock.svg',
+      } as any);
+
+      const svgBuffer = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>', 'utf8');
+      const result = await uploadService.uploadRepresentativeImage(12, {
+        buffer: svgBuffer,
+        size: svgBuffer.length,
+        mimetype: 'image/svg+xml',
+        originalname: 'sign.svg',
+      } as Express.Multer.File);
+
+      expect(storage.putObject).toHaveBeenCalledWith(
+        'stm-sign-crops',
+        expect.stringMatching(/^catalog\/representative\/12\/.*\.svg$/),
+        svgBuffer,
+        'image/svg+xml',
+      );
+      expect(txImages.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          signTypeId: 12,
+          imageUrl: expect.stringMatching(/\.svg$/),
+          imageType: 'REPRESENTATIVE',
+          isPrimary: true,
+        }),
+      );
+      expect(getSignTypeSpy).toHaveBeenCalledWith(12);
+      expect(result.representativeImageKey).toMatch(/\.svg$/);
+    });
+
+    it('rejects a spoofed image/svg+xml file with invalid SVG content', async () => {
+      const storage = {
+        putObject: jest.fn(),
+        removeObject: jest.fn(),
+      } as any;
+      const uploadService = new CatalogService(
+        categories,
+        signTypes,
+        parameters,
+        aiPrompts,
+        osmMappings,
+        images,
+        dataSource,
+        undefined,
+        storage,
+      );
+
+      await expect(
+        uploadService.uploadRepresentativeImage({
+          buffer: Buffer.from('not really an svg', 'utf8'),
+          size: 17,
+          mimetype: 'image/svg+xml',
+          originalname: 'fake.svg',
+        } as Express.Multer.File),
+      ).rejects.toThrow('does not match any accepted image signature');
+      expect(storage.putObject).not.toHaveBeenCalled();
     });
     it('listCategories excludes mock traffic sign categories', async () => {
       categories.find.mockResolvedValueOnce([
@@ -761,7 +1190,10 @@ describe('CatalogService', () => {
         role: 'MEDOID',
       });
 
-      expect(images.update).toHaveBeenCalledWith({ signTypeId: 10 }, { isPrimary: false });
+      expect(images.update).toHaveBeenCalledWith(
+        { signTypeId: 10, imageType: 'REAL_PHOTO', isPrimary: true },
+        { isPrimary: false },
+      );
       expect(images.create).toHaveBeenCalledWith(
         expect.objectContaining({
           signTypeId: 10,
@@ -832,6 +1264,7 @@ describe('CatalogService', () => {
     return {
       find: jest.fn(),
       findOne: jest.fn(),
+      existsBy: jest.fn(),
       create: jest.fn(),
       save: jest.fn(),
       update: jest.fn(),

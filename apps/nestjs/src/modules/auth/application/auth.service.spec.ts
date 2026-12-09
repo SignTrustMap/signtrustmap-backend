@@ -183,7 +183,28 @@ describe('AuthService (Registration and Role Assignment)', () => {
       );
     });
 
-    it('logs in successfully with valid password', async () => {
+    it('logs in successfully with valid password and includes avatarUrl', async () => {
+      const hash = await bcrypt.hash('CorrectPassword@123', 10);
+      mockUserRepo.findOne.mockResolvedValue({
+        id: 'user-1',
+        email: 'driver@test.dev',
+        fullName: 'Test Driver',
+        avatarUrl: 'https://s3.signmap.site/stm-sign-crops/avatars/user-1-abc.png',
+        passwordHash: hash,
+        status: 'ACTIVE',
+      });
+      mockUserRoleRepo.find.mockResolvedValue([
+        { role: { code: 'DRIVER' }, isActive: true },
+      ]);
+
+      const res = await service.login({ email: 'driver@test.dev', password: 'CorrectPassword@123' });
+      expect(res.user.email).toBe('driver@test.dev');
+      expect(res.user.avatarUrl).toBe('https://s3.signmap.site/stm-sign-crops/avatars/user-1-abc.png');
+      expect(res.accessToken).toBe('mock-jwt-token');
+      expect(res.user.roles).toEqual(['DRIVER']);
+    });
+
+    it('returns avatarUrl as null on login when user has no avatar', async () => {
       const hash = await bcrypt.hash('CorrectPassword@123', 10);
       mockUserRepo.findOne.mockResolvedValue({
         id: 'user-1',
@@ -197,9 +218,7 @@ describe('AuthService (Registration and Role Assignment)', () => {
       ]);
 
       const res = await service.login({ email: 'driver@test.dev', password: 'CorrectPassword@123' });
-      expect(res.user.email).toBe('driver@test.dev');
-      expect(res.accessToken).toBe('mock-jwt-token');
-      expect(res.user.roles).toEqual(['DRIVER']);
+      expect(res.user.avatarUrl).toBeNull();
     });
   });
 
@@ -357,30 +376,212 @@ describe('AuthService (Registration and Role Assignment)', () => {
       expect(res.id).toBe('user-1');
       expect(res.walletBalance).toBe(150);
       expect(res.roles).toEqual(['DRIVER']);
+      expect(res.registeredRoles).toEqual(['DRIVER']);
+      expect(res.address).toBeNull();
     });
 
-    it('updateProfile updates fields and returns refreshed user', async () => {
+    it('getProfile returns registeredRoles including inactive roles and user address', async () => {
+      mockUserRepo.findOne.mockResolvedValue({
+        id: 'user-1',
+        email: 'driver@test.dev',
+        fullName: 'Test Driver',
+        phone: '0901234567',
+        address: '123 Lê Lợi, Phường Bến Thành, TP.HCM',
+        avatarUrl: null,
+        status: 'ACTIVE',
+      });
+      mockUserRoleRepo.find.mockImplementation(async (opts: any) => {
+        if (opts?.where?.isActive === true) {
+          return [{ role: { code: 'DRIVER' }, isActive: true }];
+        }
+        return [
+          { role: { code: 'DRIVER' }, isActive: true },
+          { role: { code: 'SURVEYOR' }, isActive: false },
+          { role: { code: 'REVIEWER' }, isActive: false },
+        ];
+      });
+      mockDataSource.query.mockResolvedValue([]);
+
+      const res = await service.getProfile('user-1');
+      expect(res.address).toBe('123 Lê Lợi, Phường Bến Thành, TP.HCM');
+      expect(res.roles).toEqual(['DRIVER']);
+      expect(res.registeredRoles).toEqual(['DRIVER', 'SURVEYOR', 'REVIEWER']);
+    });
+
+    it('updateProfile updates fields including address and returns refreshed user with registeredRoles', async () => {
       const user = {
         id: 'user-1',
         email: 'driver@test.dev',
         fullName: 'Old Name',
         phone: null,
+        address: null,
         avatarUrl: null,
         status: 'ACTIVE',
       };
       mockUserRepo.findOne.mockResolvedValue(user);
       mockUserRepo.save.mockResolvedValue(user);
-      mockUserRoleRepo.find.mockResolvedValue([]);
+      mockUserRoleRepo.find.mockImplementation(async (opts: any) => {
+        if (opts?.where?.isActive === true) {
+          return [{ role: { code: 'DRIVER' }, isActive: true }];
+        }
+        return [
+          { role: { code: 'DRIVER' }, isActive: true },
+          { role: { code: 'SURVEYOR' }, isActive: false },
+        ];
+      });
 
       const res = await service.updateProfile('user-1', {
         fullName: 'New Name',
         phone: '0901234567',
+        address: '45 Nguyễn Huệ, TP.HCM',
         avatarUrl: 'https://s3/pic.jpg',
       });
       expect(res.fullName).toBe('New Name');
       expect(res.phone).toBe('0901234567');
+      expect(res.address).toBe('45 Nguyễn Huệ, TP.HCM');
       expect(res.avatarUrl).toBe('https://s3/pic.jpg');
+      expect(res.roles).toEqual(['DRIVER']);
+      expect(res.registeredRoles).toEqual(['DRIVER', 'SURVEYOR']);
       expect(mockUserRepo.save).toHaveBeenCalled();
+    });
+  });
+
+  describe('uploadAvatar', () => {
+    let mockMinioStorage: { putObject: jest.Mock; getPublicUrl: jest.Mock };
+    let serviceWithMinio: AuthService;
+
+    beforeEach(() => {
+      mockMinioStorage = {
+        putObject: jest.fn().mockResolvedValue(undefined),
+        getPublicUrl: jest.fn().mockImplementation((bucket: string, key: string) => `https://s3.signmap.site/${bucket}/${key}`),
+      };
+      serviceWithMinio = new AuthService(
+        mockUserRepo,
+        mockUserRoleRepo,
+        mockRoleRepo,
+        mockWalletRepo,
+        mockJwtService,
+        mockDataSource,
+        mockConfigService,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        mockMinioStorage as any,
+      );
+    });
+
+    it('uploads a valid GIF avatar to stm-sign-crops, saves avatarUrl, and returns profile response', async () => {
+      const user = {
+        id: 'user-1',
+        email: 'driver@test.dev',
+        fullName: 'Test Driver',
+        phone: null,
+        address: null,
+        avatarUrl: null as string | null,
+        status: UserStatus.ACTIVE,
+      };
+      mockUserRepo.findOne.mockResolvedValue(user);
+      mockUserRepo.save.mockResolvedValue(user);
+      mockUserRoleRepo.find.mockResolvedValue([{ role: { code: 'DRIVER' }, isActive: true }]);
+
+      const gifBuffer = Buffer.from('GIF89a\x01\x00\x01\x00', 'ascii');
+      const file = {
+        originalname: 'me.gif',
+        mimetype: 'image/gif',
+        size: gifBuffer.length,
+        buffer: gifBuffer,
+      } as Express.Multer.File;
+
+      const res = await serviceWithMinio.uploadAvatar('user-1', file);
+
+      expect(mockMinioStorage.putObject).toHaveBeenCalledWith(
+        'stm-sign-crops',
+        expect.stringMatching(/^avatars\/user-1-[0-9a-f-]+\.gif$/),
+        gifBuffer,
+        'image/gif',
+      );
+      expect(mockUserRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'user-1',
+          avatarUrl: expect.stringMatching(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/avatars\/user-1-[0-9a-f-]+\.gif$/),
+        }),
+      );
+      expect(res.avatarUrl).toMatch(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/avatars\/user-1-[0-9a-f-]+\.gif$/);
+      expect(res.id).toBe('user-1');
+      expect(res.roles).toEqual(['DRIVER']);
+      expect(res.registeredRoles).toEqual(['DRIVER']);
+    });
+
+    it('rejects missing or empty file', async () => {
+      await expect(serviceWithMinio.uploadAvatar('user-1', undefined)).rejects.toThrow(BadRequestException);
+      await expect(
+        serviceWithMinio.uploadAvatar('user-1', { mimetype: 'image/png', size: 0, buffer: Buffer.alloc(0) } as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects unsupported mime types', async () => {
+      const file = {
+        mimetype: 'application/pdf',
+        size: 10,
+        buffer: Buffer.from('%PDF-1.4\n'),
+      } as Express.Multer.File;
+      await expect(serviceWithMinio.uploadAvatar('user-1', file)).rejects.toThrow(BadRequestException);
+    });
+
+    it('accepts files up to 20 MB', async () => {
+      const user = {
+        id: 'user-1',
+        email: 'driver@test.dev',
+        fullName: 'Test Driver',
+        phone: null,
+        address: null,
+        avatarUrl: null as string | null,
+        status: UserStatus.ACTIVE,
+      };
+      mockUserRepo.findOne.mockResolvedValue(user);
+      mockUserRepo.save.mockResolvedValue(user);
+      mockUserRoleRepo.find.mockResolvedValue([{ role: { code: 'DRIVER' }, isActive: true }]);
+
+      const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const file = {
+        mimetype: 'image/png',
+        size: 20 * 1024 * 1024,
+        buffer: pngHeader,
+      } as Express.Multer.File;
+      const res = await serviceWithMinio.uploadAvatar('user-1', file);
+      expect(res.avatarUrl).toMatch(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/avatars\/user-1-[0-9a-f-]+\.png$/);
+    });
+
+    it('rejects files larger than 20 MB', async () => {
+      const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const file = {
+        mimetype: 'image/png',
+        size: 20 * 1024 * 1024 + 1,
+        buffer: pngHeader,
+      } as Express.Multer.File;
+      await expect(serviceWithMinio.uploadAvatar('user-1', file)).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects files whose magic bytes do not match an accepted image signature', async () => {
+      const file = {
+        mimetype: 'image/png',
+        size: 16,
+        buffer: Buffer.from('not-a-real-image'),
+      } as Express.Multer.File;
+      await expect(serviceWithMinio.uploadAvatar('user-1', file)).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws UnauthorizedException if user does not exist', async () => {
+      mockUserRepo.findOne.mockResolvedValue(null);
+      const jpegBuffer = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+      const file = {
+        mimetype: 'image/jpeg',
+        size: jpegBuffer.length,
+        buffer: jpegBuffer,
+      } as Express.Multer.File;
+      await expect(serviceWithMinio.uploadAvatar('missing-user', file)).rejects.toThrow(UnauthorizedException);
     });
   });
 

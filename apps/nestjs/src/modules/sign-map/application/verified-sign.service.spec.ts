@@ -50,11 +50,45 @@ describe('VerifiedSignService', () => {
       expect.objectContaining({
         signTypeId: 12,
         trafficDirection: 90,
+        cardinalDirection: 'E',
         signCropUrl: 'https://images.test/sign.jpg',
         lastVerifiedAt: expect.any(Date),
       }),
     );
     expect(created.signType.id).toBe(12);
+  });
+
+  it('derives numeric trafficDirection when created or updated with cardinalDirection only', async () => {
+    (catalog.getSignType as jest.Mock).mockResolvedValue({ id: 12, isActive: true });
+    repository.create.mockImplementation(async (request) =>
+      sign({
+        trafficDirection: request.trafficDirection,
+        cardinalDirection: request.cardinalDirection,
+      }),
+    );
+
+    await service.create({
+      signTypeId: 12,
+      originCandidateId: '7c283c24-e758-4496-8df0-7b892ee4e1c1',
+      latitude: 10.7725,
+      longitude: 106.698,
+      cardinalDirection: 'SE',
+      signCropUrl: 'https://images.test/sign.jpg',
+    });
+
+    expect(repository.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trafficDirection: 135,
+        cardinalDirection: 'SE',
+      }),
+    );
+
+    repository.update.mockResolvedValue(sign({ trafficDirection: 315, cardinalDirection: 'NW' }));
+    await service.update('7c283c24-e758-4496-8df0-7b892ee4e1c1', { cardinalDirection: 'NW' });
+    expect(repository.update).toHaveBeenCalledWith('7c283c24-e758-4496-8df0-7b892ee4e1c1', {
+      cardinalDirection: 'NW',
+      trafficDirection: 315,
+    });
   });
 
   it('rejects an inactive sign type', async () => {
@@ -98,7 +132,7 @@ describe('VerifiedSignService', () => {
     ).resolves.toBe(updated);
     expect(repository.update).toHaveBeenCalledWith(
       '7c283c24-e758-4496-8df0-7b892ee4e1c1',
-      { trafficDirection: null, status: VerifiedSignStatus.STALE },
+      { trafficDirection: null, cardinalDirection: null, status: VerifiedSignStatus.STALE },
     );
     expect(catalog.getSignType).not.toHaveBeenCalled();
   });
@@ -186,13 +220,25 @@ describe('VerifiedSignService', () => {
     const revalidationService = {
       createOrEscalateDisputeTask: jest.fn(),
     } as any;
+    const paramService = {
+      getNumber: jest.fn().mockResolvedValue(3),
+    } as any;
     const testService = new VerifiedSignService(
       repository,
       catalog,
       dataSource,
       walletService,
       revalidationService,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      paramService,
     );
+
+    beforeEach(() => {
+      paramService.getNumber.mockReset().mockResolvedValue(3);
+    });
 
     it('throws NotFoundException when sign does not exist', async () => {
       repository.findById.mockResolvedValue(null);
@@ -253,18 +299,64 @@ describe('VerifiedSignService', () => {
       expect(walletService.creditUser).not.toHaveBeenCalled();
     });
 
-    it('creates high-priority revalidation dispute task when isPresent is false', async () => {
+    it('records discrepancy report with session and GPS without creating task when below threshold', async () => {
       const targetSign = sign({ id: 'target-sign' });
       repository.findById.mockResolvedValue(targetSign);
+      paramService.getNumber.mockResolvedValue(3);
 
       dataSource.query
         .mockResolvedValueOnce([]) // insert sign_confirmations
-        .mockResolvedValueOnce([]); // insert sign_lifecycle_events
-
-      revalidationService.createOrEscalateDisputeTask.mockResolvedValue({ id: 'reval-task-999' });
+        .mockResolvedValueOnce([]) // insert sign_lifecycle_events (DISPUTED)
+        .mockResolvedValueOnce([{ cnt: 2 }]); // distinct discrepancy votes = 2 < 3
 
       const result = await testService.confirmSign('user-1', 'target-sign', {
         isPresent: false,
+        navigationSessionId: '550e8400-e29b-41d4-a716-446655440000',
+        latitude: 10.77,
+        longitude: 106.69,
+        note: 'Sign looks blocked',
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.isPresent).toBe(false);
+      expect(result.creditsAwarded).toBe(0);
+      expect(result.thresholdReached).toBe(false);
+      expect(result.discrepancyCount).toBe(2);
+      expect(result.discrepancyThreshold).toBe(3);
+      expect(result.revalidationTaskId).toBeUndefined();
+      expect(revalidationService.createOrEscalateDisputeTask).not.toHaveBeenCalled();
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('navigation_session_id, latitude, longitude, report_type, note'),
+        [
+          'target-sign',
+          'user-1',
+          '550e8400-e29b-41d4-a716-446655440000',
+          10.77,
+          106.69,
+          'MISSING',
+          'Sign looks blocked',
+        ],
+      );
+      expect(walletService.creditUser).not.toHaveBeenCalled();
+    });
+
+    it('drops sign lifetime and creates normal-urgency revalidation quest when driver consensus threshold is reached', async () => {
+      const targetSign = sign({ id: 'target-sign' });
+      repository.findById.mockResolvedValue(targetSign);
+      paramService.getNumber.mockResolvedValue(3);
+
+      dataSource.query
+        .mockResolvedValueOnce([]) // insert sign_confirmations
+        .mockResolvedValueOnce([]) // insert sign_lifecycle_events (DISPUTED)
+        .mockResolvedValueOnce([{ cnt: 3 }]) // distinct discrepancy votes = 3 >= 3
+        .mockResolvedValueOnce([]) // update verified_traffic_signs lifetime drop
+        .mockResolvedValueOnce([]); // insert sign_lifecycle_events (MARKED_STALE)
+
+      revalidationService.createOrEscalateDisputeTask.mockResolvedValue({ id: 'reval-task-999' });
+
+      const result = await testService.confirmSign('user-3', 'target-sign', {
+        isPresent: false,
+        navigationSessionId: '550e8400-e29b-41d4-a716-446655440001',
         latitude: 10.77,
         longitude: 106.69,
         photoEvidenceUrl: 'crops/dispute.jpg',
@@ -274,21 +366,39 @@ describe('VerifiedSignService', () => {
       expect(result.success).toBe(true);
       expect(result.isPresent).toBe(false);
       expect(result.creditsAwarded).toBe(0);
+      expect(result.thresholdReached).toBe(true);
+      expect(result.discrepancyCount).toBe(3);
+      expect(result.discrepancyThreshold).toBe(3);
       expect(result.revalidationTaskId).toBe('reval-task-999');
+      expect(dataSource.query).toHaveBeenCalledWith(
+        expect.stringContaining('effective_lifetime_days = 0'),
+        ['target-sign'],
+      );
       expect(revalidationService.createOrEscalateDisputeTask).toHaveBeenCalledWith(
         'target-sign',
-        'user-1',
+        'user-3',
         'crops/dispute.jpg',
         { latitude: 10.77, longitude: 106.69 },
         'Sign was knocked down by construction',
+        {
+          priority: 'MEDIUM',
+          urgency: 0.5,
+          rewardCredits: 10,
+        },
       );
       expect(walletService.creditUser).not.toHaveBeenCalled();
     });
 
-    it('tags dispute note with explicit reportType (OUTDATED / WRONG_INFO)', async () => {
+    it('tags dispute note with explicit reportType (OUTDATED / WRONG_INFO) when threshold is reached', async () => {
       const targetSign = sign({ id: 'target-sign-2' });
       repository.findById.mockResolvedValue(targetSign);
-      dataSource.query.mockResolvedValue([]);
+      paramService.getNumber.mockResolvedValue(1);
+      dataSource.query
+        .mockResolvedValueOnce([]) // insert sign_confirmations
+        .mockResolvedValueOnce([]) // insert sign_lifecycle_events (DISPUTED)
+        .mockResolvedValueOnce([{ cnt: 1 }]) // distinct discrepancy votes = 1 >= 1
+        .mockResolvedValueOnce([]) // update verified_traffic_signs
+        .mockResolvedValueOnce([]); // insert sign_lifecycle_events (MARKED_STALE)
       revalidationService.createOrEscalateDisputeTask.mockResolvedValue({ id: 'reval-task-1000' });
 
       const result = await testService.confirmSign('driver-2', 'target-sign-2', {
@@ -298,12 +408,18 @@ describe('VerifiedSignService', () => {
       });
 
       expect(result.reportType).toBe('OUTDATED');
+      expect(result.thresholdReached).toBe(true);
       expect(revalidationService.createOrEscalateDisputeTask).toHaveBeenCalledWith(
         'target-sign-2',
         'driver-2',
         undefined,
         undefined,
         '[OUTDATED] Speed limit changed from 50 to 60',
+        {
+          priority: 'MEDIUM',
+          urgency: 0.5,
+          rewardCredits: 10,
+        },
       );
     });
   });

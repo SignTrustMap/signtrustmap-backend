@@ -26,6 +26,7 @@ from app.schemas.spatial import (
     SignDetailResponse,
 )
 from app.config import settings
+from app.tasks.gpx_sync import bearing_to_cardinal
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -117,6 +118,7 @@ def _signs_in_bbox_query(
             func.ST_X(cast(VerifiedTrafficSign.location, Geometry)).label("longitude"),
             func.ST_Y(cast(VerifiedTrafficSign.location, Geometry)).label("latitude"),
             VerifiedTrafficSign.traffic_direction,
+            VerifiedTrafficSign.cardinal_direction,
             VerifiedTrafficSign.sign_crop_url,
             UnverifiedSignCandidate.best_frame_url,
             VerifiedTrafficSign.status,
@@ -133,6 +135,7 @@ def _signs_in_bbox_query(
                 func.ST_MakeEnvelope(min_lon, min_lat, max_lon, max_lat, 4326),
             ),
             VerifiedTrafficSign.status == "ACTIVE",
+            VerifiedTrafficSign.is_deleted.is_(False),
         )
         .order_by(VerifiedTrafficSign.last_verified_at.desc())
     )
@@ -155,6 +158,7 @@ def _sign_by_id_query(sign_id: UUID):
             func.ST_X(cast(VerifiedTrafficSign.location, Geometry)).label("longitude"),
             func.ST_Y(cast(VerifiedTrafficSign.location, Geometry)).label("latitude"),
             VerifiedTrafficSign.traffic_direction,
+            VerifiedTrafficSign.cardinal_direction,
             VerifiedTrafficSign.sign_crop_url,
             UnverifiedSignCandidate.best_frame_url,
             VerifiedTrafficSign.status,
@@ -166,7 +170,7 @@ def _sign_by_id_query(sign_id: UUID):
         .select_from(VerifiedTrafficSign)
         .join(TrafficSignType, TrafficSignType.id == VerifiedTrafficSign.sign_type_id)
         .outerjoin(UnverifiedSignCandidate, UnverifiedSignCandidate.id == VerifiedTrafficSign.origin_candidate_id)
-        .where(VerifiedTrafficSign.id == sign_id)
+        .where(VerifiedTrafficSign.id == sign_id, VerifiedTrafficSign.is_deleted.is_(False))
     )
 
 
@@ -268,6 +272,7 @@ async def get_signs_in_viewport(
                 "nameVi": r["name_vi"],
                 "nameEn": r["name_en"],
                 "trafficDirection": r["traffic_direction"],
+                "cardinalDirection": r.get("cardinal_direction") or bearing_to_cardinal(r["traffic_direction"]),
                 "signCropUrl": r["sign_crop_url"],
                 "frameUrl": r["best_frame_url"],
                 "bestFrameUrl": r["best_frame_url"],
@@ -325,6 +330,7 @@ async def get_sign_detail(
         longitude=float(row["longitude"]),
         latitude=float(row["latitude"]),
         traffic_direction=row["traffic_direction"],
+        cardinal_direction=row.get("cardinal_direction") or bearing_to_cardinal(row["traffic_direction"]),
         sign_crop_url=row["sign_crop_url"],
         status=row["status"],
         freshness_score=float(row["freshness_score"]),

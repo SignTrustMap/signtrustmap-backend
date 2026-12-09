@@ -1,5 +1,8 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
+import { UpdateConsensusConfigDto, UpdateSignFreshnessDto } from './dto/admin.dto';
 import { WalletService } from '../wallet/application/wallet.service';
 
 describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () => {
@@ -18,7 +21,10 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
       updateUserStatus: jest.fn(),
       assignRole: jest.fn(),
       listAuditLogs: jest.fn(),
+      updateSignFreshness: jest.fn(),
       exportSigns: jest.fn(),
+      listSignsNeedingRevalidation: jest.fn(),
+      listBountyBoard: jest.fn(),
       getConsensusConfig: jest.fn(),
       updateConsensusConfig: jest.fn(),
       getRouteMatrix: jest.fn(),
@@ -59,6 +65,11 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
   it('enforces ADMIN role restriction on AdminController', () => {
     const roles = Reflect.getMetadata('roles', AdminController);
     expect(roles).toEqual(['ADMIN']);
+  });
+
+  it('allows STAFF and ADMIN roles on getTaskHistory', () => {
+    const roles = Reflect.getMetadata('roles', AdminController.prototype.getTaskHistory);
+    expect(roles).toEqual(['STAFF', 'ADMIN']);
   });
 
   it('adjustWallet delegates to walletService.manualAdjustment with IP capture', async () => {
@@ -482,6 +493,124 @@ describe('AdminController (Phase 1 Ledger Adjustments & Admin Operations)', () =
       (adminService.rollbackModelVersion as jest.Mock).mockResolvedValue({ versionId: 50, rolledBack: true });
       await controller.rollbackModelVersion(50, mockAdmin, mockReq, { targetVersionId: 49, reason: 'Revert' });
       expect(adminService.rollbackModelVersion).toHaveBeenCalledWith(50, mockAdmin.id, '127.0.0.1', { targetVersionId: 49, reason: 'Revert' });
+    });
+
+    it('UpdateConsensusConfigDto enforces @Max(-0.1) on rejectionThreshold', async () => {
+      const positiveDto = plainToInstance(UpdateConsensusConfigDto, { rejectionThreshold: 0.3 });
+      const positiveErrors = await validate(positiveDto);
+      expect(positiveErrors.some((e) => e.property === 'rejectionThreshold' && Boolean(e.constraints?.max))).toBe(true);
+
+      const zeroDto = plainToInstance(UpdateConsensusConfigDto, { rejectionThreshold: 0 });
+      const zeroErrors = await validate(zeroDto);
+      expect(zeroErrors.some((e) => e.property === 'rejectionThreshold' && Boolean(e.constraints?.max))).toBe(true);
+
+      const validDto = plainToInstance(UpdateConsensusConfigDto, { rejectionThreshold: -0.3 });
+      const validErrors = await validate(validDto);
+      expect(validErrors).toHaveLength(0);
+    });
+
+    it('listSignsNeedingRevalidation parses query params and delegates to adminService', async () => {
+      const expected = { items: [], total: 0, page: 2, pageSize: 15, totalPages: 0, summary: {} };
+      (adminService.listSignsNeedingRevalidation as jest.Mock).mockResolvedValue(expected as any);
+
+      const result = await controller.listSignsNeedingRevalidation(
+        'STALE',
+        'OPEN',
+        '3',
+        '12',
+        '0.25',
+        'true',
+        'P.102',
+        'urgency',
+        'desc',
+        '2',
+        '15',
+      );
+
+      expect(adminService.listSignsNeedingRevalidation).toHaveBeenCalledWith({
+        status: 'STALE',
+        taskStatus: 'OPEN',
+        categoryId: 3,
+        signTypeId: 12,
+        maxFreshness: 0.25,
+        hasActiveTask: true,
+        search: 'P.102',
+        sortBy: 'urgency',
+        sortOrder: 'desc',
+        page: 2,
+        pageSize: 15,
+      });
+      expect(result).toBe(expected);
+    });
+
+    it('listBountyBoard parses query params and delegates to adminService', async () => {
+      const expected = { items: [], total: 0, page: 1, pageSize: 25, totalPages: 0, summary: {} };
+      (adminService.listBountyBoard as jest.Mock).mockResolvedValue(expected as any);
+
+      const result = await controller.listBountyBoard(
+        'CANDIDATE_VALIDATION',
+        'IN_CONSENSUS',
+        'true',
+        'false',
+        'W.224',
+        'totalRewardCredits',
+        'desc',
+        '1',
+        '25',
+      );
+
+      expect(adminService.listBountyBoard).toHaveBeenCalledWith({
+        targetType: 'CANDIDATE_VALIDATION',
+        status: 'IN_CONSENSUS',
+        isPromoted: true,
+        hasActiveClaims: false,
+        search: 'W.224',
+        sortBy: 'totalRewardCredits',
+        sortOrder: 'desc',
+        page: 1,
+        pageSize: 25,
+      });
+      expect(result).toBe(expected);
+    });
+
+    it('updateSignFreshness delegates to adminService with IP capture', async () => {
+      const dto = { freshnessScore: 0.35, reason: 'Manual decay override' };
+      const expected = {
+        id: '5d69460d-56b3-46e4-b911-8d0671ddf729',
+        previousFreshnessScore: 1,
+        freshnessScore: 0.35,
+        status: 'ACTIVE',
+      };
+      adminService.updateSignFreshness.mockResolvedValue(expected as any);
+
+      const result = await controller.updateSignFreshness(
+        '5d69460d-56b3-46e4-b911-8d0671ddf729',
+        dto,
+        mockAdmin,
+        mockReq,
+      );
+
+      expect(adminService.updateSignFreshness).toHaveBeenCalledWith(
+        '5d69460d-56b3-46e4-b911-8d0671ddf729',
+        dto,
+        mockAdmin.id,
+        '127.0.0.1',
+      );
+      expect(result).toBe(expected);
+    });
+
+    it('UpdateSignFreshnessDto accepts 0..1 and rejects out-of-range values', async () => {
+      const valid = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: 0.25, reason: 'Test' });
+      expect(await validate(valid)).toHaveLength(0);
+
+      const belowMin = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: -0.01 });
+      expect((await validate(belowMin)).length).toBeGreaterThan(0);
+
+      const aboveMax = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: 1.01 });
+      expect((await validate(aboveMax)).length).toBeGreaterThan(0);
+
+      const notANumber = plainToInstance(UpdateSignFreshnessDto, { freshnessScore: 'abc' });
+      expect((await validate(notANumber)).length).toBeGreaterThan(0);
     });
   });
 });

@@ -50,6 +50,11 @@ import { UploadChunkBodyDto } from '../presentation/dto/upload-chunk.dto';
 import { CreateSubmissionDto } from '../presentation/dto/create-submission.dto';
 import { UpdateSubmissionDto } from '../presentation/dto/update-submission.dto';
 import { CreateFrameBatchSessionDto } from '../presentation/dto/create-frame-batch.dto';
+import {
+  bearingToCardinalDirection,
+  cardinalDirectionToBearing,
+  normalizeCardinalDirection,
+} from '../../sign-map/domain/cardinal-direction';
 @Injectable()
 export class SurveyService {
   private readonly logger = new Logger(SurveyService.name);
@@ -140,6 +145,7 @@ export class SurveyService {
       capturedAt: new Date(dto.capturedAt),
       coordinateSource: dto.coordinateSource,
       cameraProfileId: dto.cameraProfileId ?? null,
+      cardinalDirection: normalizeCardinalDirection(dto.cardinalDirection),
       note: formattedNote,
       validationErrors: [],
       correctionRequirements: [],
@@ -170,6 +176,12 @@ export class SurveyService {
     }
     if (dto.coordinateSource !== undefined) submission.coordinateSource = dto.coordinateSource;
     if (dto.cameraProfileId !== undefined) submission.cameraProfileId = dto.cameraProfileId;
+    if (dto.cardinalDirection !== undefined) {
+      submission.cardinalDirection =
+        dto.cardinalDirection === null
+          ? null
+          : normalizeCardinalDirection(dto.cardinalDirection);
+    }
 
     if (dto.latitude !== undefined && dto.longitude !== undefined) {
       this.validateCoordinates(dto.latitude, dto.longitude);
@@ -212,6 +224,11 @@ export class SurveyService {
     }
 
     const sortedFrames = [...dto.frames].sort((a, b) => a.frameIndex - b.frameIndex);
+    const firstSortedFrame = sortedFrames[0];
+    const resolvedCardinalDirection =
+      normalizeCardinalDirection(dto.cardinalDirection) ??
+      normalizeCardinalDirection(firstSortedFrame?.cardinalDirection) ??
+      bearingToCardinalDirection(firstSortedFrame?.bearing);
     const formattedNote = `GPS: ${firstFrame.latitude}, ${firstFrame.longitude}\n[FrameBatch: ${sortedFrames.length} frames, fps=${dto.fps ?? 5}]${dto.note ? '\n' + dto.note : ''}`;
 
     return this.dataSource.transaction(async (manager) => {
@@ -222,6 +239,7 @@ export class SurveyService {
         capturedAt: new Date(dto.capturedAt),
         coordinateSource: dto.coordinateSource ?? CoordinateSource.DEVICE_GPS,
         cameraProfileId: dto.cameraProfileId ?? null,
+        cardinalDirection: resolvedCardinalDirection,
         note: formattedNote,
         validationErrors: [],
         correctionRequirements: [],
@@ -1016,6 +1034,8 @@ export class SurveyService {
       note: cleanNote,
       latitude,
       longitude,
+      cardinalDirection: submission.cardinalDirection ?? null,
+      trafficDirectionDegrees: cardinalDirectionToBearing(submission.cardinalDirection),
       gpsCoordinates: latitude !== null && longitude !== null ? { latitude, longitude } : null,
       requiredMediaTypes: contract.requiredMediaTypes,
       allowedCoordinateSources: contract.allowedCoordinateSources,
@@ -1123,6 +1143,7 @@ export class SurveyService {
             'g.estimated_distance AS estimated_distance',
             'g.bearing_angle AS bearing_angle',
             'g.traffic_direction AS traffic_direction',
+            'g.cardinal_direction AS cardinal_direction',
             'g.projection_method AS projection_method',
           ])
           .from('unverified_sign_candidates', 'c')

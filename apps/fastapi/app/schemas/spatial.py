@@ -95,6 +95,9 @@ class NavigationSignAlertItem(BaseModel):
     traffic_direction: float | None = Field(
         default=None, validation_alias="traffic_direction", serialization_alias="trafficDirection"
     )
+    cardinal_direction: str | None = Field(
+        default=None, validation_alias="cardinal_direction", serialization_alias="cardinalDirection"
+    )
     sign_crop_url: str = Field(
         validation_alias="sign_crop_url", serialization_alias="signCropUrl"
     )
@@ -140,6 +143,7 @@ class SignDetailResponse(BaseModel):
     longitude: float
     latitude: float
     traffic_direction: float | None = None
+    cardinal_direction: str | None = None
     sign_crop_url: str
     status: str
     freshness_score: float
