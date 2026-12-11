@@ -4,8 +4,10 @@ import { Test } from '@nestjs/testing';
 import * as classTransformer from 'class-transformer';
 import * as classValidator from 'class-validator';
 import * as request from 'supertest';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { IS_PUBLIC_KEY } from '../../common/decorators/public.decorator';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator';
+import { InternalTokenGuard } from '../../common/guards/internal-token.guard';
 import { CatalogController } from './catalog.controller';
 import { CatalogService } from './catalog.service';
 
@@ -145,6 +147,7 @@ describe('CatalogController', () => {
     let app: INestApplication;
     const httpService = {
       addSupportShot: jest.fn(),
+      syncInternalSupportShots: jest.fn(),
     };
 
     beforeAll(async () => {
@@ -174,6 +177,8 @@ describe('CatalogController', () => {
 
     beforeEach(() => {
       httpService.addSupportShot.mockReset();
+      httpService.syncInternalSupportShots.mockReset();
+      process.env.INTERNAL_TOKEN = 'test-internal-token';
     });
 
     it('accepts multipart/form-data with file, role, and isPinned', async () => {
@@ -230,6 +235,75 @@ describe('CatalogController', () => {
           isPinned: true,
         }),
         undefined,
+      );
+    });
+
+    it('protects POST /api/v1/catalog/internal/support-shots/sync with InternalTokenGuard and validates nested DTO', async () => {
+      expect(Reflect.getMetadata(IS_PUBLIC_KEY, CatalogController.prototype.syncInternalSupportShots)).toBe(true);
+      expect(Reflect.getMetadata(GUARDS_METADATA, CatalogController.prototype.syncInternalSupportShots)).toEqual([
+        InternalTokenGuard,
+      ]);
+
+      await request(app.getHttpServer())
+        .post('/api/v1/catalog/internal/support-shots/sync')
+        .send({
+          versionId: 42,
+          versionTag: 'classifier-v2.2',
+          classes: [],
+        })
+        .expect(401);
+
+      httpService.syncInternalSupportShots.mockResolvedValueOnce({
+        versionId: 42,
+        versionTag: 'classifier-v2.2',
+        replaceUnpinned: true,
+        syncedClasses: 1,
+        insertedCount: 1,
+        updatedCount: 0,
+        deletedUnpinnedCount: 0,
+        preservedPinnedCount: 0,
+        skippedCodes: [],
+      });
+
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/catalog/internal/support-shots/sync')
+        .set('x-internal-token', 'test-internal-token')
+        .send({
+          versionId: 42,
+          versionTag: 'classifier-v2.2',
+          replaceUnpinned: false,
+          classes: [
+            {
+              signCode: 'P.102',
+              shots: [
+                {
+                  imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/P.102/sample_01.jpg',
+                  role: 'ANCHOR',
+                },
+              ],
+            },
+          ],
+        })
+        .expect(201);
+
+      expect(res.body.syncedClasses).toBe(1);
+      expect(httpService.syncInternalSupportShots).toHaveBeenCalledWith(
+        expect.objectContaining({
+          versionId: 42,
+          versionTag: 'classifier-v2.2',
+          replaceUnpinned: false,
+          classes: [
+            expect.objectContaining({
+              signCode: 'P.102',
+              shots: [
+                expect.objectContaining({
+                  imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/P.102/sample_01.jpg',
+                  role: 'ANCHOR',
+                }),
+              ],
+            }),
+          ],
+        }),
       );
     });
   });
