@@ -26,6 +26,7 @@ import {
   ListSignTypesQueryDto,
   ReprocessCandidatesDto,
   SetSupportShotPinDto,
+  SyncSupportShotsFromAiDto,
   UpdateSignCategoryDto,
   UpdateSignTypeDto,
 } from './dto/catalog.dto';
@@ -180,6 +181,17 @@ export class CatalogController {
   @Get('catalog/internal/support-shots')
   listAllInternalSupportShots() {
     return this.svc.listAllInternalSupportShots();
+  }
+
+  @Public()
+  @UseGuards(InternalTokenGuard)
+  @ApiOperation({
+    summary: 'Internal sync active AI support shots back into catalog sign_type_images',
+    description: 'Syncs AI support shots into catalog sign_type_images while preserving pinned shots',
+  })
+  @Post('catalog/internal/support-shots/sync')
+  syncInternalSupportShots(@Body() dto: SyncSupportShotsFromAiDto) {
+    return this.svc.syncInternalSupportShots(dto);
   }
 
   @Roles('ADMIN', 'STAFF')
