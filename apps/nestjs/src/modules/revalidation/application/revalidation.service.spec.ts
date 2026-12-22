@@ -109,6 +109,7 @@ describe('RevalidationService', () => {
       expect(task.id).toBe('new-dispute-task-id');
       expect(task.verifiedSignId).toBe('sign-123');
       expect(task.priority).toBe('HIGH');
+      expect(task.urgency).toBe(1.0);
       expect(task.rewardCredits).toBe(15);
       expect(task.status).toBe('OPEN');
       expect(query).toHaveBeenCalledWith(
@@ -145,6 +146,7 @@ describe('RevalidationService', () => {
 
       expect(task.id).toBe('existing-task-id');
       expect(task.priority).toBe('HIGH');
+      expect(task.urgency).toBe(1.0);
       expect(task.rewardCredits).toBe(15);
       expect(tasks.save).toHaveBeenCalledWith(existingTask);
     });

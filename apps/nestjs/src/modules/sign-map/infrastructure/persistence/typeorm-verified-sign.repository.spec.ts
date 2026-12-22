@@ -14,7 +14,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
 
     const [query, parameters] = (ormRepository.query as jest.Mock).mock.calls[0];
     expect(query).toContain('ST_DWithin');
-    expect(query).toContain("sign.status = 'ACTIVE'");
+    expect(query).toContain("sign.status IN ('ACTIVE', 'STALE')");
     expect(query).toContain('sign.is_deleted = FALSE');
     expect(query).toContain("lower(mapping.osm_key) = 'maxspeed'");
     expect(parameters).toEqual(['LINESTRING (106 10, 107 11)', 30]);
@@ -86,7 +86,7 @@ describe('TypeOrmVerifiedSignRepository', () => {
 
     const [query, parameters] = (ormRepository.query as jest.Mock).mock.calls[0];
     expect(query).toContain('ST_MakeEnvelope($1, $2, $3, $4, 4326)');
-    expect(query).toContain("sign.status = 'ACTIVE'");
+    expect(query).toContain("sign.status IN ('ACTIVE', 'STALE')");
     expect(query).toContain('sign.is_deleted = FALSE');
     expect(query).toContain('LIMIT $5');
     expect(parameters).toEqual([106, 10, 107, 11, 200]);

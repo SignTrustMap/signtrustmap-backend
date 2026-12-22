@@ -61,7 +61,7 @@ def _nearby_signs_stmt(lon: float, lat: float, heading: float, radius_m: int, he
                 cast(func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326), Geography),
                 radius_m,
             ),
-            VerifiedTrafficSign.status == "ACTIVE",
+            VerifiedTrafficSign.status.in_(["ACTIVE", "STALE"]),
             VerifiedTrafficSign.is_deleted.is_(False),
             or_(
                 VerifiedTrafficSign.traffic_direction.is_(None),
