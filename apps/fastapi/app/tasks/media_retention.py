@@ -34,15 +34,18 @@ _SELECT_RETENTION_PARAM_STMT = (
 
 _SELECT_EXPIRED_RAW_MEDIA_SQL = text(
     """
-    SELECT smf.id, smf.submission_id, smf.media_type, smf.storage_bucket, smf.storage_key
+    SELECT smf.id, smf.submission_id, smf.media_type, smf.file_url
     FROM submission_media_files smf
     JOIN survey_submissions ss ON ss.id = smf.submission_id
     WHERE smf.media_type IN ('VIDEO', 'GPX', 'FRAME_SEQUENCE')
-      AND smf.storage_bucket IN ('stm-raw-videos', 'stm-gpx-logs')
+      AND (
+        smf.file_url LIKE 'stm-raw-videos/%'
+        OR smf.file_url LIKE 'stm-gpx-logs/%'
+      )
       AND ss.status IN ('COMPLETED', 'NO_SIGN_DETECTED', 'REJECTED', 'FAILED')
       AND ss.updated_at < NOW() - MAKE_INTERVAL(days => :retention_days)
-      AND smf.storage_key IS NOT NULL
-      AND smf.storage_key NOT LIKE 'PURGED/%'
+      AND smf.file_url IS NOT NULL
+      AND smf.file_url NOT LIKE 'PURGED/%'
     ORDER BY ss.updated_at ASC
     LIMIT :batch_limit
     """
@@ -51,8 +54,9 @@ _SELECT_EXPIRED_RAW_MEDIA_SQL = text(
 _MARK_MEDIA_PURGED_SQL = text(
     """
     UPDATE submission_media_files
-    SET storage_key = 'PURGED/' || storage_key
+    SET file_url = 'PURGED/' || file_url
     WHERE id = :media_id
+      AND file_url NOT LIKE 'PURGED/%'
     """
 )
 
@@ -64,6 +68,19 @@ _EXPIRE_UPLOAD_SESSIONS_SQL = text(
       AND expires_at < NOW()
     """
 )
+
+
+def _parse_bucket_and_key(file_url: str | None) -> tuple[str, str] | None:
+    """Extract (bucket, key) from a stored ``<bucket>/<key>`` file_url."""
+    if not file_url:
+        return None
+    normalized = str(file_url).lstrip("/")
+    if normalized.startswith("PURGED/") or "/" not in normalized:
+        return None
+    bucket, key = normalized.split("/", 1)
+    if not bucket or not key:
+        return None
+    return bucket, key
 
 
 def _get_minio_client():
@@ -119,8 +136,10 @@ def task_cleanup_expired_raw_media(self, batch_limit: int = 200) -> dict[str, An
             minio_client = _get_minio_client() if rows else None
 
             for row in rows:
-                bucket = str(row["storage_bucket"])
-                key = str(row["storage_key"])
+                parsed = _parse_bucket_and_key(row.get("file_url"))
+                if parsed is None:
+                    continue
+                bucket, key = parsed
                 media_id = str(row["id"])
 
                 # Guardrail: never touch stm-sign-crops

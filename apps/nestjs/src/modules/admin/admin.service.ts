@@ -124,20 +124,26 @@ export class AdminService {
 
     if (effectiveMaxReliability !== undefined) {
       qb.andWhere(
-        `EXISTS (
+        `(EXISTS (
           SELECT 1 FROM reviewer_profiles rp
           WHERE rp.user_id = u.id AND rp.reliability_score < :maxReliability
-        )`,
+        ) OR EXISTS (
+          SELECT 1 FROM surveyor_profiles sp
+          WHERE sp.user_id = u.id AND (sp.reliability_score * 100.0) < :maxReliability
+        ))`,
         { maxReliability: effectiveMaxReliability },
       );
     }
 
     if (q.minReliability !== undefined) {
       qb.andWhere(
-        `EXISTS (
+        `(EXISTS (
           SELECT 1 FROM reviewer_profiles rp
           WHERE rp.user_id = u.id AND rp.reliability_score >= :minReliability
-        )`,
+        ) OR EXISTS (
+          SELECT 1 FROM surveyor_profiles sp
+          WHERE sp.user_id = u.id AND (sp.reliability_score * 100.0) >= :minReliability
+        ))`,
         { minReliability: q.minReliability },
       );
     }
@@ -925,6 +931,7 @@ export class AdminService {
 
   /**
    * Lists non-admin/non-staff accounts whose reliability score falls below the given threshold
+   * on either Reviewer (0-100 scale) or Surveyor (0.0-1.0 scale, normalized to 0-100%) profiles
    * (defaults to active consensus minReliabilityThreshold) for Admin warning UI & ban-wave preview.
    */
   async listLowReliabilityUsers(q: {
@@ -947,17 +954,18 @@ export class AdminService {
     }
 
     const params: any[] = [threshold, minReviews];
-    const provisionalClause = includeProvisional ? '' : 'AND COALESCE(rp.is_provisional, false) = false';
+    const reviewerProvisionalClause = includeProvisional ? '' : 'AND COALESCE(rp.is_provisional, false) = false';
+    const reviewerLowCond = `(rp.user_id IS NOT NULL AND rp.reliability_score IS NOT NULL AND rp.reliability_score < $1 AND COALESCE(rp.total_reviews, 0) >= $2 ${reviewerProvisionalClause})`;
+    const surveyorLowCond = `(sp.user_id IS NOT NULL AND sp.reliability_score IS NOT NULL AND (sp.reliability_score * 100.0) < $1 AND (COALESCE(sp.total_submissions, 0) + COALESCE(sp.total_manual_annotations, 0)) >= $2)`;
 
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     const countRows: any[] = await this.dataSource.query(
       `SELECT COUNT(*)::int AS cnt
        FROM users u
-       JOIN reviewer_profiles rp ON rp.user_id = u.id
+       LEFT JOIN reviewer_profiles rp ON rp.user_id = u.id
+       LEFT JOIN surveyor_profiles sp ON sp.user_id = u.id
        WHERE u.status <> 'BANNED'
-         AND rp.reliability_score < $1
-         AND COALESCE(rp.total_reviews, 0) >= $2
-         ${provisionalClause}
+         AND (${reviewerLowCond} OR ${surveyorLowCond})
          AND NOT EXISTS (
            SELECT 1 FROM user_roles ur
            JOIN roles r ON r.id = ur.role_id
@@ -976,15 +984,32 @@ export class AdminService {
          u.avatar_url,
          u.status,
          u.created_at,
-         rp.reliability_score,
-         rp.total_reviews,
-         rp.correct_reviews,
-         rp.total_correct_votes,
-         rp.total_false_votes,
-         rp.consecutive_errors,
-         rp.is_provisional,
-         rp.is_review_suspended,
-         rp.suspension_reason,
+         CASE
+           WHEN ${reviewerLowCond} AND ${surveyorLowCond}
+             THEN LEAST(rp.reliability_score, ROUND((sp.reliability_score * 100.0)::numeric, 2))
+           WHEN ${reviewerLowCond}
+             THEN rp.reliability_score
+           ELSE ROUND((sp.reliability_score * 100.0)::numeric, 2)
+         END AS reliability_score,
+         rp.reliability_score AS reviewer_reliability_score,
+         CASE
+           WHEN sp.reliability_score IS NOT NULL THEN ROUND((sp.reliability_score * 100.0)::numeric, 2)
+           ELSE NULL
+         END AS surveyor_reliability_score,
+         ${reviewerLowCond} AS reviewer_low,
+         ${surveyorLowCond} AS surveyor_low,
+         COALESCE(rp.total_reviews, 0) AS total_reviews,
+         COALESCE(rp.correct_reviews, 0) AS correct_reviews,
+         COALESCE(rp.total_correct_votes, 0) AS total_correct_votes,
+         COALESCE(rp.total_false_votes, 0) AS total_false_votes,
+         COALESCE(rp.consecutive_errors, 0) AS consecutive_errors,
+         COALESCE(sp.total_submissions, 0) AS total_submissions,
+         COALESCE(sp.total_manual_annotations, 0) AS total_manual_annotations,
+         COALESCE(sp.consecutive_annotation_errors, 0) AS consecutive_annotation_errors,
+         COALESCE(rp.is_provisional, false) AS is_provisional,
+         COALESCE(rp.is_review_suspended, false) AS is_review_suspended,
+         COALESCE(sp.is_annotation_suspended, false) AS is_annotation_suspended,
+         COALESCE(rp.suspension_reason, sp.suspension_reason) AS suspension_reason,
          rp.last_reviewed_at,
          COALESCE(
            (SELECT array_agg(r.code)
@@ -994,42 +1019,55 @@ export class AdminService {
            ARRAY[]::text[]
          ) AS roles
        FROM users u
-       JOIN reviewer_profiles rp ON rp.user_id = u.id
+       LEFT JOIN reviewer_profiles rp ON rp.user_id = u.id
+       LEFT JOIN surveyor_profiles sp ON sp.user_id = u.id
        WHERE u.status <> 'BANNED'
-         AND rp.reliability_score < $1
-         AND COALESCE(rp.total_reviews, 0) >= $2
-         ${provisionalClause}
+         AND (${reviewerLowCond} OR ${surveyorLowCond})
          AND NOT EXISTS (
            SELECT 1 FROM user_roles ur
            JOIN roles r ON r.id = ur.role_id
            WHERE ur.user_id = u.id AND ur.is_active = true AND r.code IN ('ADMIN', 'STAFF')
          )
-       ORDER BY rp.reliability_score ASC, rp.consecutive_errors DESC, u.created_at DESC
+       ORDER BY reliability_score ASC, GREATEST(COALESCE(rp.consecutive_errors, 0), COALESCE(sp.consecutive_annotation_errors, 0)) DESC, u.created_at DESC
        LIMIT $3 OFFSET $4`,
       [threshold, minReviews, pageSize, offset],
     );
 
-    const items = rows.map((r) => ({
-      id: r.id,
-      email: r.email,
-      fullName: r.full_name,
-      full_name: r.full_name,
-      avatarUrl: r.avatar_url,
-      status: r.status,
-      createdAt: r.created_at,
-      roles: Array.isArray(r.roles) ? r.roles : [],
-      reliabilityScore: Number(r.reliability_score ?? 0),
-      totalReviews: Number(r.total_reviews ?? 0),
-      correctReviews: Number(r.correct_reviews ?? 0),
-      totalCorrectVotes: Number(r.total_correct_votes ?? 0),
-      totalFalseVotes: Number(r.total_false_votes ?? 0),
-      consecutiveErrors: Number(r.consecutive_errors ?? 0),
-      isProvisional: Boolean(r.is_provisional),
-      isReviewSuspended: Boolean(r.is_review_suspended),
-      suspensionReason: r.suspension_reason ?? null,
-      lastReviewedAt: r.last_reviewed_at ?? null,
-      isLowReliability: true,
-    }));
+    const items = rows.map((r) => {
+      const lowReliabilitySources: Array<'REVIEWER' | 'SURVEYOR'> = [];
+      if (r.reviewer_low) lowReliabilitySources.push('REVIEWER');
+      if (r.surveyor_low) lowReliabilitySources.push('SURVEYOR');
+      return {
+        id: r.id,
+        email: r.email,
+        fullName: r.full_name,
+        full_name: r.full_name,
+        avatarUrl: r.avatar_url,
+        status: r.status,
+        createdAt: r.created_at,
+        roles: Array.isArray(r.roles) ? r.roles : [],
+        reliabilityScore: Number(r.reliability_score ?? 0),
+        reviewerReliabilityScore:
+          r.reviewer_reliability_score != null ? Number(r.reviewer_reliability_score) : null,
+        surveyorReliabilityScore:
+          r.surveyor_reliability_score != null ? Number(r.surveyor_reliability_score) : null,
+        lowReliabilitySources,
+        totalReviews: Number(r.total_reviews ?? 0),
+        correctReviews: Number(r.correct_reviews ?? 0),
+        totalCorrectVotes: Number(r.total_correct_votes ?? 0),
+        totalFalseVotes: Number(r.total_false_votes ?? 0),
+        consecutiveErrors: Number(r.consecutive_errors ?? 0),
+        totalSubmissions: Number(r.total_submissions ?? 0),
+        totalManualAnnotations: Number(r.total_manual_annotations ?? 0),
+        consecutiveAnnotationErrors: Number(r.consecutive_annotation_errors ?? 0),
+        isProvisional: Boolean(r.is_provisional),
+        isReviewSuspended: Boolean(r.is_review_suspended),
+        isAnnotationSuspended: Boolean(r.is_annotation_suspended),
+        suspensionReason: r.suspension_reason ?? null,
+        lastReviewedAt: r.last_reviewed_at ?? null,
+        isLowReliability: true,
+      };
+    });
 
     return {
       threshold,
@@ -1045,7 +1083,8 @@ export class AdminService {
 
   /**
    * Executes a bulk ban wave for all eligible non-admin/non-staff accounts whose reliability score
-   * is strictly below dto.reliabilityThreshold. Supports dryRun=true to preview targets safely.
+   * is strictly below dto.reliabilityThreshold on either Reviewer (0-100 scale) or Surveyor
+   * (0.0-1.0 scale, normalized to 0-100%) profiles. Supports dryRun=true to preview targets safely.
    */
   async executeBanWave(dto: BanWaveDto, adminUserId: string, ip?: string) {
     const threshold = dto.reliabilityThreshold;
@@ -1060,7 +1099,9 @@ export class AdminService {
       dto.reason?.trim() ||
       `Ban wave: Điểm uy tín dưới ngưỡng cho phép (< ${threshold}%)`;
 
-    const provisionalClause = includeProvisional ? '' : 'AND COALESCE(rp.is_provisional, false) = false';
+    const reviewerProvisionalClause = includeProvisional ? '' : 'AND COALESCE(rp.is_provisional, false) = false';
+    const reviewerLowCond = `(rp.user_id IS NOT NULL AND rp.reliability_score IS NOT NULL AND rp.reliability_score < $1 AND COALESCE(rp.total_reviews, 0) >= $2 ${reviewerProvisionalClause})`;
+    const surveyorLowCond = `(sp.user_id IS NOT NULL AND sp.reliability_score IS NOT NULL AND (sp.reliability_score * 100.0) < $1 AND (COALESCE(sp.total_submissions, 0) + COALESCE(sp.total_manual_annotations, 0)) >= $2)`;
     const hasExplicitIds = Array.isArray(dto.userIds) && dto.userIds.length > 0;
     const params: any[] = [threshold, minReviews, adminUserId];
     let explicitIdsClause = '';
@@ -1074,39 +1115,67 @@ export class AdminService {
          u.email,
          u.full_name,
          u.status AS old_status,
-         rp.reliability_score,
-         rp.total_reviews,
-         rp.consecutive_errors,
-         rp.is_provisional
+         CASE
+           WHEN ${reviewerLowCond} AND ${surveyorLowCond}
+             THEN LEAST(rp.reliability_score, ROUND((sp.reliability_score * 100.0)::numeric, 2))
+           WHEN ${reviewerLowCond}
+             THEN rp.reliability_score
+           ELSE ROUND((sp.reliability_score * 100.0)::numeric, 2)
+         END AS reliability_score,
+         rp.reliability_score AS reviewer_reliability_score,
+         CASE
+           WHEN sp.reliability_score IS NOT NULL THEN ROUND((sp.reliability_score * 100.0)::numeric, 2)
+           ELSE NULL
+         END AS surveyor_reliability_score,
+         ${reviewerLowCond} AS reviewer_low,
+         ${surveyorLowCond} AS surveyor_low,
+         COALESCE(rp.total_reviews, 0) AS total_reviews,
+         COALESCE(rp.consecutive_errors, 0) AS consecutive_errors,
+         COALESCE(sp.total_submissions, 0) AS total_submissions,
+         COALESCE(sp.total_manual_annotations, 0) AS total_manual_annotations,
+         COALESCE(sp.consecutive_annotation_errors, 0) AS consecutive_annotation_errors,
+         COALESCE(rp.is_provisional, false) AS is_provisional
        FROM users u
-       JOIN reviewer_profiles rp ON rp.user_id = u.id
+       LEFT JOIN reviewer_profiles rp ON rp.user_id = u.id
+       LEFT JOIN surveyor_profiles sp ON sp.user_id = u.id
        WHERE u.status <> 'BANNED'
          AND u.id <> $3
-         AND rp.reliability_score < $1
-         AND COALESCE(rp.total_reviews, 0) >= $2
-         ${provisionalClause}
+         AND (${reviewerLowCond} OR ${surveyorLowCond})
          ${explicitIdsClause}
          AND NOT EXISTS (
            SELECT 1 FROM user_roles ur
            JOIN roles r ON r.id = ur.role_id
            WHERE ur.user_id = u.id AND ur.is_active = true AND r.code IN ('ADMIN', 'STAFF')
          )
-       ORDER BY rp.reliability_score ASC, u.created_at DESC`;
+       ORDER BY reliability_score ASC, u.created_at DESC`;
 
     // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
     const targets: any[] = await this.dataSource.query(selectTargetsSql, params);
 
-    const mappedTargets = targets.map((t) => ({
-      id: t.id,
-      email: t.email,
-      fullName: t.full_name,
-      oldStatus: t.old_status,
-      newStatus: dryRun ? t.old_status : 'BANNED',
-      reliabilityScore: Number(t.reliability_score ?? 0),
-      totalReviews: Number(t.total_reviews ?? 0),
-      consecutiveErrors: Number(t.consecutive_errors ?? 0),
-      isProvisional: Boolean(t.is_provisional),
-    }));
+    const mappedTargets = targets.map((t) => {
+      const lowReliabilitySources: Array<'REVIEWER' | 'SURVEYOR'> = [];
+      if (t.reviewer_low) lowReliabilitySources.push('REVIEWER');
+      if (t.surveyor_low) lowReliabilitySources.push('SURVEYOR');
+      return {
+        id: t.id,
+        email: t.email,
+        fullName: t.full_name,
+        oldStatus: t.old_status,
+        newStatus: dryRun ? t.old_status : 'BANNED',
+        reliabilityScore: Number(t.reliability_score ?? 0),
+        reviewerReliabilityScore:
+          t.reviewer_reliability_score != null ? Number(t.reviewer_reliability_score) : null,
+        surveyorReliabilityScore:
+          t.surveyor_reliability_score != null ? Number(t.surveyor_reliability_score) : null,
+        lowReliabilitySources,
+        totalReviews: Number(t.total_reviews ?? 0),
+        consecutiveErrors: Number(t.consecutive_errors ?? 0),
+        totalSubmissions: Number(t.total_submissions ?? 0),
+        totalManualAnnotations: Number(t.total_manual_annotations ?? 0),
+        consecutiveAnnotationErrors: Number(t.consecutive_annotation_errors ?? 0),
+        isProvisional: Boolean(t.is_provisional),
+      };
+    });
 
     if (dryRun || targets.length === 0) {
       return {
@@ -1135,6 +1204,17 @@ export class AdminService {
         `UPDATE reviewer_profiles
          SET is_review_suspended = true,
              suspended_at = now(),
+             suspended_until = NULL,
+             suspension_reason = 'BAN_WAVE',
+             updated_at = now()
+         WHERE user_id = ANY($1::uuid[])`,
+        [targetIds],
+      );
+
+      // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: suspend surveyor annotation privileges for ban-wave targets
+      await executor.query(
+        `UPDATE surveyor_profiles
+         SET is_annotation_suspended = true,
              suspended_until = NULL,
              suspension_reason = 'BAN_WAVE',
              updated_at = now()
@@ -4244,12 +4324,12 @@ export class AdminService {
         this.dataSource
           .query(
             `SELECT cr.id, cr.candidate_id AS target_id, cr.reviewer_id, cr.vote, cr.suggested_sign_type_id,
-                    cr.review_round, cr.created_at, u.full_name AS reviewer_name, u.email AS reviewer_email
+                    cr.review_round, cr.reviewed_at AS created_at, u.full_name AS reviewer_name, u.email AS reviewer_email
              FROM candidate_reviews cr
              JOIN unverified_sign_candidates c ON c.id = cr.candidate_id AND cr.review_round = c.review_round
              LEFT JOIN users u ON u.id = cr.reviewer_id
              WHERE cr.candidate_id = ANY($1::uuid[])
-             ORDER BY cr.created_at DESC`,
+             ORDER BY cr.reviewed_at DESC`,
             [candidateIds],
           )
           .then((revRows: any[]) => {
