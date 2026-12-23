@@ -2999,14 +2999,17 @@ export class RevalidationService {
           try {
             signType = await this.signTypes
               .createQueryBuilder('st')
-              .where('LOWER(st.nameEn) = LOWER(:name) OR LOWER(st.nameVi) = LOWER(:name) OR LOWER(st.signCode) = LOWER(:name)', { name })
+              .where(
+                'LOWER(st.nameEn) = LOWER(:name) OR LOWER(st.nameVi) = LOWER(:name) OR LOWER(st.signCode) = LOWER(:name) OR LOWER(st.slug) = LOWER(:name)',
+                { name },
+              )
               .getOne();
           } catch {}
         }
         if (!signType && typeof this.dataSource?.query === 'function') {
           // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: legacy query pending ORM refactoring
           const rows = await this.dataSource.query(
-            'SELECT id FROM traffic_sign_types WHERE LOWER(name_en) = LOWER($1) OR LOWER(name_vi) = LOWER($1) OR LOWER(sign_code) = LOWER($1) LIMIT 1',
+            'SELECT id FROM traffic_sign_types WHERE LOWER(name_en) = LOWER($1) OR LOWER(name_vi) = LOWER($1) OR LOWER(sign_code) = LOWER($1) OR LOWER(slug) = LOWER($1) LIMIT 1',
             [name],
           );
           if (rows.length > 0) return Number(rows[0].id);
