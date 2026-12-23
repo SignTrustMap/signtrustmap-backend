@@ -780,19 +780,26 @@ export class ConsensusService {
     );
 
     await this.notifyVoters(candidate, voterDetails, winningVote, 'APPROVED', log.id);
-    const surveyorId = await this.resolveSurveyorId(candidate.submissionId);
-    if (surveyorId) {
-      const repBoost = this.paramService
-        ? await this.paramService.getNumber('survey.validation_verified_reputation_boost', 0.2)
-        : 0.2;
-      await this.adjustSurveyorReliability(
-        surveyorId,
-        repBoost,
-        'VALIDATION_SIGN_VERIFIED',
-        'unverified_sign_candidates',
-        candidate.id,
-        true,
-      );
+    if (candidate.isManualAnnotation) {
+      const surveyorId = candidate.manualAnnotationBy || (await this.resolveSurveyorId(candidate.submissionId));
+      if (surveyorId) {
+        await this.settleApprovedManualAnnotation(candidate, signTypeId, surveyorId);
+      }
+    } else {
+      const surveyorId = await this.resolveSurveyorId(candidate.submissionId);
+      if (surveyorId) {
+        const repBoost = this.paramService
+          ? await this.paramService.getNumber('survey.validation_verified_reputation_boost', 0.2)
+          : 0.2;
+        await this.adjustSurveyorReliability(
+          surveyorId,
+          repBoost,
+          'VALIDATION_SIGN_VERIFIED',
+          'unverified_sign_candidates',
+          candidate.id,
+          true,
+        );
+      }
     }
   }
 
@@ -858,7 +865,18 @@ export class ConsensusService {
       'Review reward (consensus REJECTED)',
     );
     await this.notifyVoters(candidate, voterDetails, winningVote, 'REJECTED', log.id);
-    const surveyorId = await this.resolveSurveyorId(candidate.submissionId);
+    if (candidate.isManualAnnotation && candidate.submissionId && typeof this.dataSource?.query === 'function') {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: mark manual annotation submission rejected on consensus rejection
+        await this.dataSource.query(
+          `UPDATE survey_submissions SET manual_annotation_status = 'REJECTED', updated_at = NOW() WHERE id = $1`,
+          [candidate.submissionId],
+        );
+      } catch (e: any) {
+        this.logger.warn(`Failed to update manual_annotation_status on rejection for ${candidate.id}: ${e?.message}`);
+      }
+    }
+    const surveyorId = candidate.manualAnnotationBy || (await this.resolveSurveyorId(candidate.submissionId));
     if (surveyorId) {
       const repDrop = this.paramService
         ? await this.paramService.getNumber('survey.validation_rejected_reputation_drop', 0.1)
@@ -1003,6 +1021,160 @@ export class ConsensusService {
     } catch (e: any) {
       this.logger.warn(`Failed to adjust surveyor reliability for ${surveyorId}: ${e?.message}`);
     }
+  }
+
+  private async settleApprovedManualAnnotation(
+    candidate: UnverifiedSignCandidate,
+    signTypeId: number,
+    surveyorId: string,
+  ): Promise<void> {
+    const rewardCredits = this.paramService
+      ? await this.paramService.getNumber('survey.manual_annotation_reward_credits', 35)
+      : 35;
+    const repBoost = this.paramService
+      ? await this.paramService.getNumber('survey.manual_annotation_reward_reputation_boost', 0.05)
+      : 0.05;
+
+    // 1. Credit surveyor wallet bonus (higher than standard contribution)
+    if (this.walletService && rewardCredits > 0) {
+      try {
+        await this.walletService.creditUser(
+          surveyorId,
+          rewardCredits,
+          TransactionType.SURVEY_REWARD,
+          'unverified_sign_candidates',
+          candidate.id,
+          `Reward for consensus-verified manual sign annotation (sign type #${signTypeId})`,
+          { idempotencyKey: `manual_ann_reward:${candidate.id}` },
+        );
+      } catch (e: any) {
+        this.logger.warn(`Failed to credit surveyor ${surveyorId} for manual annotation ${candidate.id}: ${e?.message}`);
+      }
+    }
+
+    // 2. Boost surveyor reliability score and increment manual annotation & verified sign stats
+    try {
+      let prevScore = 1.0;
+      let newScore = Math.min(1.0, Math.round((prevScore + repBoost) * 100) / 100);
+
+      if (
+        this.surveyorProfileRepo &&
+        typeof this.surveyorProfileRepo.findOne === 'function' &&
+        typeof this.surveyorProfileRepo.save === 'function'
+      ) {
+        let profile = await this.surveyorProfileRepo.findOne({ where: { userId: surveyorId } });
+        if (!profile) {
+          const base = {
+            userId: surveyorId,
+            totalSubmissions: 0,
+            totalVerifiedSigns: 0,
+            totalCreditsEarned: 0,
+            reliabilityScore: 1.0,
+            totalManualAnnotations: 0,
+            approvedManualAnnotations: 0,
+            rejectedManualAnnotations: 0,
+            consecutiveAnnotationErrors: 0,
+            isAnnotationSuspended: false,
+          };
+          profile =
+            typeof this.surveyorProfileRepo.create === 'function'
+              ? this.surveyorProfileRepo.create(base)
+              : (base as SurveyorProfile);
+        }
+        prevScore = Number(profile.reliabilityScore ?? 1.0);
+        newScore = Math.min(1.0, Math.round((prevScore + repBoost) * 100) / 100);
+        profile.reliabilityScore = newScore;
+        profile.totalVerifiedSigns = (Number(profile.totalVerifiedSigns) || 0) + 1;
+        profile.approvedManualAnnotations = (Number(profile.approvedManualAnnotations) || 0) + 1;
+        profile.totalManualAnnotations = (Number(profile.totalManualAnnotations) || 0) + 1;
+        profile.totalCreditsEarned = (Number(profile.totalCreditsEarned) || 0) + rewardCredits;
+        profile.consecutiveAnnotationErrors = 0;
+        await this.surveyorProfileRepo.save(profile);
+      } else if (typeof this.dataSource?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: ensure surveyor profile exists before manual annotation settlement
+        await this.dataSource.query(
+          `INSERT INTO surveyor_profiles (user_id, total_submissions, total_verified_signs, total_credits_earned, reliability_score)
+           VALUES ($1, 0, 0, 0, 1.0)
+           ON CONFLICT (user_id) DO NOTHING`,
+          [surveyorId],
+        );
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: load surveyor reliability score
+        const rows: any[] = await this.dataSource.query(
+          `SELECT reliability_score FROM surveyor_profiles WHERE user_id = $1`,
+          [surveyorId],
+        );
+        prevScore = rows?.[0]?.reliability_score != null ? Number(rows[0].reliability_score) : 1.0;
+        newScore = Math.min(1.0, Math.round((prevScore + repBoost) * 100) / 100);
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: update surveyor reliability and manual annotation stats
+        await this.dataSource.query(
+          `UPDATE surveyor_profiles
+           SET reliability_score = $1,
+               total_verified_signs = total_verified_signs + 1,
+               approved_manual_annotations = approved_manual_annotations + 1,
+               total_manual_annotations = total_manual_annotations + 1,
+               total_credits_earned = total_credits_earned + $2,
+               consecutive_annotation_errors = 0,
+               updated_at = NOW()
+           WHERE user_id = $3`,
+          [newScore, rewardCredits, surveyorId],
+        );
+      }
+
+      // 3. Record reputation audit history
+      if (
+        this.surveyorReputationRepo &&
+        typeof this.surveyorReputationRepo.create === 'function' &&
+        typeof this.surveyorReputationRepo.save === 'function'
+      ) {
+        await this.surveyorReputationRepo.save(
+          this.surveyorReputationRepo.create({
+            surveyorId,
+            previousScore: prevScore,
+            newScore,
+            delta: repBoost,
+            changeReason: 'MANUAL_ANNOTATION_APPROVED',
+            referenceEntityType: 'unverified_sign_candidates',
+            referenceEntityId: candidate.id,
+          }),
+        );
+      } else if (typeof this.dataSource?.query === 'function') {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: record surveyor reputation history
+        await this.dataSource.query(
+          `INSERT INTO surveyor_reputation_history (
+             surveyor_id, previous_score, new_score, delta, change_reason,
+             reference_entity_type, reference_entity_id, created_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+          [surveyorId, prevScore, newScore, repBoost, 'MANUAL_ANNOTATION_APPROVED', 'unverified_sign_candidates', candidate.id],
+        );
+      }
+    } catch (e: any) {
+      this.logger.warn(`Failed to settle manual annotation reliability/stats for ${surveyorId}: ${e?.message}`);
+    }
+
+    // 4. Update survey submission manual_annotation_status to APPROVED
+    if (candidate.submissionId && typeof this.dataSource?.query === 'function') {
+      try {
+        // eslint-disable-next-line no-restricted-syntax -- approved-raw-sql: mark manual annotation submission approved after consensus
+        await this.dataSource.query(
+          `UPDATE survey_submissions SET manual_annotation_status = 'APPROVED', updated_at = NOW() WHERE id = $1`,
+          [candidate.submissionId],
+        );
+      } catch (e: any) {
+        this.logger.warn(`Failed to update manual_annotation_status for submission ${candidate.submissionId}: ${e?.message}`);
+      }
+    }
+
+    // 5. Notify surveyor
+    try {
+      await this.notificationsService.create(
+        surveyorId,
+        'MANUAL_ANNOTATION_APPROVED',
+        'Biển báo gán nhãn thủ công đã được xác minh',
+        `Biển báo bạn vẽ đã đạt đồng thuận và được xuất bản lên bản đồ. Bạn nhận được +${rewardCredits} credits và tăng điểm uy tín!`,
+        'candidate',
+        candidate.id,
+      );
+    } catch {}
   }
 
   private async rewardAndScoreVoters(

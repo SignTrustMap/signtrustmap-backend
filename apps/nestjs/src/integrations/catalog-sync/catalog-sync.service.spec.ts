@@ -33,7 +33,7 @@ describe('CatalogSyncService', () => {
       expect(res.triggered).toBe(true);
       expect(res.status).toBe(200);
       expect(global.fetch).toHaveBeenCalledWith(
-        'http://localhost:8000/api/v1/catalog/sync',
+        'http://localhost:8000/api/v1/training-data/sync',
         expect.objectContaining({
           method: 'POST',
           headers: expect.objectContaining({ 'X-Internal-Token': 'test-token' }),

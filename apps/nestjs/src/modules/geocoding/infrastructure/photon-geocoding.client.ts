@@ -26,7 +26,7 @@ type JsonObject = Record<string, unknown>;
 @Injectable()
 export class PhotonGeocodingClient {
   private static readonly ATTRIBUTION = 'Data © OpenStreetMap contributors';
-  private static readonly DEFAULT_VIETNAM_BBOX = '102.14,8.18,109.46,23.39';
+  private static readonly DEFAULT_VIETNAM_BBOX = '102.14,6.5,117.8,23.39';
 
   private readonly baseUrl: string;
   private readonly timeoutMs: number;

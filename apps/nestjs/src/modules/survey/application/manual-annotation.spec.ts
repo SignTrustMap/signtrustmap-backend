@@ -1,6 +1,10 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import * as sharpNs from 'sharp';
+const sharp = ((sharpNs as any).default ?? sharpNs) as typeof sharpNs.default;
 import { SurveyService } from './survey.service';
 import { ModerationService } from '../../moderation/application/moderation.service';
+import { ConsensusService } from '../../consensus/application/consensus.service';
+import { ConsensusOutcome } from '../../consensus/infrastructure/persistence/consensus-log.entity';
 import { SubmissionStatus } from '../infrastructure/persistence/survey-submission.entity';
 import { CandidateStatus } from '../infrastructure/persistence/unverified-sign-candidate.entity';
 import { ModerationStatus, ModerationType } from '../../moderation/infrastructure/persistence/moderation-case.entity';
@@ -208,6 +212,118 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       expect(sub.manualAnnotationStatus).toBe('PENDING_STAFF');
       expect(submissionRepo.save).toHaveBeenCalledWith(sub);
     });
+
+    it('submits multiple bounding boxes, crops each real image from source buffer, and uploads separate crops to storage', async () => {
+      const sourcePng = await sharp({
+        create: { width: 200, height: 100, channels: 3, background: { r: 220, g: 40, b: 40 } },
+      })
+        .jpeg()
+        .toBuffer();
+
+      const storageService = {
+        getObjectBuffer: jest.fn().mockResolvedValue(sourcePng),
+        putObject: jest.fn().mockResolvedValue(undefined),
+        getPublicUrl: jest.fn((bucket: string, key: string) => `https://s3.signmap.site/${bucket}/${key}`),
+      };
+
+      let candSeq = 0;
+      let caseSeq = 0;
+      candidateRepo.create = jest.fn((dto: any) => ({ id: `cand-${++candSeq}`, ...dto }));
+      moderationCaseRepo.create = jest.fn((dto: any) => ({ id: `case-${++caseSeq}`, ...dto }));
+
+      const svcWithStorage = new SurveyService(
+        {} as any,
+        {} as any,
+        submissionRepo,
+        storageService as any,
+        dataSource,
+        {} as any,
+        {} as any,
+        undefined,
+        undefined,
+        surveyorProfileRepo,
+        mediaFileRepo,
+        candidateRepo,
+        moderationCaseRepo,
+        undefined,
+        paramService,
+      );
+
+      const sub = {
+        id: 'sub-multi',
+        surveyorId: 'user-1',
+        status: SubmissionStatus.NO_SIGN_DETECTED,
+        hasManualAnnotation: false,
+        manualAnnotationStatus: null,
+        updatedAt: new Date(),
+      };
+      submissionRepo.findOne.mockResolvedValue(sub);
+      surveyorProfileRepo.findOne.mockResolvedValue({ userId: 'user-1', reliabilityScore: 0.95 });
+      mediaFileRepo.findOne.mockResolvedValue({
+        id: 'mf-1',
+        fileUrl: 'https://s3.signmap.site/stm-sign-crops/uploads/frame.jpg',
+      });
+
+      const res = await svcWithStorage.submitManualAnnotation('user-1', 'sub-multi', {
+        mediaFileId: 'mf-1',
+        annotations: [
+          { signTypeId: 102, boundingBox: { xmin: 0.2, ymin: 0.1, xmax: 0.7, ymax: 0.6 }, notes: 'Left sign' },
+          { signTypeId: 205, boundingBox: { xmin: 0.5, ymin: 0.2, xmax: 0.9, ymax: 0.8 }, notes: 'Right sign' },
+        ],
+      });
+
+      expect(res.count).toBe(2);
+      expect(res.items).toHaveLength(2);
+      expect(res.candidateId).toBe('cand-1');
+      expect(res.caseId).toBe('case-1');
+
+      // Source image fetched once, two cropped JPEGs uploaded
+      expect(storageService.getObjectBuffer).toHaveBeenCalledTimes(1);
+      expect(storageService.getObjectBuffer).toHaveBeenCalledWith({
+        bucket: 'stm-sign-crops',
+        objectName: 'uploads/frame.jpg',
+      });
+      expect(storageService.putObject).toHaveBeenCalledTimes(2);
+
+      // Verify actual cropped pixel dimensions for box 1 (0.2..0.7 of 200 = 100w, 0.1..0.6 of 100 = 50h)
+      const firstCropBuf: Buffer = storageService.putObject.mock.calls[0][2];
+      const firstMeta = await sharp(firstCropBuf).metadata();
+      expect(firstMeta.width).toBe(100);
+      expect(firstMeta.height).toBe(50);
+
+      // Verify actual cropped pixel dimensions for box 2 (0.5..0.9 of 200 = 80w, 0.2..0.8 of 100 = 60h)
+      const secondCropBuf: Buffer = storageService.putObject.mock.calls[1][2];
+      const secondMeta = await sharp(secondCropBuf).metadata();
+      expect(secondMeta.width).toBe(80);
+      expect(secondMeta.height).toBe(60);
+
+      // Each candidate uses its real uploaded crop URL (no #box= fragment) while keeping full bestFrameUrl
+      expect(res.items[0].signCropUrl).toMatch(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/manual-crops\/sub-multi\/.+\.jpg$/);
+      expect(res.items[1].signCropUrl).toMatch(/^https:\/\/s3\.signmap\.site\/stm-sign-crops\/manual-crops\/sub-multi\/.+\.jpg$/);
+      expect(res.items[0].signCropUrl).not.toContain('#box=');
+      expect(res.items[0].signCropUrl).not.toBe(res.items[1].signCropUrl);
+
+      expect(candidateRepo.create).toHaveBeenCalledTimes(2);
+      expect(moderationCaseRepo.create).toHaveBeenCalledTimes(2);
+      expect(candidateRepo.create).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          predictedSignTypeId: 102,
+          bestFrameUrl: 'https://s3.signmap.site/stm-sign-crops/uploads/frame.jpg',
+          signCropUrl: res.items[0].signCropUrl,
+          manualAnnotationNotes: 'Left sign',
+        }),
+      );
+      expect(candidateRepo.create).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          predictedSignTypeId: 205,
+          bestFrameUrl: 'https://s3.signmap.site/stm-sign-crops/uploads/frame.jpg',
+          signCropUrl: res.items[1].signCropUrl,
+          manualAnnotationNotes: 'Right sign',
+        }),
+      );
+    });
   });
 
   describe('ModerationService.resolveManualAnnotationCase', () => {
@@ -291,7 +407,7 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       );
     });
 
-    it('approves manual annotation: credits bonus +35, boosts reliability +0.05, verifies candidate, and notifies surveyor', async () => {
+    it('approves manual annotation: promotes candidate to bounty board quest without immediately crediting surveyor or publishing verified sign', async () => {
       const modCase = {
         id: 'case-100',
         caseType: ModerationType.MANUAL_SURVEY_ANNOTATION,
@@ -301,10 +417,11 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       };
       casesRepo.findOne.mockResolvedValue(modCase);
 
-      const candidate = {
+      const candidate: any = {
         id: 'cand-100',
         submissionId: 'sub-100',
         predictedSignTypeId: 102,
+        isManualAnnotation: true,
         manualAnnotationBy: 'user-surveyor',
         status: CandidateStatus.ESCALATED_MODERATION,
       };
@@ -320,39 +437,31 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
       surveyorProfileRepo.findOne.mockResolvedValue(profile);
 
       const resolved = await service.resolveManualAnnotationCase('staff-1', 'case-100', {
-        resolutionNote: 'Valid sign verified',
+        resolutionNote: 'Valid sign — sending to bounty board',
         actionType: 'APPROVE',
       });
 
       expect(resolved.status).toBe(ModerationStatus.RESOLVED);
-      expect(walletService.creditUser).toHaveBeenCalledWith(
-        'user-surveyor',
-        35,
-        TransactionType.SURVEY_REWARD,
-        'unverified_sign_candidates',
-        'cand-100',
-        expect.stringContaining('Reward for verified manual sign annotation'),
-        expect.any(Object),
-      );
 
-      // Reliability: 0.90 + 0.05 = 0.95
-      expect(profile.reliabilityScore).toBe(0.95);
-      expect(profile.approvedManualAnnotations).toBe(3);
-      expect(profile.consecutiveAnnotationErrors).toBe(0);
-      expect(surveyorProfileRepo.save).toHaveBeenCalledWith(profile);
+      // Surveyor rewards, reliability boost, and verified sign publishing are deferred until consensus
+      expect(walletService.creditUser).not.toHaveBeenCalled();
+      expect(surveyorProfileRepo.save).not.toHaveBeenCalled();
+      expect(surveyorReputationRepo.save).not.toHaveBeenCalled();
+      expect(profile.reliabilityScore).toBe(0.90);
+      expect(profile.approvedManualAnnotations).toBe(2);
 
-      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          surveyorId: 'user-surveyor',
-          previousScore: 0.9,
-          newScore: 0.95,
-          delta: 0.05,
-          changeReason: 'MANUAL_ANNOTATION_APPROVED',
-        }),
-      );
-
-      expect(candidate.status).toBe(CandidateStatus.VERIFIED);
+      // Candidate becomes a promoted bounty board quest
+      expect(candidate.status).toBe(CandidateStatus.PENDING_REVIEW);
+      expect(candidate.isPromoted).toBe(true);
+      expect(candidate.votesCount).toBe(0);
       expect(candRepo.save).toHaveBeenCalledWith(candidate);
+
+      // Active learning logged & submission marked PENDING_CONSENSUS, NOT published to verified_traffic_signs
+      const sqlCalls = dataSource.query.mock.calls.map((c: any[]) => String(c[0]));
+      expect(sqlCalls.some((q: string) => q.includes('INSERT INTO active_learning_selections'))).toBe(true);
+      expect(sqlCalls.some((q: string) => q.includes("manual_annotation_status = 'PENDING_CONSENSUS'"))).toBe(true);
+      expect(sqlCalls.some((q: string) => q.includes('INSERT INTO verified_traffic_signs'))).toBe(false);
+
       expect(notificationsService.create).toHaveBeenCalledWith(
         'user-surveyor',
         'MANUAL_ANNOTATION_APPROVED',
@@ -434,6 +543,162 @@ describe('Surveyor Negative Feedback & Reputation System', () => {
         expect.any(String),
         'candidate',
         'cand-200',
+      );
+    });
+  });
+
+  describe('ConsensusService manual annotation settlement', () => {
+    it('credits bonus +35, boosts reliability +0.05 & stats, publishes verified sign, and marks submission APPROVED when manual annotation reaches consensus', async () => {
+      const configRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 1,
+          approvalThreshold: 0.5,
+          rejectionThreshold: -0.5,
+          minVotesRequired: 1,
+          isActive: true,
+        }),
+      };
+      const logRepo = {
+        create: jest.fn((d: any) => ({ id: 'log-1', ...d })),
+        save: jest.fn(async (d: any) => d),
+      };
+      const candidateRepo = {
+        findOne: jest.fn().mockResolvedValue({
+          id: 'cand-300',
+          submissionId: 'sub-300',
+          predictedSignTypeId: 102,
+          signCropUrl: 'https://s3.signmap.site/submissions/frame.jpg#box=0.1,0.1,0.5,0.5',
+          status: CandidateStatus.PENDING_REVIEW,
+          reviewRound: 1,
+          isManualAnnotation: true,
+          manualAnnotationBy: 'user-surveyor',
+        }),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+      };
+      const reviewRepo = {
+        find: jest.fn().mockResolvedValue([
+          { id: 'rev-1', candidateId: 'cand-300', reviewerId: 'reviewer-1', vote: 1, suggestedSignTypeId: 102 },
+        ]),
+      };
+      const dataSource = {
+        query: jest.fn(async (sql: string) => {
+          if (sql.includes('FROM candidate_geo_estimations')) {
+            return [{ sign_wkt: 'POINT(106.7009 10.7769)', vehicle_wkt: null, traffic_direction: 90, cardinal_direction: 'E' }];
+          }
+          if (sql.includes('SELECT id FROM verified_traffic_signs')) {
+            return [{ id: 'vsign-300' }];
+          }
+          return [];
+        }),
+      };
+      const walletService = {
+        creditUser: jest.fn().mockResolvedValue({ walletId: 'w-1', newBalance: 135 }),
+        resolveRewardAmount: jest.fn().mockResolvedValue(5),
+      };
+      const notificationsService = {
+        create: jest.fn().mockResolvedValue(true),
+      };
+      const profile = {
+        userId: 'user-surveyor',
+        reliabilityScore: 0.90,
+        totalVerifiedSigns: 4,
+        approvedManualAnnotations: 2,
+        totalManualAnnotations: 3,
+        totalCreditsEarned: 100,
+        consecutiveAnnotationErrors: 1,
+      };
+      const surveyorProfileRepo = {
+        findOne: jest.fn().mockResolvedValue(profile),
+        create: jest.fn((d: any) => d),
+        save: jest.fn(async (p: any) => p),
+      };
+      const surveyorReputationRepo = {
+        create: jest.fn((d: any) => ({ id: 'rep-300', ...d })),
+        save: jest.fn(async (r: any) => r),
+      };
+      const paramService = {
+        getBoolean: jest.fn((_key: string, def: boolean) => Promise.resolve(def)),
+        getNumber: jest.fn((key: string, def: number) => {
+          if (key === 'survey.manual_annotation_reward_credits') return Promise.resolve(35);
+          if (key === 'survey.manual_annotation_reward_reputation_boost') return Promise.resolve(0.05);
+          return Promise.resolve(def);
+        }),
+      };
+
+      const consensusService = new ConsensusService(
+        configRepo as any,
+        logRepo as any,
+        candidateRepo as any,
+        reviewRepo as any,
+        dataSource as any,
+        walletService as any,
+        notificationsService as any,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        surveyorProfileRepo as any,
+        undefined,
+        undefined,
+        undefined,
+        paramService as any,
+        undefined,
+        undefined,
+        surveyorReputationRepo as any,
+      );
+
+      const log = await consensusService.evaluate('cand-300');
+
+      expect(log?.finalOutcome).toBe(ConsensusOutcome.APPROVED);
+      expect(candidateRepo.update).toHaveBeenCalledWith('cand-300', { status: CandidateStatus.VERIFIED });
+
+      // Verified sign published to map & submission marked APPROVED
+      const sqlCalls = dataSource.query.mock.calls.map((c: any[]) => String(c[0]));
+      expect(sqlCalls.some((q: string) => q.includes('INSERT INTO verified_traffic_signs'))).toBe(true);
+      expect(sqlCalls.some((q: string) => q.includes("manual_annotation_status = 'APPROVED'"))).toBe(true);
+
+      // Surveyor receives bonus credits
+      expect(walletService.creditUser).toHaveBeenCalledWith(
+        'user-surveyor',
+        35,
+        TransactionType.SURVEY_REWARD,
+        'unverified_sign_candidates',
+        'cand-300',
+        expect.stringContaining('consensus-verified manual sign annotation'),
+        expect.objectContaining({ idempotencyKey: 'manual_ann_reward:cand-300' }),
+      );
+
+      // Surveyor reliability & stats increased
+      expect(profile.reliabilityScore).toBe(0.95);
+      expect(profile.totalVerifiedSigns).toBe(5);
+      expect(profile.approvedManualAnnotations).toBe(3);
+      expect(profile.totalManualAnnotations).toBe(4);
+      expect(profile.totalCreditsEarned).toBe(135);
+      expect(profile.consecutiveAnnotationErrors).toBe(0);
+      expect(surveyorProfileRepo.save).toHaveBeenCalledWith(profile);
+
+      expect(surveyorReputationRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          surveyorId: 'user-surveyor',
+          previousScore: 0.9,
+          newScore: 0.95,
+          delta: 0.05,
+          changeReason: 'MANUAL_ANNOTATION_APPROVED',
+        }),
+      );
+
+      expect(notificationsService.create).toHaveBeenCalledWith(
+        'user-surveyor',
+        'MANUAL_ANNOTATION_APPROVED',
+        expect.any(String),
+        expect.stringContaining('+35 credits'),
+        'candidate',
+        'cand-300',
       );
     });
   });

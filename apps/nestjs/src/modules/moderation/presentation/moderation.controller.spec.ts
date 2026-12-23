@@ -1,5 +1,6 @@
 import { ModerationController } from './moderation.controller';
 import { ModerationService } from '../application/moderation.service';
+import { ROLES_KEY } from '../../../common/decorators/roles.decorator';
 
 describe('ModerationController', () => {
   let controller: ModerationController;
@@ -18,6 +19,9 @@ describe('ModerationController', () => {
     listCases: jest.Mock;
     getCase: jest.Mock;
     resolveCase: jest.Mock;
+    listManualAnnotationCases: jest.Mock;
+    getManualAnnotationCase: jest.Mock;
+    resolveManualAnnotationCase: jest.Mock;
   };
 
   const mockUser = { id: 'u-admin', role: 'ADMIN' };
@@ -38,6 +42,9 @@ describe('ModerationController', () => {
       listCases: jest.fn().mockResolvedValue({ items: [], total: 0 }),
       getCase: jest.fn().mockResolvedValue({ id: 'case-1' }),
       resolveCase: jest.fn().mockResolvedValue({ id: 'case-1', status: 'RESOLVED' }),
+      listManualAnnotationCases: jest.fn().mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 }),
+      getManualAnnotationCase: jest.fn().mockResolvedValue({ id: 'ma-case-1' }),
+      resolveManualAnnotationCase: jest.fn().mockResolvedValue({ id: 'ma-case-1', status: 'RESOLVED' }),
     };
 
     controller = new ModerationController(service as unknown as ModerationService);
@@ -159,5 +166,23 @@ describe('ModerationController', () => {
     const res = await controller.resolveCase('case-1', mockUser, dto);
     expect(res).toEqual({ id: 'case-1', status: 'RESOLVED' });
     expect(service.resolveCase).toHaveBeenCalledWith('case-1', mockUser.id, dto, mockUser.role);
+  });
+
+  it('manual annotation endpoints delegate to service and are restricted to STAFF role only', async () => {
+    const staffUser = { id: 'u-staff', roles: ['STAFF'] };
+    const dto = { actionType: 'APPROVE', resolutionNote: 'Looks valid' } as any;
+
+    await controller.listManualAnnotations('PENDING', '2', '15', 'P.102', undefined, 'newest', 'DESC');
+    expect(service.listManualAnnotationCases).toHaveBeenCalledWith('PENDING', 2, 15, 'P.102', 'newest', 'DESC');
+
+    await controller.getManualAnnotation('ma-case-1');
+    expect(service.getManualAnnotationCase).toHaveBeenCalledWith('ma-case-1');
+
+    await controller.resolveManualAnnotation('ma-case-1', staffUser, dto);
+    expect(service.resolveManualAnnotationCase).toHaveBeenCalledWith(staffUser.id, 'ma-case-1', dto);
+
+    expect(Reflect.getMetadata(ROLES_KEY, ModerationController.prototype.listManualAnnotations)).toEqual(['STAFF']);
+    expect(Reflect.getMetadata(ROLES_KEY, ModerationController.prototype.getManualAnnotation)).toEqual(['STAFF']);
+    expect(Reflect.getMetadata(ROLES_KEY, ModerationController.prototype.resolveManualAnnotation)).toEqual(['STAFF']);
   });
 });

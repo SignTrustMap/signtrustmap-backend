@@ -169,7 +169,11 @@ export class SurveyController {
   async getSession(@CurrentUser() user: any, @Param('sessionId', ParseUUIDPipe) sessionId: string) { return this.surveyService.getSession(user.id, sessionId); }
 
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Submit manual annotation on false-negative survey', description: 'Surveyor draws bounding box and selects sign class when AI missed detection' })
+  @ApiOperation({
+    summary: 'Submit manual annotation(s) on false-negative survey',
+    description:
+      'Surveyor draws one or multiple bounding boxes and selects sign classes when AI missed detection. Each bounding box is cropped into a real image and queued for staff verification.',
+  })
   @Post(':submissionId/manual-annotation')
   async submitManualAnnotation(
     @CurrentUser() user: any,

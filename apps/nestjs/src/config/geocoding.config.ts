@@ -17,7 +17,7 @@ export default registerAs('geocoding', () => ({
         parseInt(process.env.GEOCODING_PHOTON_MAXIMUM_CACHE_ENTRIES || '1000', 10) || 1_000,
       ),
     ),
-    defaultBbox: process.env.GEOCODING_PHOTON_DEFAULT_BBOX || '102.14,8.18,109.46,23.39',
+    defaultBbox: process.env.GEOCODING_PHOTON_DEFAULT_BBOX || '102.14,6.5,117.8,23.39',
   },
   nominatim: {
     baseUrl: process.env.GEOCODING_NOMINATIM_BASE_URL || 'https://nominatim.openstreetmap.org',

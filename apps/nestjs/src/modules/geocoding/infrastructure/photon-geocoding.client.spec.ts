@@ -14,7 +14,7 @@ describe('PhotonGeocodingClient', () => {
             timeoutMs: 1_000,
             cacheTtlMs: 60_000,
             maximumCacheEntries: 10,
-            defaultBbox: '102.14,8.18,109.46,23.39',
+            defaultBbox: '102.14,6.5,117.8,23.39',
             ...overrides,
           },
         },
@@ -169,7 +169,7 @@ describe('PhotonGeocodingClient', () => {
     expect(String(url)).toContain('http://photon.test:2322/api?');
     expect(String(url)).toContain('q=Ben+Thanh');
     expect(String(url)).toContain('limit=3');
-    expect(String(url)).toContain('bbox=102.14%2C8.18%2C109.46%2C23.39');
+    expect(String(url)).toContain('bbox=102.14%2C6.5%2C117.8%2C23.39');
   });
 
   it('uses explicit viewport bbox when provided', async () => {

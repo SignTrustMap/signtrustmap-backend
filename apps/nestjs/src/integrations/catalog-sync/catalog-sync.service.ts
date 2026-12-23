@@ -29,7 +29,7 @@ export class CatalogSyncService {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.token) headers['X-Internal-Token'] = this.token;
       try {
-        const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/api/v1/catalog/sync`, {
+        const res = await fetch(`${this.baseUrl.replace(/\/$/, '')}/api/v1/training-data/sync`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ trigger: 'catalog_mutation' }),

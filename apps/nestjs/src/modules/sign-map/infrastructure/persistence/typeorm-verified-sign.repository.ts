@@ -252,7 +252,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
     try {
       const rows = (await this.queryWithHealing(
         `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
-         WHERE sign.status = 'ACTIVE'
+         WHERE sign.status IN ('ACTIVE', 'STALE')
            AND sign.is_deleted = FALSE
            AND ST_DWithin(
              sign.location::geography,
@@ -291,7 +291,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
   ): Promise<VerifiedSign[]> {
     const rows = (await this.queryWithHealing(
       `${TypeOrmVerifiedSignRepository.SELECT_SIGN}
-       WHERE sign.status = 'ACTIVE'
+       WHERE sign.status IN ('ACTIVE', 'STALE')
          AND sign.is_deleted = FALSE
          AND sign.location && ST_MakeEnvelope($1, $2, $3, $4, 4326)
        ORDER BY sign.updated_at DESC
@@ -316,7 +316,7 @@ export class TypeOrmVerifiedSignRepository implements VerifiedSignRepository {
            ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
          ) AS distance_meters
        ${TypeOrmVerifiedSignRepository.FROM_JOIN_SIGN}
-       WHERE sign.status = 'ACTIVE'
+       WHERE sign.status IN ('ACTIVE', 'STALE')
          AND sign.is_deleted = FALSE
          AND ST_DWithin(
            sign.location::geography,

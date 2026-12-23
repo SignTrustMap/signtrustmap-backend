@@ -843,6 +843,184 @@ describe('CatalogService', () => {
         },
       ]);
     });
+
+    it('syncInternalSupportShots backfills missing shots without removing existing ones when replaceUnpinned is false', async () => {
+      const txSignTypes = repository<TrafficSignType>();
+      const txImages = repository<SignTypeImage>();
+      txSignTypes.find.mockResolvedValue([
+        entity<TrafficSignType>({ id: 60, signCode: 'I.401', isActive: true, isDeleted: false }),
+      ]);
+      txImages.find.mockResolvedValue([
+        entity<SignTypeImage>({
+          id: 'existing-1',
+          signTypeId: 60,
+          imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/I.401/sample_01.jpg',
+          imageType: 'REAL_PHOTO',
+          role: 'ANCHOR',
+          isPinned: false,
+        }),
+      ]);
+      txImages.create.mockImplementation((v: any) => v as SignTypeImage);
+      txImages.save.mockImplementation(async (v: any) => v);
+
+      (dataSource.transaction as jest.Mock).mockImplementation(async (cb: any) => {
+        const manager = {
+          getRepository: (target: unknown) => {
+            if (target === TrafficSignType) return txSignTypes;
+            if (target === SignTypeImage) return txImages;
+            throw new Error('Unexpected repo');
+          },
+        } as unknown as EntityManager;
+        return cb(manager);
+      });
+
+      const res = await service.syncInternalSupportShots({
+        versionId: 42,
+        versionTag: 'classifier-v2.2',
+        replaceUnpinned: false,
+        classes: [
+          {
+            signCode: 'i.401',
+            shots: [
+              {
+                imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/I.401/sample_01.jpg/',
+                role: 'ANCHOR',
+              },
+              {
+                imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/I.401/sample_02.jpg',
+                role: 'MEDOID',
+              },
+            ],
+          },
+          {
+            signCode: 'I.428',
+            shots: [
+              {
+                imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/I.428/sample_01.jpg',
+                role: 'ANCHOR',
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(res).toEqual({
+        versionId: 42,
+        versionTag: 'classifier-v2.2',
+        replaceUnpinned: false,
+        syncedClasses: 1,
+        insertedCount: 1,
+        updatedCount: 0,
+        deletedUnpinnedCount: 0,
+        preservedPinnedCount: 0,
+        skippedCodes: ['I.428'],
+      });
+      expect(txImages.remove).not.toHaveBeenCalled();
+      expect(txImages.save).toHaveBeenCalledWith([
+        expect.objectContaining({
+          signTypeId: 60,
+          imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/I.401/sample_02.jpg',
+          imageType: 'REAL_PHOTO',
+          role: 'MEDOID',
+          isPinned: false,
+        }),
+      ]);
+    });
+
+    it('syncInternalSupportShots preserves pinned shots and replaces stale unpinned shots when replaceUnpinned is true', async () => {
+      const txSignTypes = repository<TrafficSignType>();
+      const txImages = repository<SignTypeImage>();
+      txSignTypes.find.mockResolvedValue([
+        entity<TrafficSignType>({ id: 3, signCode: 'P.102', isActive: true, isDeleted: false }),
+      ]);
+      const pinnedShot = entity<SignTypeImage>({
+        id: 'pin-1',
+        signTypeId: 3,
+        imageUrl: 'https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-pinned.jpg',
+        imageType: 'REAL_PHOTO',
+        role: 'ANCHOR',
+        isPinned: true,
+      });
+      const keepShot = entity<SignTypeImage>({
+        id: 'keep-1',
+        signTypeId: 3,
+        imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/P.102/sample_01.jpg',
+        imageType: 'REAL_PHOTO',
+        role: 'MEDOID',
+        isPinned: false,
+        sharpness: null,
+      });
+      const staleShot = entity<SignTypeImage>({
+        id: 'stale-1',
+        signTypeId: 3,
+        imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/P.102/old.jpg',
+        imageType: 'REAL_PHOTO',
+        role: 'MEDOID',
+        isPinned: false,
+      });
+      txImages.find.mockResolvedValue([pinnedShot, keepShot, staleShot]);
+      txImages.create.mockImplementation((v: any) => v as SignTypeImage);
+      txImages.save.mockImplementation(async (v: any) => v);
+      txImages.remove.mockResolvedValue([staleShot] as any);
+
+      (dataSource.transaction as jest.Mock).mockImplementation(async (cb: any) => {
+        const manager = {
+          getRepository: (target: unknown) => {
+            if (target === TrafficSignType) return txSignTypes;
+            if (target === SignTypeImage) return txImages;
+            throw new Error('Unexpected repo');
+          },
+        } as unknown as EntityManager;
+        return cb(manager);
+      });
+
+      const res = await service.syncInternalSupportShots({
+        versionId: 43,
+        versionTag: 'classifier-v2.3',
+        classes: [
+          {
+            signCode: 'P.102',
+            shots: [
+              {
+                imageUrl: 'https://s3.signmap.site/stm-sign-crops/catalog/support-shots/P.102-pinned.jpg',
+                role: 'MEDOID',
+              },
+              {
+                imageUrl: 'https://s3.signmap.site/stm-catalog-images/support_shots/P.102/sample_01.jpg',
+                role: 'ANCHOR',
+                sharpness: 91.5,
+              },
+              {
+                imageUrl: 'https://s3.signmap.site/stm-sign-crops/candidates/new-cand.jpg',
+                role: 'MEDOID',
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(res).toEqual({
+        versionId: 43,
+        versionTag: 'classifier-v2.3',
+        replaceUnpinned: true,
+        syncedClasses: 1,
+        insertedCount: 1,
+        updatedCount: 1,
+        deletedUnpinnedCount: 1,
+        preservedPinnedCount: 1,
+        skippedCodes: [],
+      });
+      expect(pinnedShot.role).toBe('ANCHOR');
+      expect(txImages.remove).toHaveBeenCalledWith([staleShot]);
+      expect(txImages.save).toHaveBeenCalledWith([
+        expect.objectContaining({ id: 'keep-1', role: 'ANCHOR', sharpness: 91.5 }),
+        expect.objectContaining({
+          signTypeId: 3,
+          imageUrl: 'https://s3.signmap.site/stm-sign-crops/candidates/new-cand.jpg',
+          role: 'MEDOID',
+        }),
+      ]);
+    });
   });
 
   describe('Representative image upload', () => {

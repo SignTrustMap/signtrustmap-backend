@@ -789,7 +789,7 @@ export class RevalidationService {
            WHERE vts.id <> $3
              AND vts.is_deleted = FALSE
              AND vts.sign_type_id = $4
-             AND vts.status = 'ACTIVE'
+             AND vts.status IN ('ACTIVE', 'STALE')
              AND ST_DWithin(vts.location::geography, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, 50.0)
            ORDER BY distance_meters ASC`,
           [lon, lat, task.verifiedSignId, targetSignTypeId],
@@ -2789,12 +2789,9 @@ export class RevalidationService {
     }
   }
 
-  async createOrEscalateDisputeTask(
+  /** Creates or escalates an open revalidation task (defaults to highest priority/urgency) without removing the sign. */
+  private async upsertRevalidationTask(
     signId: string,
-    userId: string,
-    photoUrl?: string,
-    location?: { latitude: number; longitude: number },
-    _note?: string,
     options?: {
       priority?: TaskPriority;
       urgency?: number;
@@ -2803,7 +2800,7 @@ export class RevalidationService {
   ): Promise<RevalidationTask> {
     const targetPriority = options?.priority ?? TaskPriority.HIGH;
     const targetRewardCredits = options?.rewardCredits ?? 15;
-    const targetUrgency = options?.urgency;
+    const targetUrgency = options?.urgency ?? 1.0;
     const priorityRank: Record<TaskPriority, number> = {
       [TaskPriority.LOW]: 1,
       [TaskPriority.MEDIUM]: 2,
@@ -2817,25 +2814,43 @@ export class RevalidationService {
       },
     });
 
+    const defaultExpiredAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     if (task) {
       if ((priorityRank[targetPriority] ?? 0) > (priorityRank[task.priority] ?? 0)) {
         task.priority = targetPriority;
       }
       task.rewardCredits = Math.max(task.rewardCredits, targetRewardCredits);
-      if (targetUrgency !== undefined) {
-        task.urgency = Math.max(Number(task.urgency ?? 0), targetUrgency);
+      task.urgency = Math.max(Number(task.urgency ?? 0), targetUrgency);
+      if (!task.expiredAt) {
+        task.expiredAt = defaultExpiredAt;
       }
-      task = await this.tasks.save(task);
-    } else {
-      task = this.tasks.create({
-        verifiedSignId: signId,
-        priority: targetPriority,
-        rewardCredits: targetRewardCredits,
-        ...(targetUrgency !== undefined ? { urgency: targetUrgency } : {}),
-        status: TaskStatus.OPEN,
-      });
-      task = await this.tasks.save(task);
+      return this.tasks.save(task);
     }
+
+    task = this.tasks.create({
+      verifiedSignId: signId,
+      priority: targetPriority,
+      rewardCredits: targetRewardCredits,
+      urgency: targetUrgency,
+      status: TaskStatus.OPEN,
+      expiredAt: defaultExpiredAt,
+    });
+    return this.tasks.save(task);
+  }
+
+  async createOrEscalateDisputeTask(
+    signId: string,
+    userId: string,
+    photoUrl?: string,
+    location?: { latitude: number; longitude: number },
+    _note?: string,
+    options?: {
+      priority?: TaskPriority;
+      urgency?: number;
+      rewardCredits?: number;
+    },
+  ): Promise<RevalidationTask> {
+    const task = await this.upsertRevalidationTask(signId, options);
 
     if (photoUrl) {
       const evidenceId = randomUUID();
@@ -2885,26 +2900,7 @@ export class RevalidationService {
     detectedSignTypeId?: number,
     reason?: string,
   ): Promise<RevalidationTask> {
-    let task = await this.tasks.findOne({
-      where: {
-        verifiedSignId: signId,
-        status: In([TaskStatus.OPEN, TaskStatus.EVALUATING]),
-      },
-    });
-
-    if (task) {
-      task.priority = TaskPriority.HIGH;
-      task.rewardCredits = Math.max(task.rewardCredits, 15);
-      task = await this.tasks.save(task);
-    } else {
-      task = this.tasks.create({
-        verifiedSignId: signId,
-        priority: TaskPriority.HIGH,
-        rewardCredits: 15,
-        status: TaskStatus.OPEN,
-      });
-      task = await this.tasks.save(task);
-    }
+    const task = await this.upsertRevalidationTask(signId);
 
     const note =
       reason ||

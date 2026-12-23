@@ -13,6 +13,7 @@ import {
   Matches,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
 import { VEHICLE_TYPES, VehicleType } from '../../../common/vehicle-types';
 
@@ -443,6 +444,72 @@ export class ReprocessCandidatesDto {
   @Max(1)
   @Min(0)
   similarityThreshold?: number;
+}
+
+export class SyncSupportShotItemDto {
+  @ApiProperty({ description: 'Public image URL of support shot', maxLength: 500 })
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(500)
+  imageUrl: string;
+
+  @ApiProperty({ description: 'Support shot role', enum: ['ANCHOR', 'MEDOID'] })
+  @IsString()
+  @IsIn(['ANCHOR', 'MEDOID'])
+  role: 'ANCHOR' | 'MEDOID';
+
+  @ApiPropertyOptional({ description: 'Optional Laplacian sharpness score', nullable: true })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  sharpness?: number | null;
+}
+
+export class SyncClassSupportShotsDto {
+  @ApiProperty({ description: 'Traffic sign code', maxLength: 50, example: 'P.102' })
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(50)
+  signCode: string;
+
+  @ApiProperty({ description: 'Support shots selected by AI for this sign class', type: [SyncSupportShotItemDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SyncSupportShotItemDto)
+  shots: SyncSupportShotItemDto[];
+}
+
+export class SyncSupportShotsFromAiDto {
+  @ApiProperty({ description: 'Classifier model version ID', minimum: 1, example: 42 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  versionId: number;
+
+  @ApiProperty({ description: 'Classifier model version tag', maxLength: 100, example: 'classifier-v2.2' })
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  versionTag: string;
+
+  @ApiPropertyOptional({ description: 'Replace unpinned REAL_PHOTO shots not present in AI payload', default: true })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === 'true' || value === true) return true;
+    if (value === 'false' || value === false) return false;
+    return value;
+  })
+  @IsBoolean()
+  replaceUnpinned?: boolean;
+
+  @ApiProperty({ description: 'Class support shot groups from AI', type: [SyncClassSupportShotsDto] })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => SyncClassSupportShotsDto)
+  classes: SyncClassSupportShotsDto[];
 }
 
 

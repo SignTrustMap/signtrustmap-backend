@@ -26,23 +26,20 @@ def test_cleanup_deletes_expired_raw_media_and_expires_upload_sessions():
             "id": "m-1",
             "submission_id": "s-1",
             "media_type": "VIDEO",
-            "storage_bucket": "stm-raw-videos",
-            "storage_key": "raw/s-1/dashcam.mp4",
+            "file_url": "stm-raw-videos/raw/s-1/dashcam.mp4",
         },
         {
             "id": "m-2",
             "submission_id": "s-1",
             "media_type": "GPX",
-            "storage_bucket": "stm-gpx-logs",
-            "storage_key": "raw/s-1/track.gpx",
+            "file_url": "stm-gpx-logs/raw/s-1/track.gpx",
         },
         {
             # Should NEVER be deleted even if returned
             "id": "m-3",
             "submission_id": "s-1",
             "media_type": "IMAGE",
-            "storage_bucket": "stm-sign-crops",
-            "storage_key": "crops/s-1/sign.jpg",
+            "file_url": "stm-sign-crops/crops/s-1/sign.jpg",
         },
     ]
 
@@ -92,8 +89,7 @@ def test_cleanup_handles_missing_minio_object_idempotently():
             "id": "m-404",
             "submission_id": "s-2",
             "media_type": "VIDEO",
-            "storage_bucket": "stm-raw-videos",
-            "storage_key": "raw/s-2/already-deleted.mp4",
+            "file_url": "stm-raw-videos/raw/s-2/already-deleted.mp4",
         }
     ]
 

@@ -1,6 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -49,12 +52,7 @@ export class BoundingBoxDto {
   imgHeight?: number;
 }
 
-export class SubmitManualAnnotationDto {
-  @ApiProperty({ description: 'Media file UUID from the survey submission', format: 'uuid' })
-  @IsUUID()
-  @IsNotEmpty()
-  mediaFileId: string;
-
+export class ManualAnnotationItemDto {
   @ApiProperty({ description: 'Catalog traffic sign type ID selected by surveyor', example: 102 })
   @IsInt()
   @IsNotEmpty()
@@ -65,6 +63,42 @@ export class SubmitManualAnnotationDto {
   @Type(() => BoundingBoxDto)
   @IsNotEmpty()
   boundingBox: BoundingBoxDto;
+
+  @ApiPropertyOptional({ description: 'Optional operational notes for this bounding box', example: 'Sign is partially hidden by tree' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
+}
+
+export class SubmitManualAnnotationDto {
+  @ApiProperty({ description: 'Media file UUID from the survey submission', format: 'uuid' })
+  @IsUUID()
+  @IsNotEmpty()
+  mediaFileId: string;
+
+  @ApiPropertyOptional({
+    description: 'List of bounding box annotations (use this to submit one or multiple signs on the same image)',
+    type: () => [ManualAnnotationItemDto],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ManualAnnotationItemDto)
+  annotations?: ManualAnnotationItemDto[];
+
+  @ApiPropertyOptional({ description: 'Single-box legacy field: Catalog traffic sign type ID selected by surveyor', example: 102 })
+  @IsOptional()
+  @IsInt()
+  signTypeId?: number;
+
+  @ApiPropertyOptional({ description: 'Single-box legacy field: Drawn bounding box coordinates', type: () => BoundingBoxDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BoundingBoxDto)
+  boundingBox?: BoundingBoxDto;
 
   @ApiPropertyOptional({ description: 'Optional operational notes from surveyor', example: 'Sign is partially hidden by tree' })
   @IsOptional()

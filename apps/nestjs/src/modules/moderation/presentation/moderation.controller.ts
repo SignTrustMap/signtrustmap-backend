@@ -214,6 +214,56 @@ export class ModerationController {
   @Put('moderation/cases/:id/resolve')
   resolveCase(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any, @Body() dto: ResolveCaseDto) { return this.svc.resolveCase(id, user.id, dto, user?.roles || user?.role); }
 
+  @Roles('STAFF')
+  @ApiOperation({
+    summary: 'List manual annotation cases (Staff only)',
+    description:
+      'Staff-only paginated queue of surveyor manual bounding-box annotation cases, separated from escalations, enriched with image URLs, bounding box coordinates, sign type, and surveyor info.',
+  })
+  @Get('moderation/manual-annotations')
+  listManualAnnotations(
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+    @Query('search') search?: string,
+    @Query('q') q?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortOrder') sortOrder?: string,
+  ) {
+    const p = page ? parseInt(page, 10) : 1;
+    const ps = pageSize ? parseInt(pageSize, 10) : 20;
+    const pNum = Number.isNaN(p) ? 1 : p;
+    const psNum = Number.isNaN(ps) ? 20 : ps;
+    const querySearch = (search || q)?.trim();
+    return this.svc.listManualAnnotationCases(status, pNum, psNum, querySearch, sortBy, sortOrder);
+  }
+
+  @Roles('STAFF')
+  @ApiOperation({
+    summary: 'Get manual annotation case detail (Staff only)',
+    description:
+      'Staff-only detail endpoint returning the manual annotation moderation case, candidate image URLs, bounding box coordinates, surveyor info, and audit actions.',
+  })
+  @Get('moderation/manual-annotations/:id')
+  getManualAnnotation(@Param('id', ParseUUIDPipe) id: string) {
+    return this.svc.getManualAnnotationCase(id);
+  }
+
+  @Roles('STAFF')
+  @ApiOperation({
+    summary: 'Resolve manual annotation case (Staff only)',
+    description:
+      'Staff-only resolution of a manual annotation case: APPROVE promotes the candidate to a bounty board quest for consensus; REJECT applies surveyor penalty.',
+  })
+  @Put('moderation/manual-annotations/:id/resolve')
+  resolveManualAnnotation(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: any,
+    @Body() dto: ResolveCaseDto,
+  ) {
+    return this.svc.resolveManualAnnotationCase(user.id, id, dto);
+  }
+
   @Roles('STAFF', 'ADMIN')
   @ApiOperation({ summary: 'Get user detail by ID', description: 'Retrieve user identity and roles for moderation context' })
   @Get('moderation/users/:id')

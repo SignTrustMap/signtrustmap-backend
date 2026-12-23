@@ -14,6 +14,7 @@ import {
   CreateSignCategoryDto,
   CreateSignTypeDto,
   CreateSupportShotDto,
+  SyncSupportShotsFromAiDto,
   UpdateSignCategoryDto,
   UpdateSignTypeDto,
   UpsertSystemParameterDto,
@@ -1171,6 +1172,180 @@ export class CatalogService {
         };
       }),
     };
+  }
+
+  private normalizeSupportShotUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    try {
+      const parsed = new URL(trimmed);
+      return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    } catch {
+      return trimmed.replace(/^\/+/, '');
+    }
+  }
+
+  async syncInternalSupportShots(dto: SyncSupportShotsFromAiDto) {
+    const replaceUnpinned = dto.replaceUnpinned ?? true;
+    const result = await this.dataSource.transaction(async (manager) => {
+      const signTypeRepo = manager.getRepository(TrafficSignType);
+      const imageRepo = manager.getRepository(SignTypeImage);
+
+      const activeTypes = await signTypeRepo.find({
+        where: { isDeleted: false, isActive: true },
+      });
+      const signTypeByCode = new Map<string, TrafficSignType>();
+      for (const st of activeTypes) {
+        if (st.signCode) {
+          signTypeByCode.set(st.signCode.trim().toUpperCase(), st);
+        }
+      }
+
+      const matchedIds: number[] = [];
+      const seenMatchedIds = new Set<number>();
+      for (const cls of dto.classes) {
+        const match = signTypeByCode.get(cls.signCode.trim().toUpperCase());
+        if (match && !seenMatchedIds.has(match.id)) {
+          seenMatchedIds.add(match.id);
+          matchedIds.push(match.id);
+        }
+      }
+
+      const existingBySignTypeId = new Map<number, SignTypeImage[]>();
+      if (matchedIds.length > 0) {
+        const existingShots = await imageRepo.find({
+          where: { signTypeId: In(matchedIds), imageType: 'REAL_PHOTO' },
+        });
+        for (const shot of existingShots) {
+          const list = existingBySignTypeId.get(shot.signTypeId);
+          if (list) {
+            list.push(shot);
+          } else {
+            existingBySignTypeId.set(shot.signTypeId, [shot]);
+          }
+        }
+      }
+
+      const skippedCodes: string[] = [];
+      const toRemove: SignTypeImage[] = [];
+      const toSave: SignTypeImage[] = [];
+      let syncedClasses = 0;
+      let insertedCount = 0;
+      let updatedCount = 0;
+      let preservedPinnedCount = 0;
+
+      for (const cls of dto.classes) {
+        const signType = signTypeByCode.get(cls.signCode.trim().toUpperCase());
+        if (!signType) {
+          skippedCodes.push(cls.signCode);
+          continue;
+        }
+        syncedClasses += 1;
+
+        const existingShots = existingBySignTypeId.get(signType.id) ?? [];
+        const pinnedShots = existingShots.filter((s) => Boolean(s.isPinned));
+        const unpinnedShots = existingShots.filter((s) => !s.isPinned);
+        preservedPinnedCount += pinnedShots.length;
+
+        const pinnedUrlSet = new Set(pinnedShots.map((s) => this.normalizeSupportShotUrl(s.imageUrl)));
+        const unpinnedByUrl = new Map<string, SignTypeImage>();
+        for (const shot of unpinnedShots) {
+          const normUrl = this.normalizeSupportShotUrl(shot.imageUrl);
+          if (!unpinnedByUrl.has(normUrl)) {
+            unpinnedByUrl.set(normUrl, shot);
+          } else if (replaceUnpinned) {
+            toRemove.push(shot);
+          }
+        }
+
+        const dedupedIncoming: Array<{
+          normUrl: string;
+          imageUrl: string;
+          role: 'ANCHOR' | 'MEDOID';
+          sharpness: number | null;
+        }> = [];
+        const seenIncoming = new Set<string>();
+        for (const item of cls.shots) {
+          const trimmedUrl = item.imageUrl.trim();
+          if (!trimmedUrl) continue;
+          const normUrl = this.normalizeSupportShotUrl(trimmedUrl);
+          if (seenIncoming.has(normUrl)) continue;
+          seenIncoming.add(normUrl);
+          dedupedIncoming.push({
+            normUrl,
+            imageUrl: trimmedUrl,
+            role: item.role,
+            sharpness: item.sharpness ?? null,
+          });
+        }
+
+        const incomingByUrl = new Map(dedupedIncoming.map((item) => [item.normUrl, item]));
+
+        if (replaceUnpinned) {
+          for (const [normUrl, existing] of unpinnedByUrl.entries()) {
+            if (!incomingByUrl.has(normUrl) || pinnedUrlSet.has(normUrl)) {
+              toRemove.push(existing);
+            }
+          }
+        }
+
+        for (const incoming of dedupedIncoming) {
+          if (pinnedUrlSet.has(incoming.normUrl)) {
+            continue;
+          }
+          const existing = unpinnedByUrl.get(incoming.normUrl);
+          if (existing) {
+            if (replaceUnpinned) {
+              const nextSharpness = incoming.sharpness ?? existing.sharpness ?? null;
+              if (existing.role !== incoming.role || existing.sharpness !== nextSharpness) {
+                existing.role = incoming.role;
+                existing.sharpness = nextSharpness;
+                toSave.push(existing);
+                updatedCount += 1;
+              }
+            }
+            continue;
+          }
+          toSave.push(
+            imageRepo.create({
+              signTypeId: signType.id,
+              imageUrl: incoming.imageUrl,
+              imageType: 'REAL_PHOTO',
+              role: incoming.role,
+              isPrimary: false,
+              isPinned: false,
+              sharpness: incoming.sharpness,
+            }),
+          );
+          insertedCount += 1;
+        }
+      }
+
+      if (toRemove.length > 0) {
+        await imageRepo.remove(toRemove);
+      }
+      if (toSave.length > 0) {
+        for (const chunk of this.chunkArray(toSave)) {
+          await imageRepo.save(chunk);
+        }
+      }
+
+      return {
+        versionId: dto.versionId,
+        versionTag: dto.versionTag,
+        replaceUnpinned,
+        syncedClasses,
+        insertedCount,
+        updatedCount,
+        deletedUnpinnedCount: toRemove.length,
+        preservedPinnedCount,
+        skippedCodes,
+      };
+    });
+
+    this.logger.log(
+      `Synced AI support shots [version=${result.versionTag}#${result.versionId}, replaceUnpinned=${result.replaceUnpinned}]: classes=${result.syncedClasses}, inserted=${result.insertedCount}, updated=${result.updatedCount}, deleted=${result.deletedUnpinnedCount}, pinnedPreserved=${result.preservedPinnedCount}, skipped=${result.skippedCodes.length}`,
+    );
+    return result;
   }
 
   async uploadSupportShotImage(file: Express.Multer.File, signCode?: string): Promise<string> {

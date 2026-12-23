@@ -134,7 +134,7 @@ def _signs_in_bbox_query(
                 VerifiedTrafficSign.location,
                 func.ST_MakeEnvelope(min_lon, min_lat, max_lon, max_lat, 4326),
             ),
-            VerifiedTrafficSign.status == "ACTIVE",
+            VerifiedTrafficSign.status.in_(["ACTIVE", "STALE"]),
             VerifiedTrafficSign.is_deleted.is_(False),
         )
         .order_by(VerifiedTrafficSign.last_verified_at.desc())
@@ -180,7 +180,7 @@ def _sign_by_id_query(sign_id: UUID):
     summary="Get verified signs in a bounding box (GeoJSON)",
     description=(
         "ST_Within + ST_MakeEnvelope query (GIST index). "
-        "Returns ACTIVE signs as GeoJSON FeatureCollection. "
+        "Returns ACTIVE and STALE signs (still requiring on-site revalidation) as GeoJSON FeatureCollection. "
         "Optionally filter by sign_type_id or category_id. "
         "Requires a positive-area bounding box (min_lat < max_lat and min_lon < max_lon). "
         "Latitude/longitude of 0 is valid when the box still has area. "
